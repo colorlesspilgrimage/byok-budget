@@ -36,6 +36,14 @@ pub async fn undo_change_batch_inner(
     if result.budget_id != budget_id {
         return Err(LedgerError::validation("change batch belongs to a different budget").into());
     }
+    // Keep import batch history in sync when an import batch is undone via Undo History.
+    sqlx::query(
+        "UPDATE import_batches SET status = 'rolled_back', rolled_back_at = ?2 WHERE change_batch_id = ?1 AND status = 'committed'",
+    )
+    .bind(&target_id)
+    .bind(crate::ledger::now_iso())
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(result)
 }

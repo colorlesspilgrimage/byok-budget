@@ -1,0 +1,4 @@
+Account,Flag,Date,Payee,Category Group/Category,Category,Memo,Outflow,Inflow,Running Balance
+Checking,,03/01/2025,Employer,Ready to Assign,Ready to Assign,March salary,,3800.00,3800.00
+Checking,,03/02/2025,Landlord,Home,Housing,Rent,1650.00,,2150.00
+Checking,,03/05/2025,Grocer's Market,Everyday,Groceries,"Milk, eggs, bread",94.55,,2055.45

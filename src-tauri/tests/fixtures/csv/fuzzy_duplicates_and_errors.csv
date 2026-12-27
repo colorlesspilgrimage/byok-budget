@@ -1,0 +1,8 @@
+Date,Payee,Memo,Amount
+2025-03-01,Costco Gas #0892,Fuel,-45.50
+2025-03-01,Costco Gas #0892,Fuel,-45.50
+2025-03-03,Costco Gas #892,Fuel,-45.50
+not-a-date,Bad Row,,-10.00
+2025-03-04,Missing Amount Row,,
+2025-03-05,Parentheses Neg,accounting negative,($12.34)
+2025-03-06,Currency Cafe,,"$15.99"

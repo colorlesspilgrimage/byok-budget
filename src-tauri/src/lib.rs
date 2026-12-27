@@ -1,7 +1,11 @@
+pub mod backup;
 pub mod budget;
 pub mod commands;
 pub mod db;
+pub mod demo;
+pub mod importer;
 pub mod ledger;
+pub mod rules;
 pub mod secrets;
 pub mod state;
 
@@ -87,6 +91,37 @@ pub fn run() {
             commands::undo::list_change_batches,
             commands::undo::undo_change_batch,
             commands::undo::get_budget_revision,
+            commands::import::csv_presets,
+            commands::import::preview_csv_file,
+            commands::import::preview_csv_text,
+            commands::import::commit_csv_import,
+            commands::import::rollback_import_batch,
+            commands::import::list_import_batches,
+            commands::import::pick_csv_file,
+            commands::import::pick_save_path,
+            commands::import::pick_backup_file,
+            commands::rules::list_rules,
+            commands::rules::create_rule,
+            commands::rules::update_rule,
+            commands::rules::delete_rule,
+            commands::rules::toggle_rule,
+            commands::rules::reorder_rules,
+            commands::rules::apply_rules_dry_run,
+            commands::rules::apply_rules,
+            commands::rules::remember_merchant,
+            commands::rules::list_merchant_memory,
+            commands::rules::create_rule_from_transaction,
+            commands::data::export_transactions_csv,
+            commands::data::export_budget_allocations_csv,
+            commands::data::export_categories_csv,
+            commands::data::export_full_json,
+            commands::data::import_full_json_preview,
+            commands::data::import_full_json,
+            commands::data::create_encrypted_backup,
+            commands::data::inspect_encrypted_backup,
+            commands::data::restore_encrypted_backup,
+            commands::data::create_demo_budget,
+            commands::data::remove_demo_budgets,
         ])
         .run(tauri::generate_context!())
         .expect("error while running byok-budget Tauri application");
