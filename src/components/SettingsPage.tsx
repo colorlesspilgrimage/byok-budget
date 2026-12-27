@@ -4,6 +4,7 @@ import type { IpcBridge } from '../lib/ipc';
 import { formatIpcError } from '../lib/ipc';
 import type { AppHealth, Budget, SecretPutStatus } from '../types';
 import { BackupRestoreCard, DemoDataCard, ExportCard } from './settings/DataManagementCards';
+import { DesktopBehaviorCard, UpdatesAboutCard } from './settings/DesktopCards';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { Card, CardContent, CardHeader } from './ui/card';
@@ -17,6 +18,8 @@ export function SettingsPage({
   onRefreshHealth,
   activeBudget,
   onBudgetsChanged,
+  onReopenOnboarding,
+  updatesCheckTrigger = 0,
 }: {
   ipc: IpcBridge;
   health: AppHealth | null;
@@ -24,6 +27,8 @@ export function SettingsPage({
   onRefreshHealth: () => Promise<void>;
   activeBudget?: Budget | null;
   onBudgetsChanged?: (selectBudgetId?: string) => Promise<void> | void;
+  onReopenOnboarding?: () => void;
+  updatesCheckTrigger?: number;
 }) {
   return (
     <div className="mx-auto max-w-3xl space-y-6">
@@ -46,6 +51,8 @@ export function SettingsPage({
       <ExportCard ipc={ipc} budgetId={activeBudget?.id ?? null} onBudgetsChanged={onBudgetsChanged} />
       <BackupRestoreCard ipc={ipc} onBudgetsChanged={onBudgetsChanged} onRefreshHealth={onRefreshHealth} />
       <DemoDataCard ipc={ipc} activeBudget={activeBudget} onBudgetsChanged={onBudgetsChanged} />
+      <DesktopBehaviorCard ipc={ipc} onReopenOnboarding={() => onReopenOnboarding?.()} />
+      <UpdatesAboutCard ipc={ipc} version={health?.version ?? null} checkTrigger={updatesCheckTrigger} />
     </div>
   );
 }

@@ -1,8 +1,20 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { History, Moon, Plus, Sun } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { History, Moon, Plus, Search, Sun } from 'lucide-react';
 import type { IpcBridge } from './lib/ipc';
 import { formatIpcError, getDefaultIpc } from './lib/ipc';
-import { isDemoBudget, type AppHealth, type Budget } from './types';
+import {
+  createDedupedActionTrigger,
+  setupGlobalShortcutListener,
+  setupMenuListener,
+  type AppActionHandlers,
+} from './lib/menuEvents';
+import {
+  isDemoBudget,
+  type AccountWithBalance,
+  type AppFlags,
+  type AppHealth,
+  type Budget,
+} from './types';
 import { Badge } from './components/ui/badge';
 import { Button } from './components/ui/button';
 import { Card, CardContent, CardHeader } from './components/ui/card';
@@ -14,6 +26,7 @@ import { GoalsBillsPage } from './components/goals/GoalsBillsPage';
 import { BudgetGrid } from './components/budget/BudgetGrid';
 import { AccountsView } from './components/ledger/AccountsView';
 import { TransactionsView } from './components/ledger/TransactionsView';
+import { TransactionModal } from './components/ledger/TransactionModal';
 import { UndoHistoryPanel } from './components/ledger/UndoHistoryPanel';
 import { ReportsView } from './components/reports/ReportsView';
 import { ImportWizard } from './components/import/ImportWizard';
@@ -21,6 +34,16 @@ import { RulesPage } from './components/rules/RulesPage';
 import { AiReviewPage } from './components/AiReviewPage';
 import { AiSettingsPage } from './components/ai/AiSettingsPage';
 import { ChatPage } from './components/ai/ChatPage';
+import { BudgetPlanModal } from './components/ai/BudgetPlanModal';
+import { CommandPalette } from './components/common/CommandPalette';
+import { HelpShortcutsModal } from './components/common/HelpShortcutsModal';
+import { OnboardingWizard, type OnboardingCompletion } from './components/onboarding/OnboardingWizard';
+
+export const STARTUP_UPDATE_CHECK_DELAY_MS = 5000;
+
+export function shouldAutoCheckOnStartup(flags: AppFlags | null, isProduction: boolean): boolean {
+  return Boolean(isProduction && flags && flags.auto_check_updates === 'true');
+}
 
 const TAB_TITLES: Record<TabId, string> = {
   budget: 'Budget',
@@ -59,6 +82,16 @@ export function App({ ipc = getDefaultIpc() }: { ipc?: IpcBridge }) {
   const [budgetRefreshKey, setBudgetRefreshKey] = useState(0);
   const [ledgerRefreshKey, setLedgerRefreshKey] = useState(0);
   const [showBudgetHistory, setShowBudgetHistory] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [newTxnOpen, setNewTxnOpen] = useState(false);
+  const [newTxnAccounts, setNewTxnAccounts] = useState<AccountWithBalance[] | null>(null);
+  const [planOpen, setPlanOpen] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [appFlags, setAppFlags] = useState<AppFlags | null>(null);
+  const [updatesCheckTrigger, setUpdatesCheckTrigger] = useState(0);
+  const [updatePill, setUpdatePill] = useState<{ version: string | null } | null>(null);
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
@@ -97,6 +130,69 @@ export function App({ ipc = getDefaultIpc() }: { ipc?: IpcBridge }) {
     void refreshBudgets();
   }, [refreshHealth, refreshBudgets]);
 
+  // M6: onboarding auto-open when flag is not yet completed (Mock defaults completed).
+  useEffect(() => {
+    let active = true;
+    void ipc
+      .getAppFlags()
+      .then((flags) => {
+        if (!active) return;
+        setAppFlags(flags);
+        if (flags.onboarding_completed !== 'true') {
+          setOnboardingOpen(true);
+        }
+      })
+      .catch(() => {
+        // Older mocks without flag support should not block normal app usage.
+      });
+    return () => {
+      active = false;
+    };
+  }, [ipc]);
+
+  // Opt-in silent startup update check: release builds only, never auto-downloads.
+  useEffect(() => {
+    if (!shouldAutoCheckOnStartup(appFlags, import.meta.env.PROD)) return;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      if (cancelled) return;
+      void ipc
+        .updaterCheck()
+        .then((res) => {
+          if (!cancelled && res.available) setUpdatePill({ version: res.version });
+        })
+        .catch(() => {
+          // Silent background check: failures never interrupt startup.
+        });
+    }, STARTUP_UPDATE_CHECK_DELAY_MS);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [appFlags, ipc]);
+
+  // Load accounts for the global New Transaction modal when opened.
+  useEffect(() => {
+    if (!newTxnOpen) return;
+    let active = true;
+    setNewTxnAccounts(null);
+    if (!activeBudgetId) {
+      setNewTxnAccounts([]);
+      return;
+    }
+    void ipc
+      .listAccounts(activeBudgetId)
+      .then((list) => {
+        if (active) setNewTxnAccounts(list.filter((a) => !a.isClosed));
+      })
+      .catch(() => {
+        if (active) setNewTxnAccounts([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [newTxnOpen, activeBudgetId, ipc]);
+
   const activeBudget = budgets.find((b) => b.id === activeBudgetId) ?? null;
   const currencyCode = activeBudget?.currencyCode ?? 'USD';
 
@@ -127,6 +223,112 @@ export function App({ ipc = getDefaultIpc() }: { ipc?: IpcBridge }) {
     if (tab === 'budget') {
       setBudgetRefreshKey((k) => k + 1);
     }
+  }
+
+  const actionHandlers = useMemo<AppActionHandlers>(
+    () => ({
+      openNewTransaction: () => setNewTxnOpen(true),
+      openImport: () => selectTab('import'),
+      openExport: () => selectTab('settings'),
+      openSettings: () => selectTab('settings'),
+      openHelp: () => setHelpOpen(true),
+      checkUpdates: () => {
+        selectTab('settings');
+        setUpdatesCheckTrigger((n) => n + 1);
+      },
+      toggleTheme: () => setDark((d) => !d),
+      syncPlaid: async () => {
+        try {
+          const summaries = await ipc.plaidSyncNow(null);
+          setBudgetRefreshKey((k) => k + 1);
+          setLedgerRefreshKey((k) => k + 1);
+          setActionNotice(`Plaid sync finished for ${summaries.length} item(s).`);
+        } catch (err) {
+          setActionNotice(`Plaid sync could not run: ${formatIpcError(err)}`);
+        }
+      },
+      undoBudget: async () => {
+        if (!activeBudgetId) {
+          setActionNotice('Select a budget before running undo.');
+          return;
+        }
+        try {
+          const res = await ipc.undoChangeBatch(activeBudgetId, null);
+          setBudgetRefreshKey((k) => k + 1);
+          setLedgerRefreshKey((k) => k + 1);
+          setActionNotice(`Undid change batch: ${res.description || res.undoneBatchId}`);
+        } catch (err) {
+          setActionNotice(formatIpcError(err));
+        }
+      },
+      navigate: (tab) => selectTab(tab),
+      openBudgetPlan: () => {
+        if (activeBudgetId) {
+          setPlanOpen(true);
+        } else {
+          selectTab('budget');
+        }
+      },
+      runAiCategorize: async () => {
+        if (!activeBudgetId) return;
+        try {
+          await ipc.aiEnqueueCategorizeJob(activeBudgetId);
+          setActionNotice('AI categorization job queued.');
+        } catch (err) {
+          setActionNotice(formatIpcError(err));
+        }
+      },
+      openPlaidConnect: () => selectTab('banks'),
+    }),
+    [ipc, activeBudgetId],
+  );
+
+  const handlersRef = useRef(actionHandlers);
+  handlersRef.current = actionHandlers;
+
+  // Subscribe native menu events and global shortcuts once with a shared 300ms dedupe map.
+  useEffect(() => {
+    const proxy: AppActionHandlers & { togglePalette: () => void } = {
+      openNewTransaction: () => handlersRef.current.openNewTransaction(),
+      openImport: () => handlersRef.current.openImport(),
+      openExport: () => handlersRef.current.openExport(),
+      openSettings: () => handlersRef.current.openSettings(),
+      openHelp: () => handlersRef.current.openHelp(),
+      checkUpdates: () => handlersRef.current.checkUpdates(),
+      toggleTheme: () => handlersRef.current.toggleTheme(),
+      syncPlaid: () => handlersRef.current.syncPlaid(),
+      undoBudget: () => handlersRef.current.undoBudget(),
+      navigate: (tab) => handlersRef.current.navigate(tab),
+      openBudgetPlan: () => handlersRef.current.openBudgetPlan?.(),
+      runAiCategorize: () => handlersRef.current.runAiCategorize?.(),
+      openPlaidConnect: () => handlersRef.current.openPlaidConnect?.(),
+      togglePalette: () => setPaletteOpen((o) => !o),
+    };
+    const trigger = createDedupedActionTrigger(proxy);
+    const cleanupKeys = setupGlobalShortcutListener(proxy, { trigger });
+    let cleanupMenu: (() => void) | undefined;
+    let cancelled = false;
+    void setupMenuListener(proxy, { trigger }).then((fn) => {
+      if (cancelled) fn();
+      else cleanupMenu = fn;
+    });
+    const onOpenPlan = () => setPlanOpen(true);
+    window.addEventListener('byok:open-budget-plan', onOpenPlan);
+    return () => {
+      cancelled = true;
+      cleanupKeys();
+      cleanupMenu?.();
+      window.removeEventListener('byok:open-budget-plan', onOpenPlan);
+    };
+  }, []);
+
+  async function handleOnboardingCompleted({ landingTab, budgetId }: OnboardingCompletion) {
+    setOnboardingOpen(false);
+    await handleBudgetsChanged(budgetId);
+    if (budgetId) setActiveBudgetId(budgetId);
+    setBudgetRefreshKey((k) => k + 1);
+    setLedgerRefreshKey((k) => k + 1);
+    selectTab(landingTab);
   }
 
   return (
@@ -166,7 +368,37 @@ export function App({ ipc = getDefaultIpc() }: { ipc?: IpcBridge }) {
             {isDemoBudget(activeBudget) && <Badge variant="warning">DEMO DATA</Badge>}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {updatePill && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-teal-100 px-2.5 py-0.5 text-xs font-medium text-teal-800 dark:bg-teal-950 dark:text-teal-200">
+                <button
+                  type="button"
+                  onClick={() => {
+                    selectTab('settings');
+                    setUpdatesCheckTrigger((n) => n + 1);
+                  }}
+                  className="cursor-pointer hover:underline"
+                >
+                  Update available{updatePill.version ? `: v${updatePill.version}` : ''}
+                </button>
+                <button
+                  type="button"
+                  aria-label="Dismiss update available notification"
+                  onClick={() => setUpdatePill(null)}
+                  className="cursor-pointer px-1 text-teal-700 hover:text-teal-900 dark:text-teal-300"
+                >
+                  ×
+                </button>
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+            >
+              <Search className="h-3.5 w-3.5" aria-hidden="true" />
+              Search / Cmd K
+            </button>
             <Button size="sm" variant="secondary" onClick={() => setNewBudgetOpen(true)}>
               <Plus className="h-3.5 w-3.5" aria-hidden="true" /> New budget
             </Button>
@@ -189,6 +421,23 @@ export function App({ ipc = getDefaultIpc() }: { ipc?: IpcBridge }) {
               className="mx-auto mb-4 max-w-6xl rounded-lg bg-red-50 p-3 text-sm text-red-700 dark:bg-red-950 dark:text-red-300"
             >
               {budgetError}
+            </div>
+          )}
+
+          {actionNotice && (
+            <div
+              role="status"
+              className="mx-auto mb-4 flex max-w-6xl items-center justify-between rounded-lg border border-teal-200 bg-teal-50 px-4 py-2 text-sm text-teal-900 dark:border-teal-900 dark:bg-teal-950 dark:text-teal-100"
+            >
+              <span>{actionNotice}</span>
+              <button
+                type="button"
+                aria-label="Dismiss notification"
+                onClick={() => setActionNotice(null)}
+                className="cursor-pointer text-xs font-semibold"
+              >
+                Dismiss
+              </button>
             </div>
           )}
 
@@ -243,6 +492,7 @@ export function App({ ipc = getDefaultIpc() }: { ipc?: IpcBridge }) {
               initialAccountId={txnAccountFilter}
               uncategorizedOnly={uncatOnly}
               onClearUncategorizedFilter={() => setUncatOnly(false)}
+              refreshKey={ledgerRefreshKey}
             />
           )}
 
@@ -341,10 +591,88 @@ export function App({ ipc = getDefaultIpc() }: { ipc?: IpcBridge }) {
               onRefreshHealth={refreshHealth}
               activeBudget={activeBudget}
               onBudgetsChanged={handleBudgetsChanged}
+              onReopenOnboarding={() => setOnboardingOpen(true)}
+              updatesCheckTrigger={updatesCheckTrigger}
             />
           )}
         </main>
       </div>
+
+      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} handlers={actionHandlers} />
+      <HelpShortcutsModal open={helpOpen} onClose={() => setHelpOpen(false)} />
+
+      {planOpen && activeBudgetId && (
+        <BudgetPlanModal
+          ipc={ipc}
+          budgetId={activeBudgetId}
+          open={planOpen}
+          onClose={() => setPlanOpen(false)}
+          onApplied={() => {
+            setPlanOpen(false);
+            setBudgetRefreshKey((k) => k + 1);
+            setLedgerRefreshKey((k) => k + 1);
+          }}
+        />
+      )}
+
+      {newTxnOpen && (
+        newTxnAccounts && newTxnAccounts.length > 0 && activeBudgetId ? (
+          <TransactionModal
+            ipc={ipc}
+            budgetId={activeBudgetId}
+            accounts={newTxnAccounts}
+            currencyCode={currencyCode}
+            onClose={() => setNewTxnOpen(false)}
+            onSaved={async () => {
+              setNewTxnOpen(false);
+              setBudgetRefreshKey((k) => k + 1);
+              setLedgerRefreshKey((k) => k + 1);
+            }}
+          />
+        ) : (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="New transaction"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+          >
+            <Card className="w-full max-w-md">
+              <CardHeader
+                title="New transaction"
+                description="Create an account first before recording a transaction."
+              />
+              <CardContent className="space-y-4">
+                <p className="text-sm text-slate-600 dark:text-slate-300">
+                  This budget has no open accounts yet. Add a checking, savings, cash, or credit card account (or
+                  import a CSV / connect Plaid) first.
+                </p>
+                <div className="flex flex-wrap justify-end gap-2">
+                  <Button type="button" variant="secondary" onClick={() => setNewTxnOpen(false)}>
+                    Close
+                  </Button>
+                  <Button
+                    type="button"
+                    onClick={() => {
+                      setNewTxnOpen(false);
+                      selectTab('accounts');
+                    }}
+                  >
+                    Go to Accounts
+                  </Button>
+                </div>
+              </CardContent>
+            </Card>
+          </div>
+        )
+      )}
+
+      {onboardingOpen && (
+        <OnboardingWizard
+          ipc={ipc}
+          budgets={budgets}
+          onCompleted={handleOnboardingCompleted}
+        />
+      )}
 
       {newBudgetOpen && (
         <div

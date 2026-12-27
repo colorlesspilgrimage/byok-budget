@@ -107,6 +107,10 @@ import type {
   SavingsGoalView,
   CreateSavingsGoalInput,
   UpdateSavingsGoalInput,
+  AppFlagKey,
+  AppFlags,
+  UpdateCheckInfo,
+  UpdateProgress,
 } from '../types';
 import { MockIpc } from './mockIpc';
 
@@ -327,6 +331,15 @@ export interface IpcBridge {
   updateSavingsGoal(goalId: string, input: UpdateSavingsGoalInput): Promise<SavingsGoalView>;
   archiveSavingsGoal(goalId: string, archived: boolean): Promise<SavingsGoalView>;
   deleteSavingsGoal(goalId: string): Promise<void>;
+
+  // M6: Desktop flags, notifications & updater (Rust-side plugins)
+  getAppFlags(): Promise<AppFlags>;
+  setAppFlag(key: AppFlagKey | string, value: string): Promise<AppFlags>;
+  requestNotificationPermission(): Promise<string>;
+  getNotificationPermission(): Promise<string>;
+  updaterCheck(): Promise<UpdateCheckInfo>;
+  updaterInstallAndRestart(): Promise<void>;
+  onUpdaterProgress(callback: (progress: UpdateProgress) => void): Promise<() => void>;
 }
 
 export class TauriIpc implements IpcBridge {
@@ -922,6 +935,35 @@ export class TauriIpc implements IpcBridge {
   }
   deleteSavingsGoal(goalId: string): Promise<void> {
     return invoke<void>('delete_savings_goal', { goalId });
+  }
+
+  getAppFlags(): Promise<AppFlags> {
+    return invoke<AppFlags>('get_app_flags');
+  }
+
+  setAppFlag(key: AppFlagKey | string, value: string): Promise<AppFlags> {
+    return invoke<AppFlags>('set_app_flag', { key, value });
+  }
+
+  requestNotificationPermission(): Promise<string> {
+    return invoke<string>('request_notification_permission');
+  }
+
+  getNotificationPermission(): Promise<string> {
+    return invoke<string>('get_notification_permission');
+  }
+
+  updaterCheck(): Promise<UpdateCheckInfo> {
+    return invoke<UpdateCheckInfo>('updater_check');
+  }
+
+  updaterInstallAndRestart(): Promise<void> {
+    return invoke<void>('updater_install_and_restart');
+  }
+
+  async onUpdaterProgress(callback: (progress: UpdateProgress) => void): Promise<() => void> {
+    const { listen } = await import('@tauri-apps/api/event');
+    return listen<UpdateProgress>('updater-progress', (event) => callback(event.payload));
   }
 }
 

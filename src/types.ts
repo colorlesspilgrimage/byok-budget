@@ -1417,3 +1417,26 @@ export interface UpdateSavingsGoalInput {
   clearTargetDate?: boolean | null;
   isArchived?: boolean | null;
 }
+
+export const APP_FLAG_KEYS = [
+  'onboarding_completed',
+  'minimize_to_tray_on_close',
+  'notifications_enabled',
+  'auto_check_updates',
+] as const;
+
+export type AppFlagKey = (typeof APP_FLAG_KEYS)[number];
+export type AppFlags = Record<AppFlagKey, string>;
+
+export interface UpdateCheckInfo {
+  currentVersion: string;
+  available: boolean;
+  version: string | null;
+  body: string | null;
+  date: string | null;
+}
+
+export interface UpdateProgress {
+  downloaded: number;
+  contentLength: number | null;
+}

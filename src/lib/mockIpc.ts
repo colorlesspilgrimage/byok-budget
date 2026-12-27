@@ -76,7 +76,9 @@ import type {
   PlaidItemView, PlaidSyncSummary, PlaidDisconnectResult, RemovedTransactionView,
   ConfirmRemoveResult, PlaidSandboxItemResult, PlaidPfcMappingsOverview, PlaidRecurringPreview,
   RecurringBill, SavingsGoalView, CreateSavingsGoalInput, UpdateSavingsGoalInput,
+  AppFlagKey, AppFlags, UpdateCheckInfo, UpdateProgress,
 } from '../types';
+import { APP_FLAG_KEYS } from '../types';
 import { ACCOUNT_TYPES, isCashAccountType } from '../types';
 import type { IpcBridge } from './ipc';
 import { MockPlaidService } from './mockPlaid';
@@ -232,6 +234,21 @@ export class MockIpc implements IpcBridge, MockAiHost {
   private nextId = 1;
   /** Virtual filesystem for mock exports/backups so tests and mock UI can round-trip. */
   readonly mockFiles = new Map<string, string>();
+
+  /** M6 desktop flags: browser mock treats onboarding as completed by default so tests stay direct. */
+  private readonly appFlags: Record<string, string> = {
+    onboarding_completed: 'true',
+    minimize_to_tray_on_close: 'false',
+    notifications_enabled: 'false',
+    auto_check_updates: 'false',
+  };
+  /** Deterministic simulated notification permission for desktop tests. */
+  public mockNotificationPermission = 'granted';
+  /** Deterministic simulated updater outcome: tests can set to 'available' or 'error'. */
+  public mockUpdateScenario: 'up-to-date' | 'available' | 'error' = 'up-to-date';
+  public mockUpdateCheckCount = 0;
+  public mockUpdateInstallCount = 0;
+  private readonly updaterProgressListeners = new Set<(progress: UpdateProgress) => void>();
 
   constructor() {
     this.seedDefaultBudget('Personal');
@@ -432,12 +449,90 @@ export class MockIpc implements IpcBridge, MockAiHost {
 
   async getAppHealth(): Promise<AppHealth> {
     return {
-      version: '0.1.0 (browser mock)',
+      version: '1.0.0 (browser mock)',
       dbPath: '/mock/app-data/byok-budget/budget.db',
       dbReady: true,
       secretBackend: 'keyring',
       migrationCount: 6,
       secretVaultLocked: this.vaultLocked,
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // M6: Desktop flags, notifications & simulated updater
+  // -------------------------------------------------------------------------
+
+  async getAppFlags(): Promise<AppFlags> {
+    return {
+      onboarding_completed: this.appFlags.onboarding_completed,
+      minimize_to_tray_on_close: this.appFlags.minimize_to_tray_on_close,
+      notifications_enabled: this.appFlags.notifications_enabled,
+      auto_check_updates: this.appFlags.auto_check_updates,
+    };
+  }
+
+  async setAppFlag(key: AppFlagKey | string, value: string): Promise<AppFlags> {
+    if (!(APP_FLAG_KEYS as readonly string[]).includes(key)) {
+      throw new MockIpcError('invalid_app_flag_key', `app flag '${key}' is not in the allowlist`);
+    }
+    if (value !== 'true' && value !== 'false') {
+      throw new MockIpcError('invalid_app_flag_value', 'app flag value must be "true" or "false"');
+    }
+    this.appFlags[key] = value;
+    return this.getAppFlags();
+  }
+
+  async requestNotificationPermission(): Promise<string> {
+    return this.mockNotificationPermission;
+  }
+
+  async getNotificationPermission(): Promise<string> {
+    return this.mockNotificationPermission;
+  }
+
+  async updaterCheck(): Promise<UpdateCheckInfo> {
+    this.mockUpdateCheckCount += 1;
+    if (this.mockUpdateScenario === 'error') {
+      throw new Error('Simulated update check failure (offline)');
+    }
+    if (this.mockUpdateScenario === 'available') {
+      return {
+        currentVersion: '1.0.0',
+        available: true,
+        version: '1.1.0',
+        body: 'Simulated v1.1.0 release notes: desktop polish and bug fixes.',
+        date: '2026-12-27T00:00:00Z',
+      };
+    }
+    return {
+      currentVersion: '1.0.0',
+      available: false,
+      version: null,
+      body: null,
+      date: null,
+    };
+  }
+
+  async updaterInstallAndRestart(): Promise<void> {
+    this.mockUpdateInstallCount += 1;
+    const steps: Array<[number, number]> = [
+      [25, 100],
+      [50, 100],
+      [75, 100],
+      [100, 100],
+    ];
+    for (const [downloaded, contentLength] of steps) {
+      for (const cb of this.updaterProgressListeners) {
+        cb({ downloaded, contentLength });
+      }
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  }
+
+  async onUpdaterProgress(callback: (progress: UpdateProgress) => void): Promise<() => void> {
+    this.updaterProgressListeners.add(callback);
+    return () => {
+      this.updaterProgressListeners.delete(callback);
     };
   }
 
