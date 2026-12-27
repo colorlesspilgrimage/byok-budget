@@ -194,6 +194,7 @@ export interface TransactionRow {
   externalId: string | null;
   pendingTransactionId: string | null;
   importHash: string | null;
+  importBatchId: string | null;
   transferPairId: string | null;
   categoryId: string | null;
   plaidPfcPrimary: string | null;
@@ -419,4 +420,284 @@ export type IpcErrorCode =
 export interface IpcErrorShape {
   code: IpcErrorCode | string;
   message: string;
+}
+
+// ---------------------------------------------------------------------------
+// Milestone M2: CSV import, rules engine, exports/backups, and demo data.
+// ---------------------------------------------------------------------------
+
+export interface CsvMapping {
+  presetId?: string | null;
+  delimiter?: string | null;
+  hasHeader?: boolean | null;
+  headerRow?: number | null;
+  date?: string | null;
+  payee?: string | null;
+  memo?: string | null;
+  amount?: string | null;
+  debit?: string | null;
+  credit?: string | null;
+  account?: string | null;
+  dateFormat?: string | null;
+  signConvention?: string | null;
+}
+
+export interface CsvPreset {
+  id: string;
+  name: string;
+  description: string;
+  mapping: CsvMapping;
+}
+
+export type CsvRowKind = 'new' | 'exact' | 'possible' | 'error';
+
+export interface CsvRowPreview {
+  rowIndex: number;
+  date: string | null;
+  payee: string;
+  memo: string;
+  balanceImpactMinor: number | null;
+  amountMinor: number | null;
+  kind: CsvRowKind;
+  message: string | null;
+  matchedTransactionId: string | null;
+}
+
+export interface CsvPreview {
+  headers: string[];
+  delimiter: string;
+  headerRow: number;
+  encoding: string;
+  mapping: CsvMapping;
+  dateFormat: string;
+  signConvention: string;
+  totalRows: number;
+  newCount: number;
+  exactCount: number;
+  possibleCount: number;
+  errorCount: number;
+  rows: CsvRowPreview[];
+}
+
+export interface CommitCsvImportInput {
+  accountId: string;
+  path?: string | null;
+  text?: string | null;
+  mapping: CsvMapping;
+  importPossibleDuplicates?: boolean | null;
+  selectedRowIndices?: number[] | null;
+  applyRules?: boolean | null;
+  label?: string | null;
+}
+
+export interface CommitCsvImportResult {
+  batchId: string;
+  changeBatchId: string | null;
+  budgetId: string;
+  importedCount: number;
+  skippedDuplicateCount: number;
+  skippedExactCount: number;
+  skippedPossibleCount: number;
+  errorRowCount: number;
+}
+
+export interface ImportBatch {
+  id: string;
+  budgetId: string;
+  sourceType: string;
+  label: string;
+  rowCount: number;
+  importedCount: number;
+  skippedDuplicateCount: number;
+  status: 'committed' | 'rolled_back' | string;
+  rollbackJson: string;
+  mappingJson: string;
+  changeBatchId: string | null;
+  createdAt: string;
+  rolledBackAt: string | null;
+}
+
+export interface SkippedRollbackRow {
+  transactionId: string;
+  postedDate: string;
+  rawPayee: string;
+  reason: string;
+}
+
+export interface ImportBatchRollbackReport {
+  batchId: string;
+  status: string;
+  deletedCount: number;
+  skippedCount: number;
+  skipped: SkippedRollbackRow[];
+  changeBatchId: string | null;
+}
+
+export interface RuleCondition {
+  field: string;
+  op: string;
+  value: unknown;
+  value2?: unknown;
+}
+
+export interface RuleConditions {
+  match: 'all' | 'any' | string;
+  conditions: RuleCondition[];
+}
+
+export interface RuleActions {
+  category_id?: string | null;
+  payee_name?: string | null;
+  memo?: string | null;
+  add_tag?: unknown;
+  mark_cleared?: boolean | null;
+}
+
+export interface Rule {
+  id: string;
+  budgetId: string;
+  priority: number;
+  name: string;
+  conditionsJson: string;
+  actionsJson: string;
+  enabled: number;
+  source: string;
+  hitCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateRuleInput {
+  budgetId: string;
+  name?: string | null;
+  priority?: number | null;
+  conditions: RuleConditions | Record<string, unknown>;
+  actions: RuleActions | Record<string, unknown>;
+  enabled?: boolean | null;
+  source?: string | null;
+}
+
+export interface UpdateRuleInput {
+  name?: string | null;
+  priority?: number | null;
+  conditions?: RuleConditions | Record<string, unknown> | null;
+  actions?: RuleActions | Record<string, unknown> | null;
+  enabled?: boolean | null;
+}
+
+export type RuleScopeKind = 'all_uncategorized' | 'all' | 'selected_ids';
+
+export interface RuleScopeInput {
+  scope: RuleScopeKind | string;
+  transactionIds?: string[] | null;
+}
+
+export interface RuleChangePreview {
+  transactionId: string;
+  postedDate: string;
+  rawPayee: string;
+  amountMinor: number;
+  accountId: string;
+  accountName: string;
+  beforeCategoryId: string | null;
+  beforeCategoryName: string | null;
+  afterCategoryId: string | null;
+  afterCategoryName: string | null;
+  afterPayeeName: string | null;
+  afterMemo: string | null;
+  afterIsCleared: boolean | null;
+  ruleId: string;
+  ruleName: string;
+}
+
+export interface RuleDryRunResult {
+  matchedCount: number;
+  proposedChanges: RuleChangePreview[];
+  dryRunHash: string;
+}
+
+export interface RuleApplyResult {
+  updatedCount: number;
+  ruleHits: Record<string, number>;
+  changeBatchId: string | null;
+}
+
+export interface MerchantMemoryRow {
+  id: string;
+  budgetId: string;
+  normalizedPayee: string;
+  categoryId: string;
+  confirmedCount: number;
+  lastUsedAt: string;
+  createdAt: string;
+}
+
+export interface ExportResult {
+  path: string;
+  rowCount: number;
+}
+
+export interface ImportFullJsonPreview {
+  formatVersion: number;
+  sourceBudgetName: string;
+  currencyCode: string;
+  accountCount: number;
+  categoryCount: number;
+  transactionCount: number;
+  splitCount: number;
+  ruleCount: number;
+}
+
+export interface ImportFullJsonResult {
+  budgetId: string;
+  budgetName: string;
+  accountCount: number;
+  transactionCount: number;
+}
+
+export interface CreateBackupResult {
+  path: string;
+  sizeBytes: number;
+  createdAt: string;
+}
+
+export interface BackupInspection {
+  appVersion: string;
+  createdAt: string;
+  schemaVersion: number;
+  budgetNames: string[];
+  budgetCount: number;
+  accountCount: number;
+  transactionCount: number;
+  categoryCount: number;
+  earliestTxnDate: string | null;
+  latestTxnDate: string | null;
+  fileSizeBytes: number;
+}
+
+export interface RestoreResult {
+  mode: string;
+  preRestoreBackupPath: string;
+  restoredBudgetNames: string[];
+  restoredBudgetCount: number;
+  restoredTransactionCount: number;
+}
+
+export interface RemoveDemoResult {
+  removedCount: number;
+  removedNames: string[];
+}
+
+export function isDemoBudget(budget: Pick<Budget, 'settingsJson'> | null | undefined): boolean {
+  if (!budget) return false;
+  try {
+    const parsed: unknown = JSON.parse(budget.settingsJson);
+    return (
+      typeof parsed === 'object' &&
+      parsed !== null &&
+      (parsed as Record<string, unknown>).isDemo === true
+    );
+  } catch {
+    return false;
+  }
 }

@@ -34,6 +34,27 @@ import type {
   UndoResult,
   UpdateAccountInput,
   UpdateTransactionInput,
+  CsvMapping,
+  CsvPreset,
+  CsvPreview,
+  CommitCsvImportInput,
+  CommitCsvImportResult,
+  ImportBatch,
+  ImportBatchRollbackReport,
+  Rule,
+  CreateRuleInput,
+  UpdateRuleInput,
+  RuleScopeInput,
+  RuleDryRunResult,
+  RuleApplyResult,
+  MerchantMemoryRow,
+  ExportResult,
+  ImportFullJsonPreview,
+  ImportFullJsonResult,
+  CreateBackupResult,
+  BackupInspection,
+  RestoreResult,
+  RemoveDemoResult,
 } from '../types';
 import { MockIpc } from './mockIpc';
 
@@ -144,6 +165,43 @@ export interface IpcBridge {
   listChangeBatches(budgetId: string, limit?: number): Promise<ChangeBatch[]>;
   undoChangeBatch(budgetId: string, batchId?: string | null): Promise<UndoResult>;
   getBudgetRevision(budgetId: string): Promise<number>;
+
+  // M2: CSV Import
+  csvPresets(): Promise<CsvPreset[]>;
+  previewCsvFile(path: string, accountId: string, mapping: CsvMapping): Promise<CsvPreview>;
+  previewCsvText(text: string, accountId: string, mapping: CsvMapping): Promise<CsvPreview>;
+  commitCsvImport(input: CommitCsvImportInput): Promise<CommitCsvImportResult>;
+  rollbackImportBatch(batchId: string): Promise<ImportBatchRollbackReport>;
+  listImportBatches(budgetId: string): Promise<ImportBatch[]>;
+  pickCsvFile(): Promise<string | null>;
+  pickSavePath(defaultName?: string | null, extension?: string | null, label?: string | null): Promise<string | null>;
+  pickBackupFile(): Promise<string | null>;
+
+  // M2: Rules & merchant memory
+  listRules(budgetId: string): Promise<Rule[]>;
+  createRule(input: CreateRuleInput): Promise<Rule>;
+  updateRule(ruleId: string, input: UpdateRuleInput): Promise<Rule>;
+  deleteRule(ruleId: string): Promise<void>;
+  toggleRule(ruleId: string, enabled: boolean): Promise<Rule>;
+  reorderRules(budgetId: string, orderedIds: string[]): Promise<Rule[]>;
+  applyRulesDryRun(budgetId: string, scope: RuleScopeInput): Promise<RuleDryRunResult>;
+  applyRules(budgetId: string, scope: RuleScopeInput, dryRunHash?: string | null): Promise<RuleApplyResult>;
+  rememberMerchant(budgetId: string, rawPayee: string, categoryId: string): Promise<MerchantMemoryRow>;
+  listMerchantMemory(budgetId: string): Promise<MerchantMemoryRow[]>;
+  createRuleFromTransaction(transactionId: string, categoryId?: string | null): Promise<Rule>;
+
+  // M2: Export, backup/restore, JSON round-trip, demo
+  exportTransactionsCsv(budgetId: string, path: string): Promise<ExportResult>;
+  exportBudgetAllocationsCsv(budgetId: string, path: string, month?: string | null, endMonth?: string | null): Promise<ExportResult>;
+  exportCategoriesCsv(budgetId: string, path: string): Promise<ExportResult>;
+  exportFullJson(budgetId: string, path: string): Promise<ExportResult>;
+  importFullJsonPreview(path: string): Promise<ImportFullJsonPreview>;
+  importFullJson(path: string, newBudgetName?: string | null): Promise<ImportFullJsonResult>;
+  createEncryptedBackup(path: string, passphrase: string): Promise<CreateBackupResult>;
+  inspectEncryptedBackup(path: string, passphrase: string): Promise<BackupInspection>;
+  restoreEncryptedBackup(path: string, passphrase: string, mode?: string | null): Promise<RestoreResult>;
+  createDemoBudget(): Promise<Budget>;
+  removeDemoBudgets(): Promise<RemoveDemoResult>;
 }
 
 export class TauriIpc implements IpcBridge {
@@ -417,6 +475,108 @@ export class TauriIpc implements IpcBridge {
 
   getBudgetRevision(budgetId: string): Promise<number> {
     return invoke<number>('get_budget_revision', { budgetId });
+  }
+  // M2: CSV Import
+  csvPresets(): Promise<CsvPreset[]> {
+    return invoke<CsvPreset[]>('csv_presets');
+  }
+  previewCsvFile(path: string, accountId: string, mapping: CsvMapping): Promise<CsvPreview> {
+    return invoke<CsvPreview>('preview_csv_file', { path, accountId, mapping });
+  }
+  previewCsvText(text: string, accountId: string, mapping: CsvMapping): Promise<CsvPreview> {
+    return invoke<CsvPreview>('preview_csv_text', { text, accountId, mapping });
+  }
+  commitCsvImport(input: CommitCsvImportInput): Promise<CommitCsvImportResult> {
+    return invoke<CommitCsvImportResult>('commit_csv_import', { input });
+  }
+  rollbackImportBatch(batchId: string): Promise<ImportBatchRollbackReport> {
+    return invoke<ImportBatchRollbackReport>('rollback_import_batch', { batchId });
+  }
+  listImportBatches(budgetId: string): Promise<ImportBatch[]> {
+    return invoke<ImportBatch[]>('list_import_batches', { budgetId });
+  }
+  pickCsvFile(): Promise<string | null> {
+    return invoke<string | null>('pick_csv_file');
+  }
+  pickSavePath(defaultName?: string | null, extension?: string | null, label?: string | null): Promise<string | null> {
+    return invoke<string | null>('pick_save_path', {
+      defaultName: defaultName ?? null,
+      extension: extension ?? null,
+      label: label ?? null,
+    });
+  }
+  pickBackupFile(): Promise<string | null> {
+    return invoke<string | null>('pick_backup_file');
+  }
+
+  // M2: Rules & merchant memory
+  listRules(budgetId: string): Promise<Rule[]> {
+    return invoke<Rule[]>('list_rules', { budgetId });
+  }
+  createRule(input: CreateRuleInput): Promise<Rule> {
+    return invoke<Rule>('create_rule', { input });
+  }
+  updateRule(ruleId: string, input: UpdateRuleInput): Promise<Rule> {
+    return invoke<Rule>('update_rule', { ruleId, input });
+  }
+  deleteRule(ruleId: string): Promise<void> {
+    return invoke<void>('delete_rule', { ruleId });
+  }
+  toggleRule(ruleId: string, enabled: boolean): Promise<Rule> {
+    return invoke<Rule>('toggle_rule', { ruleId, enabled });
+  }
+  reorderRules(budgetId: string, orderedIds: string[]): Promise<Rule[]> {
+    return invoke<Rule[]>('reorder_rules', { budgetId, orderedIds });
+  }
+  applyRulesDryRun(budgetId: string, scope: RuleScopeInput): Promise<RuleDryRunResult> {
+    return invoke<RuleDryRunResult>('apply_rules_dry_run', { budgetId, scope });
+  }
+  applyRules(budgetId: string, scope: RuleScopeInput, dryRunHash?: string | null): Promise<RuleApplyResult> {
+    return invoke<RuleApplyResult>('apply_rules', { budgetId, scope, dryRunHash: dryRunHash ?? null });
+  }
+  rememberMerchant(budgetId: string, rawPayee: string, categoryId: string): Promise<MerchantMemoryRow> {
+    return invoke<MerchantMemoryRow>('remember_merchant', { budgetId, rawPayee, categoryId });
+  }
+  listMerchantMemory(budgetId: string): Promise<MerchantMemoryRow[]> {
+    return invoke<MerchantMemoryRow[]>('list_merchant_memory', { budgetId });
+  }
+  createRuleFromTransaction(transactionId: string, categoryId?: string | null): Promise<Rule> {
+    return invoke<Rule>('create_rule_from_transaction', { transactionId, categoryId: categoryId ?? null });
+  }
+
+  // M2: Export, backup/restore, JSON round-trip, demo
+  exportTransactionsCsv(budgetId: string, path: string): Promise<ExportResult> {
+    return invoke<ExportResult>('export_transactions_csv', { budgetId, path });
+  }
+  exportBudgetAllocationsCsv(budgetId: string, path: string, month?: string | null, endMonth?: string | null): Promise<ExportResult> {
+    return invoke<ExportResult>('export_budget_allocations_csv', { budgetId, path, month: month ?? null, endMonth: endMonth ?? null });
+  }
+  exportCategoriesCsv(budgetId: string, path: string): Promise<ExportResult> {
+    return invoke<ExportResult>('export_categories_csv', { budgetId, path });
+  }
+  exportFullJson(budgetId: string, path: string): Promise<ExportResult> {
+    return invoke<ExportResult>('export_full_json', { budgetId, path });
+  }
+  importFullJsonPreview(path: string): Promise<ImportFullJsonPreview> {
+    return invoke<ImportFullJsonPreview>('import_full_json_preview', { path });
+  }
+  importFullJson(path: string, newBudgetName?: string | null): Promise<ImportFullJsonResult> {
+    return invoke<ImportFullJsonResult>('import_full_json', { path, newBudgetName: newBudgetName ?? null });
+  }
+  createEncryptedBackup(path: string, passphrase: string): Promise<CreateBackupResult> {
+    return invoke<CreateBackupResult>('create_encrypted_backup', { path, passphrase });
+  }
+  inspectEncryptedBackup(path: string, passphrase: string): Promise<BackupInspection> {
+    return invoke<BackupInspection>('inspect_encrypted_backup', { path, passphrase });
+  }
+  restoreEncryptedBackup(path: string, passphrase: string, mode?: string | null): Promise<RestoreResult> {
+    return invoke<RestoreResult>('restore_encrypted_backup', { path, passphrase, mode: mode ?? null });
+  }
+  createDemoBudget(): Promise<Budget> {
+    return invoke<Budget>('create_demo_budget');
+  }
+  removeDemoBudgets(): Promise<RemoveDemoResult> {
+    return invoke<RemoveDemoResult>('remove_demo_budgets');
   }
 }
 

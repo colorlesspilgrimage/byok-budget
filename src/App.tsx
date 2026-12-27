@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { History, Moon, Plus, Sun } from 'lucide-react';
 import type { IpcBridge } from './lib/ipc';
 import { formatIpcError, getDefaultIpc } from './lib/ipc';
-import type { AppHealth, Budget } from './types';
+import { isDemoBudget, type AppHealth, type Budget } from './types';
 import { Badge } from './components/ui/badge';
 import { Button } from './components/ui/button';
 import { Card, CardContent, CardHeader } from './components/ui/card';
@@ -14,11 +14,15 @@ import { AccountsView } from './components/ledger/AccountsView';
 import { TransactionsView } from './components/ledger/TransactionsView';
 import { UndoHistoryPanel } from './components/ledger/UndoHistoryPanel';
 import { ReportsView } from './components/reports/ReportsView';
+import { ImportWizard } from './components/import/ImportWizard';
+import { RulesPage } from './components/rules/RulesPage';
 
 const TAB_TITLES: Record<TabId, string> = {
   budget: 'Budget',
   transactions: 'Transactions',
   accounts: 'Accounts',
+  import: 'Import',
+  rules: 'Rules',
   reports: 'Reports',
   settings: 'Settings',
 };
@@ -86,6 +90,25 @@ export function App({ ipc = getDefaultIpc() }: { ipc?: IpcBridge }) {
   const activeBudget = budgets.find((b) => b.id === activeBudgetId) ?? null;
   const currencyCode = activeBudget?.currencyCode ?? 'USD';
 
+  const handleBudgetsChanged = useCallback(async (selectBudgetId?: string) => {
+    try {
+      const list = await ipc.listBudgets();
+      setBudgets(list);
+      setActiveBudgetId((cur) =>
+        selectBudgetId && list.some((b) => b.id === selectBudgetId)
+          ? selectBudgetId
+          : list.some((b) => b.id === cur)
+            ? cur
+            : (list[0]?.id ?? ''),
+      );
+      setBudgetRefreshKey((k) => k + 1);
+      setLedgerRefreshKey((k) => k + 1);
+      setBudgetError(null);
+    } catch (err) {
+      setBudgetError(formatIpcError(err));
+    }
+  }, [ipc]);
+
   function selectTab(tab: TabId) {
     setActiveTab(tab);
     if (tab !== 'transactions') {
@@ -130,6 +153,7 @@ export function App({ ipc = getDefaultIpc() }: { ipc?: IpcBridge }) {
               ))}
             </select>
             {activeBudget && <Badge variant="accent">{activeBudget.currencyCode}</Badge>}
+            {isDemoBudget(activeBudget) && <Badge variant="warning">DEMO DATA</Badge>}
           </div>
 
           <div className="flex items-center gap-2">
@@ -230,12 +254,30 @@ export function App({ ipc = getDefaultIpc() }: { ipc?: IpcBridge }) {
             <ReportsView ipc={ipc} budgetId={activeBudgetId} currencyCode={currencyCode} />
           )}
 
+          {activeTab === 'import' && activeBudgetId && (
+            <ImportWizard
+              ipc={ipc}
+              budgetId={activeBudgetId}
+              currencyCode={currencyCode}
+              onDataChanged={() => {
+                setBudgetRefreshKey((k) => k + 1);
+                setLedgerRefreshKey((k) => k + 1);
+              }}
+            />
+          )}
+
+          {activeTab === 'rules' && activeBudgetId && (
+            <RulesPage ipc={ipc} budgetId={activeBudgetId} currencyCode={currencyCode} />
+          )}
+
           {activeTab === 'settings' && (
             <SettingsPage
               ipc={ipc}
               health={health}
               healthError={healthError}
               onRefreshHealth={refreshHealth}
+              activeBudget={activeBudget}
+              onBudgetsChanged={handleBudgetsChanged}
             />
           )}
         </main>

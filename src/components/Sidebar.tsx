@@ -1,14 +1,16 @@
 import {
   ArrowLeftRight,
   BarChart3,
+  FileSpreadsheet,
   Landmark,
+  ListChecks,
   Settings,
   Wallet,
   type LucideIcon,
 } from 'lucide-react';
 import { clsx } from 'clsx';
 
-export type TabId = 'budget' | 'transactions' | 'accounts' | 'reports' | 'settings';
+export type TabId = 'budget' | 'transactions' | 'accounts' | 'import' | 'rules' | 'reports' | 'settings';
 
 interface NavItem {
   id: TabId;
@@ -20,6 +22,8 @@ export const NAV_ITEMS: NavItem[] = [
   { id: 'budget', label: 'Budget', icon: Wallet },
   { id: 'transactions', label: 'Transactions', icon: ArrowLeftRight },
   { id: 'accounts', label: 'Accounts', icon: Landmark },
+  { id: 'import', label: 'Import', icon: FileSpreadsheet },
+  { id: 'rules', label: 'Rules', icon: ListChecks },
   { id: 'reports', label: 'Reports', icon: BarChart3 },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
@@ -68,7 +72,7 @@ export function Sidebar({
         })}
       </nav>
       <div className="mt-auto px-4 py-4 text-[11px] leading-relaxed text-slate-400 dark:text-slate-500">
-        Secrets never leave the Rust core. Envelope budget engine · Milestone M1.
+        Secrets never leave the Rust core. Envelope budget engine · Milestone M2.
       </div>
     </aside>
   );
