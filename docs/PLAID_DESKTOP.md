@@ -1,6 +1,6 @@
 # Plaid Desktop Integration Design
 
-*Status: Design baseline, December 27, 2026. Replaces the earlier SimpleFIN plan for v1. Verify endpoint fields and plan terms against live Plaid docs during the M5 spike (recommend starting a small Sandbox spike in M1 so compliance surprises surface early).*
+*Status: Implemented in M5 (December 27, 2026). This document began as the design baseline; sections 1–9 describe the design, and section 10 records what shipped, where implementation differs from early design notes, and which items remain pending live Plaid credential verification. See `docs/PLAID_SPIKE.md` for exact live-test steps.*
 
 ---
 
@@ -8,7 +8,7 @@
 
 Three Plaid constraints shape our architecture:
 
-1. **Plaid `secret` cannot be shipped in a desktop binary.** Plaid authenticates server-to-server calls with `client_id` + `secret` headers. Anything embedded in a downloadable desktop binary can be extracted. Therefore **v1 uses Bring-Your-Own Plaid credentials**: each user creates a free Plaid developer team, enters their own `client_id` and `secret` in the app, and we store them in the OS keychain. Plaid calls go **directly from the user's machine to `production.plaid.com` or `sandbox.plaid.com`** — never through a byok-budget server.
+1. **Plaid `secret` cannot be shipped in a desktop binary.** Plaid authenticates API calls with `client_id` and `secret` fields in the **JSON POST body** (not HTTP headers). Anything embedded in a downloadable desktop binary can be extracted. Therefore **v1 uses Bring-Your-Own Plaid credentials**: each user creates a free Plaid developer team, enters their own `client_id` and `secret` in the app, and we store them in the OS keychain. Plaid calls go **directly from the user's machine to `production.plaid.com` or `sandbox.plaid.com`** — never through a byok-budget server.
 2. **Production OAuth `redirect_uri` must be HTTPS.** Plaid's OAuth guide states:
    - Redirect URIs must use HTTPS; HTTP `localhost` redirect URIs are allowed **only in Sandbox**.
    - Custom URI schemes (e.g., `byokbudget://...`) are **not supported** as OAuth `redirect_uri` in any environment.
@@ -54,7 +54,7 @@ From Plaid's billing docs and pricing support pages (re-verify before M5 release
 | Secret | Where stored | Keychain account key |
 |---|---|---|
 | Plaid `client_id` | SQLite `plaid_settings` table (`client_id` is an identifier, not a high-value secret, though treat as private) | n/a |
-| Plaid `secret` | OS keychain | `plaid:client_secret` (per environment or keyed `plaid:<env>:client_secret`) |
+| Plaid `secret` | OS keychain (`SecretStore`) | `plaid:<env>:client_secret` |
 | Plaid `access_token` (one per Item) | OS keychain | `plaid:<env>:item:<item_id>:access_token` |
 | `link_token` (short-lived) | Rust memory + SQLite `plaid_link_sessions` (`link_token` itself is a temporary session handle — store encrypted or only in memory if practical; it expires in ~30 min; keep out of logs) | n/a |
 
@@ -76,8 +76,9 @@ User clicks "Connect a bank"
    │
    ▼
 Rust: POST /link/token/create
-  headers: PLAID-CLIENT-ID, PLAID-SECRET
   body: {
+    client_id: <from plaid_settings>,
+    secret: <from SecretStore in Rust — never logged or sent to webview>,
     client_name: <app display name from settings>,
     user: { client_user_id: <stable local UUID> },
     products: ["transactions"],
@@ -132,16 +133,15 @@ UI: "Select which accounts to include in this budget"
 ```
 
 ### Notes on deep-link scheme registration
-Register `byokbudget://` via `tauri-plugin-deep-link` for installer desktop builds so clicking a browser return link can focus the app. **Correctness must never depend on it** — Linux desktop environments and browser pop-up policies sometimes drop custom-scheme launches; focus-polling and timer-polling must independently complete the flow. (`completion_redirect_uri` with a custom scheme is explicitly supported by Hosted Link without Dashboard allowlisting; top-level OAuth `redirect_uri` rules are the restrictive ones.)
+In M5, `tauri-plugin-deep-link` is **not** included; `completion_redirect_uri: "byokbudget://plaid-linked"` is passed only as a convenience return hint in Hosted Link. Correctness relies entirely on timer/manual `/link/token/get` polling, which is unaffected by browsers dropping custom-scheme launches. (`completion_redirect_uri` with a custom scheme is explicitly supported by Hosted Link without Dashboard allowlisting; top-level OAuth `redirect_uri` rules are the restrictive ones.)
 
 ---
 
 ## 5. Cursor-based transaction sync (`/transactions/sync`)
 
 Plaid checks institutions for new data roughly **1–4 times per day**. Our desktop client syncs:
-- automatically on app launch (if online and Plaid configured),
-- when the window resumes/focuses after >15 minutes idle,
-- on a 60-minute timer while running (configurable, can disable),
+- automatically on app launch (scheduler initial delay 3s, if `auto_sync_enabled` and configured),
+- on a background scheduler tick every 60s that syncs due items based on `sync_interval_minutes` (default 240 minutes = 4h, configurable minimum 15 minutes, can disable via `auto_sync_enabled`),
 - immediately when the user clicks **Sync now**.
 
 `/transactions/refresh` (forces Plaid to pull fresh data from the bank, which may incur additional per-refresh billing depending on plan) is only called from an explicit **"Force refresh from bank"** button with a cost note — never on a timer.
@@ -193,7 +193,7 @@ loop {
    - Otherwise dedupe against `(account_id, external_id)`; also check soft collision against user-entered manual cash transactions within ±3 days and same absolute amount so bank-imported transactions don't silently duplicate manual entries — mark suspected manual/bank duplicates as `needs_review` rather than auto-deleting either.
    - Initial category assignment:
      a) Deterministic user rules first.
-     b) User-approved merchant memory / Plaid PFCv2 -> category mapping (`plaid_category_mappings` table mapping `(pfc_primary, pfc_detailed)` to local `category_id` — user-editable, seeded by suggestions on first import).
+     b) User-approved merchant memory / Plaid PFCv2 -> category mapping (`plaid_category_mappings` table mapping `(pfc_primary, pfc_detailed)` to local `category_id` — user-editable, explicitly saved by user or learned from user's category edits when `learn_pfc_mappings` is enabled — never blind auto-applied from Plaid PFC alone).
      c) Otherwise leave uncategorized (`review_status = needs_review`) for user or opt-in BYOK AI categorization. Do **not** auto-apply Plaid's PFC blindly to budget categories without user mapping confirmation (categories rarely align 1:1 with envelopes).
    - Copy `merchant_name` as clean payee candidate when present (fallback `name`), keep `name` and `original_description` in `raw_payee`/memo fields so user can see raw bank text.
    - `is_cleared`: posted (`pending == false`) can default to cleared unless user disables auto-clear; never auto-mark `is_reconciled` (reconciliation is user's explicit statement check).
@@ -275,3 +275,26 @@ Because a local desktop app has no public webhook URL, it will not receive `SYNC
 - Plaid Transactions API (`/transactions/sync` cursor semantics, `TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION` full-loop restart rule, `count` max 500, `transactions_update_status`, `days_requested` default 90 / max 730, PFCv2 default after Dec 3, 2025, refresh 1–4x/day): https://plaid.com/docs/api/products/transactions/
 - Plaid Link Web SDK guide (`cdn.plaid.com` direct script load requirement and CSP `'unsafe-inline'` guidance): https://plaid.com/docs/link/web/
 - Plaid billing docs (Trial free with 10 Production Items, Pay-as-you-go no minimum): https://plaid.com/docs/account/billing/ and https://plaid.com/pricing/ and https://support.plaid.com/hc/en-us/articles/16110502116887-What-are-Plaid-s-prices-and-pricing-plans-and-how-do-they-differ
+
+
+---
+
+## 10. M5 implementation & verification status (as of December 27, 2026)
+
+### What shipped
+- **Backend (`src-tauri/src/plaid/`, migration `0006_plaid.sql`):** 33 Tauri IPC commands registered in `lib.rs` covering config/secret, Hosted Link & Update Mode sessions, account mapping, sync & force refresh, disconnect (`keep_history` / `delete_imported_history`), tombstone review (`keep` / `confirm_remove` with `Recorder` Undo batches), Sandbox tools (`create_test_item`, `reset_login` with a pre-HTTP sandbox guard), PFC mappings + auto-learn, read-only Plaid recurring preview (gated on `use_plaid_recurring`), local recurring bills (`get_recurring_bills`), savings goals CRUD/archive/progress, and allowlisted `open_external_https_url` (`https://` on `plaid.com` or `*.plaid.com` only).
+- **Sync & concurrency:** single-flight cursor sync per Item; `TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION` restarts from the original starting cursor; all pages + cursor commit in one SQLite transaction. Routine cursor syncs bump budget revision without writing `change_batches`; Confirm Remove and Disconnect-delete-history write undoable `change_batches` via `Recorder`.
+- **Secrets:** `SecretStore` keys `plaid:<env>:client_secret` and `plaid:<env>:item:<item_id>:access_token`. Plaintext `client_id` lives in `plaid_settings`; `secret` and `access_token` never touch SQLite. Auth is `client_id` + `secret` in JSON POST bodies. Fixed base URLs `https://sandbox.plaid.com` / `https://production.plaid.com` in production builds.
+- **Frontend:** Sidebar **Banks & Sync** (`BanksPage`, `AccountMappingModal`) and **Goals & Bills** (`GoalsBillsPage`), shared `PlaidCredentialsCard` in both Banks and Settings (per-env `client_id` memory, secret input cleared after save, days 30–730, country codes, auto-sync, learn-PFC, auto-AI-on-sync off by default, Plaid recurring opt-in off by default, Test credentials, Dashboard link). Transactions view has source filter (`plaid` / `manual` / `csv`) and a **Bank** badge on Plaid rows. Full `MockIpc` parity (`mockPlaid.ts`, `mockGoals.ts`).
+
+### Verified without live credentials
+- Rust: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test` all pass (119 passed, 0 failed, 4 ignored). `src-tauri/tests/plaid_m5.rs` exercises wiremock HTTP flows for auth, retries, Hosted Link, Update Mode, cursor atomicity/mutation restart, category priority, user-edit protection, tombstones + Undo, re-auth/transient/consent states, disconnect modes, and goals/recurring bills.
+- Frontend: `pnpm lint`, `pnpm typecheck`, `pnpm test:run` (96 tests), and `pnpm build` pass.
+
+### Pending live Plaid credentials (NOT verified here)
+- Live Sandbox `/link/token/create` acceptance of exact Hosted Link parameters and browser OAuth flow.
+- Live `/link/token/get` response variations and `consent_expiration_time` values from real institutions.
+- Live `/sandbox/item/reset_login` → Hosted Link Update Mode round-trip against a real Sandbox Item (the wiremock Update Mode test is verified).
+- Production Trial plan limits, Compliance Center / OAuth gates, and per-plan Force Refresh / recurring enrichment pricing. Re-check in your Plaid Dashboard before entering Production secrets.
+
+Exact live-test instructions are in `docs/PLAID_SPIKE.md` §5.

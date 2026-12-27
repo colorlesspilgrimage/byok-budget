@@ -323,7 +323,7 @@ async fn migration_0005_schema_and_cascades_and_chat_memos_scope() {
         .await
         .unwrap();
     seed_cats(&h).await;
-    assert_eq!(h.state.db.migration_count().await.unwrap(), 5);
+    assert_eq!(h.state.db.migration_count().await.unwrap(), 6);
     let pid = setup_provider(&h, true).await;
 
     // include_memos_chat defaults to 0 and toggles via command.

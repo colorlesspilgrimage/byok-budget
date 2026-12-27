@@ -39,6 +39,7 @@ export function TransactionsView({
   const [accountFilter, setAccountFilter] = useState(initialAccountId ?? '');
   const [monthFilter, setMonthFilter] = useState('');
   const [searchFilter, setSearchFilter] = useState('');
+  const [sourceFilter, setSourceFilter] = useState('');
   const [refreshKey, setRefreshKey] = useState(0);
   const [showUndo, setShowUndo] = useState(false);
 
@@ -81,6 +82,7 @@ export function TransactionsView({
           month: isValidYm(monthFilter) ? monthFilter : null,
           search: searchFilter.trim() ? searchFilter.trim() : null,
           uncategorizedOnly: uncategorizedOnly || null,
+          source: sourceFilter || null,
           limit: 500,
           offset: 0,
         });
@@ -98,7 +100,7 @@ export function TransactionsView({
     return () => {
       active = false;
     };
-  }, [ipc, budgetId, accountFilter, monthFilter, searchFilter, uncategorizedOnly, refreshKey]);
+  }, [ipc, budgetId, accountFilter, monthFilter, searchFilter, sourceFilter, uncategorizedOnly, refreshKey]);
 
   const bumpRefresh = () => setRefreshKey((k) => k + 1);
 
@@ -179,6 +181,23 @@ export function TransactionsView({
                   onChange={(e) => setSearchFilter(e.target.value)}
                 />
               </div>
+              <div>
+                <label htmlFor="txn-source-filter" className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                  Source
+                </label>
+                <Select
+                  id="txn-source-filter"
+                  className="mt-1"
+                  aria-label="Filter by transaction source"
+                  value={sourceFilter}
+                  onChange={(e) => setSourceFilter(e.target.value)}
+                >
+                  <option value="">All sources</option>
+                  <option value="plaid">Bank sync (Plaid)</option>
+                  <option value="manual">Manual</option>
+                  <option value="csv">CSV import</option>
+                </Select>
+              </div>
             </div>
 
             <div className="flex flex-wrap gap-2">
@@ -253,6 +272,11 @@ export function TransactionsView({
                         {t.payeeName ?? t.rawPayee}
                         {t.isOpeningBalance === 1 && (
                           <span className="ml-1.5 text-[10px] font-normal text-slate-400">(opening)</span>
+                        )}
+                        {t.source === 'plaid' && (
+                          <Badge variant="accent" className="ml-1.5">
+                            Bank
+                          </Badge>
                         )}
                       </td>
                       <td className="px-3 py-2.5 text-slate-600 dark:text-slate-300">

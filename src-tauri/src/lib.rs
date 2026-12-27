@@ -7,6 +7,7 @@ pub mod demo;
 pub mod importer;
 pub mod jobs;
 pub mod ledger;
+pub mod plaid;
 pub mod rules;
 pub mod secrets;
 pub mod state;
@@ -28,6 +29,7 @@ pub fn run() {
     // Plugin registration point: dialog plugin provides native cross-platform open/save pickers.
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let app_data_dir = app.path().app_data_dir()?;
             let handle = app.handle().clone();
@@ -38,21 +40,67 @@ pub fn run() {
                 crate::jobs::recover_stale_jobs(db.pool()).await?;
                 let secrets = SecretsState::initialize(&app_data_dir)?;
                 let jobs = crate::jobs::JobRunner::new(db.pool().clone(), secrets.shared_store());
+                let plaid_runtime =
+                    crate::plaid::PlaidRuntime::production(&db, secrets.shared_store());
                 Ok::<AppState, anyhow::Error>(AppState {
                     db,
                     secrets,
                     jobs,
                     version: handle.package_info().version.to_string(),
                     chat_cancels: Default::default(),
+                    plaid_runtime,
                 })
             })
             .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
 
             app.manage(app_state);
+            {
+                let state_ref = app.state::<AppState>();
+                crate::plaid::scheduler::spawn_plaid_scheduler_with_timing(
+                    state_ref.db.clone(),
+                    state_ref.secrets.shared_store(),
+                    state_ref.plaid_runtime.clone(),
+                    Some(state_ref.jobs.clone()),
+                    3_000,
+                    60_000,
+                );
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             commands::core::get_app_health,
+            commands::plaid::plaid_get_config,
+            commands::plaid::plaid_save_config,
+            commands::plaid::plaid_save_secret,
+            commands::plaid::plaid_clear_secret,
+            commands::plaid::plaid_test_credentials,
+            commands::plaid::plaid_start_link,
+            commands::plaid::plaid_get_link_session,
+            commands::plaid::plaid_cancel_link_session,
+            commands::plaid::plaid_start_update_mode,
+            commands::plaid::plaid_list_account_mapping,
+            commands::plaid::plaid_confirm_account_mapping,
+            commands::plaid::plaid_list_items,
+            commands::plaid::plaid_sync_now,
+            commands::plaid::plaid_force_refresh,
+            commands::plaid::plaid_disconnect_item,
+            commands::plaid::plaid_list_removed_transactions,
+            commands::plaid::plaid_keep_removed_transactions,
+            commands::plaid::plaid_confirm_remove_transactions,
+            commands::plaid::plaid_sandbox_create_test_item,
+            commands::plaid::plaid_sandbox_reset_login,
+            commands::plaid::plaid_list_pfc_mappings,
+            commands::plaid::plaid_set_pfc_mapping,
+            commands::plaid::plaid_delete_pfc_mapping,
+            commands::plaid::plaid_learn_pfc_mapping,
+            commands::plaid::plaid_get_recurring_preview,
+            commands::plaid::get_recurring_bills,
+            commands::plaid::open_external_https_url,
+            commands::goals::get_savings_goals,
+            commands::goals::create_savings_goal,
+            commands::goals::update_savings_goal,
+            commands::goals::archive_savings_goal,
+            commands::goals::delete_savings_goal,
             commands::core::list_budgets,
             commands::core::create_budget,
             commands::core::secret_put_status,

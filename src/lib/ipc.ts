@@ -86,6 +86,28 @@ import type {
   RestoreResult,
   RemoveDemoResult,
 } from '../types';
+import type {
+  PlaidConfigView,
+  PlaidConfigPatch,
+  PlaidSecretStatus,
+  PlaidTestCredentialsResult,
+  PlaidStartLinkResult,
+  PlaidLinkSessionStatus,
+  PlaidAccountMappingRow,
+  PlaidMappingDecision,
+  PlaidItemView,
+  PlaidSyncSummary,
+  PlaidDisconnectResult,
+  RemovedTransactionView,
+  ConfirmRemoveResult,
+  PlaidSandboxItemResult,
+  PlaidPfcMappingsOverview,
+  PlaidRecurringPreview,
+  RecurringBill,
+  SavingsGoalView,
+  CreateSavingsGoalInput,
+  UpdateSavingsGoalInput,
+} from '../types';
 import { MockIpc } from './mockIpc';
 
 export { MockIpc };
@@ -271,6 +293,40 @@ export interface IpcBridge {
   restoreEncryptedBackup(path: string, passphrase: string, mode?: string | null): Promise<RestoreResult>;
   createDemoBudget(): Promise<Budget>;
   removeDemoBudgets(): Promise<RemoveDemoResult>;
+
+  // M5: Plaid bank sync, recurring bills, savings goals
+  plaidGetConfig(): Promise<PlaidConfigView>;
+  plaidSaveConfig(patch: PlaidConfigPatch): Promise<PlaidConfigView>;
+  plaidSaveSecret(secret: string): Promise<PlaidSecretStatus>;
+  plaidClearSecret(): Promise<PlaidSecretStatus>;
+  plaidTestCredentials(): Promise<PlaidTestCredentialsResult>;
+  plaidStartLink(): Promise<PlaidStartLinkResult>;
+  plaidGetLinkSession(sessionId: string): Promise<PlaidLinkSessionStatus>;
+  plaidCancelLinkSession(sessionId: string): Promise<PlaidLinkSessionStatus>;
+  plaidStartUpdateMode(itemId: string): Promise<PlaidStartLinkResult>;
+  plaidListAccountMapping(itemId: string, budgetId?: string | null): Promise<PlaidAccountMappingRow[]>;
+  plaidConfirmAccountMapping(itemId: string, decisions: PlaidMappingDecision[], budgetId?: string | null): Promise<PlaidSyncSummary>;
+  plaidListItems(): Promise<PlaidItemView[]>;
+  plaidSyncNow(itemId?: string | null): Promise<PlaidSyncSummary[]>;
+  plaidForceRefresh(itemId: string): Promise<string>;
+  plaidDisconnectItem(itemId: string, mode: 'keep_history' | 'delete_imported_history' | string): Promise<PlaidDisconnectResult>;
+  plaidListRemovedTransactions(budgetId: string): Promise<RemovedTransactionView[]>;
+  plaidKeepRemovedTransactions(ids: string[]): Promise<number>;
+  plaidConfirmRemoveTransactions(budgetId: string, ids: string[]): Promise<ConfirmRemoveResult>;
+  plaidSandboxCreateTestItem(): Promise<PlaidSandboxItemResult>;
+  plaidSandboxResetLogin(itemId: string): Promise<void>;
+  plaidListPfcMappings(budgetId: string): Promise<PlaidPfcMappingsOverview>;
+  plaidSetPfcMapping(pfcPrimary: string, pfcDetailed: string | null, categoryId: string): Promise<void>;
+  plaidDeletePfcMapping(pfcPrimary: string, pfcDetailed: string | null): Promise<void>;
+  plaidLearnPfcMapping(transactionId: string): Promise<boolean>;
+  plaidGetRecurringPreview(itemId: string): Promise<PlaidRecurringPreview>;
+  getRecurringBills(budgetId: string, daysAhead?: number | null): Promise<RecurringBill[]>;
+  openExternalHttpsUrl(url: string): Promise<void>;
+  getSavingsGoals(budgetId: string, includeArchived?: boolean, month?: string | null): Promise<SavingsGoalView[]>;
+  createSavingsGoal(input: CreateSavingsGoalInput): Promise<SavingsGoalView>;
+  updateSavingsGoal(goalId: string, input: UpdateSavingsGoalInput): Promise<SavingsGoalView>;
+  archiveSavingsGoal(goalId: string, archived: boolean): Promise<SavingsGoalView>;
+  deleteSavingsGoal(goalId: string): Promise<void>;
 }
 
 export class TauriIpc implements IpcBridge {
@@ -769,6 +825,103 @@ export class TauriIpc implements IpcBridge {
   }
   aiSetModelPrice(providerId: string, model: string, inputPerMillionMicros: number, outputPerMillionMicros: number): Promise<ModelPrice> {
     return invoke<ModelPrice>('ai_set_model_price', { providerId, model, inputPerMillionMicros, outputPerMillionMicros });
+  }
+
+  plaidGetConfig(): Promise<PlaidConfigView> {
+    return invoke<PlaidConfigView>('plaid_get_config');
+  }
+  plaidSaveConfig(patch: PlaidConfigPatch): Promise<PlaidConfigView> {
+    return invoke<PlaidConfigView>('plaid_save_config', { patch });
+  }
+  plaidSaveSecret(secret: string): Promise<PlaidSecretStatus> {
+    return invoke<PlaidSecretStatus>('plaid_save_secret', { secret });
+  }
+  plaidClearSecret(): Promise<PlaidSecretStatus> {
+    return invoke<PlaidSecretStatus>('plaid_clear_secret');
+  }
+  plaidTestCredentials(): Promise<PlaidTestCredentialsResult> {
+    return invoke<PlaidTestCredentialsResult>('plaid_test_credentials');
+  }
+  plaidStartLink(): Promise<PlaidStartLinkResult> {
+    return invoke<PlaidStartLinkResult>('plaid_start_link');
+  }
+  plaidGetLinkSession(sessionId: string): Promise<PlaidLinkSessionStatus> {
+    return invoke<PlaidLinkSessionStatus>('plaid_get_link_session', { sessionId });
+  }
+  plaidCancelLinkSession(sessionId: string): Promise<PlaidLinkSessionStatus> {
+    return invoke<PlaidLinkSessionStatus>('plaid_cancel_link_session', { sessionId });
+  }
+  plaidStartUpdateMode(itemId: string): Promise<PlaidStartLinkResult> {
+    return invoke<PlaidStartLinkResult>('plaid_start_update_mode', { itemId });
+  }
+  plaidListAccountMapping(itemId: string, budgetId?: string | null): Promise<PlaidAccountMappingRow[]> {
+    return invoke<PlaidAccountMappingRow[]>('plaid_list_account_mapping', { itemId, budgetId: budgetId ?? null });
+  }
+  plaidConfirmAccountMapping(itemId: string, decisions: PlaidMappingDecision[], budgetId?: string | null): Promise<PlaidSyncSummary> {
+    return invoke<PlaidSyncSummary>('plaid_confirm_account_mapping', { itemId, decisions, budgetId: budgetId ?? null });
+  }
+  plaidListItems(): Promise<PlaidItemView[]> {
+    return invoke<PlaidItemView[]>('plaid_list_items');
+  }
+  plaidSyncNow(itemId?: string | null): Promise<PlaidSyncSummary[]> {
+    return invoke<PlaidSyncSummary[]>('plaid_sync_now', { itemId: itemId ?? null });
+  }
+  plaidForceRefresh(itemId: string): Promise<string> {
+    return invoke<string>('plaid_force_refresh', { itemId });
+  }
+  plaidDisconnectItem(itemId: string, mode: string): Promise<PlaidDisconnectResult> {
+    return invoke<PlaidDisconnectResult>('plaid_disconnect_item', { itemId, mode });
+  }
+  plaidListRemovedTransactions(budgetId: string): Promise<RemovedTransactionView[]> {
+    return invoke<RemovedTransactionView[]>('plaid_list_removed_transactions', { budgetId });
+  }
+  plaidKeepRemovedTransactions(ids: string[]): Promise<number> {
+    return invoke<number>('plaid_keep_removed_transactions', { ids });
+  }
+  plaidConfirmRemoveTransactions(budgetId: string, ids: string[]): Promise<ConfirmRemoveResult> {
+    return invoke<ConfirmRemoveResult>('plaid_confirm_remove_transactions', { budgetId, ids });
+  }
+  plaidSandboxCreateTestItem(): Promise<PlaidSandboxItemResult> {
+    return invoke<PlaidSandboxItemResult>('plaid_sandbox_create_test_item');
+  }
+  plaidSandboxResetLogin(itemId: string): Promise<void> {
+    return invoke<void>('plaid_sandbox_reset_login', { itemId });
+  }
+  plaidListPfcMappings(budgetId: string): Promise<PlaidPfcMappingsOverview> {
+    return invoke<PlaidPfcMappingsOverview>('plaid_list_pfc_mappings', { budgetId });
+  }
+  plaidSetPfcMapping(pfcPrimary: string, pfcDetailed: string | null, categoryId: string): Promise<void> {
+    return invoke<void>('plaid_set_pfc_mapping', { pfcPrimary, pfcDetailed, categoryId });
+  }
+  plaidDeletePfcMapping(pfcPrimary: string, pfcDetailed: string | null): Promise<void> {
+    return invoke<void>('plaid_delete_pfc_mapping', { pfcPrimary, pfcDetailed });
+  }
+  plaidLearnPfcMapping(transactionId: string): Promise<boolean> {
+    return invoke<boolean>('plaid_learn_pfc_mapping', { transactionId });
+  }
+  plaidGetRecurringPreview(itemId: string): Promise<PlaidRecurringPreview> {
+    return invoke<PlaidRecurringPreview>('plaid_get_recurring_preview', { itemId });
+  }
+  getRecurringBills(budgetId: string, daysAhead?: number | null): Promise<RecurringBill[]> {
+    return invoke<RecurringBill[]>('get_recurring_bills', { budgetId, daysAhead: daysAhead ?? null });
+  }
+  openExternalHttpsUrl(url: string): Promise<void> {
+    return invoke<unknown>('open_external_https_url', { url }).then(() => undefined);
+  }
+  getSavingsGoals(budgetId: string, includeArchived = false, month?: string | null): Promise<SavingsGoalView[]> {
+    return invoke<SavingsGoalView[]>('get_savings_goals', { budgetId, includeArchived, month: month ?? null });
+  }
+  createSavingsGoal(input: CreateSavingsGoalInput): Promise<SavingsGoalView> {
+    return invoke<SavingsGoalView>('create_savings_goal', { input });
+  }
+  updateSavingsGoal(goalId: string, input: UpdateSavingsGoalInput): Promise<SavingsGoalView> {
+    return invoke<SavingsGoalView>('update_savings_goal', { goalId, input });
+  }
+  archiveSavingsGoal(goalId: string, archived: boolean): Promise<SavingsGoalView> {
+    return invoke<SavingsGoalView>('archive_savings_goal', { goalId, archived });
+  }
+  deleteSavingsGoal(goalId: string): Promise<void> {
+    return invoke<void>('delete_savings_goal', { goalId });
   }
 }
 

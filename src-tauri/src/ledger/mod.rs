@@ -1,5 +1,6 @@
 pub mod accounts;
 pub mod categories;
+pub mod goals;
 pub mod models;
 pub mod payees;
 pub mod reconcile;

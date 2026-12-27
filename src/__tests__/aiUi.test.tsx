@@ -212,6 +212,6 @@ describe('App M3 navigation wiring', () => {
 
     await user.click(screen.getByRole('button', { name: 'AI Review' }));
     expect(await screen.findByRole('heading', { name: 'AI Review' })).toBeInTheDocument();
-    expect(screen.getByText(/Milestone M4/)).toBeInTheDocument();
+    expect(screen.getByText(/Milestone M5/)).toBeInTheDocument();
   });
 });
