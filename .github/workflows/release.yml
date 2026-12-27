@@ -33,10 +33,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: 'macos-14'
+          - os: 'macos-15'
             target: 'aarch64-apple-darwin'
             label: 'macos-arm64'
-          - os: 'macos-13'
+          - os: 'macos-15-intel'
             target: 'x86_64-apple-darwin'
             label: 'macos-x64'
           - os: 'windows-latest'
@@ -46,6 +46,7 @@ jobs:
             target: 'x86_64-unknown-linux-gnu'
             label: 'linux-x64'
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
 
     steps:
       - name: Checkout
@@ -91,6 +92,7 @@ jobs:
         shell: bash
         run: pnpm tauri build --target "${{ matrix.target }}" --bundles app,dmg
         env:
+          MACOSX_DEPLOYMENT_TARGET: "13.0"
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
           APPIMAGE_EXTRACT_AND_RUN: "1"
@@ -130,6 +132,7 @@ jobs:
     permissions:
       contents: write
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - name: Checkout

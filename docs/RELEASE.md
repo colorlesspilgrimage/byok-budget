@@ -191,8 +191,8 @@ Release builds run in the release workflow (`.github/workflows/release.yml`) on 
 
 | `runs-on` | Target triple | `matrix.label` (artifact `bundles-<label>`) | `--bundles` passed to `pnpm tauri build` | Updater bundle(s) signed by `createUpdaterArtifacts: true` |
 |---|---|---|---|---|
-| `macos-14` | `aarch64-apple-darwin` | `macos-arm64` | `app,dmg` | `.dmg` installer plus prefixed `aarch64-byok-budget.app.tar.gz` + `.app.tar.gz.sig` (updater) |
-| `macos-13` | `x86_64-apple-darwin` | `macos-x64` | `app,dmg` | `.dmg` installer plus prefixed `x86_64-byok-budget.app.tar.gz` + `.app.tar.gz.sig` (updater) |
+| `macos-15` | `aarch64-apple-darwin` | `macos-arm64` | `app,dmg` | `.dmg` installer plus prefixed `aarch64-byok-budget.app.tar.gz` + `.app.tar.gz.sig` (updater) |
+| `macos-15-intel` | `x86_64-apple-darwin` | `macos-x64` | `app,dmg` | `.dmg` installer plus prefixed `x86_64-byok-budget.app.tar.gz` + `.app.tar.gz.sig` (updater) |
 | `windows-latest` | `x86_64-pc-windows-msvc` | `windows-x64` | `msi,nsis` | NSIS `-setup.exe` and MSI `.msi` installers plus `-setup.exe` + `-setup.exe.sig` (updater artifact) |
 | `ubuntu-22.04` | `x86_64-unknown-linux-gnu` | `linux-x64` | `appimage,deb` | `.AppImage` + `.AppImage.sig` (AppImage installer **and** updater artifact) plus `.deb` (**never** auto-updated) |
 
