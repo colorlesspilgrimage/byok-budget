@@ -1,3 +1,24 @@
+import type {
+  AcceptSuggestionsInput,
+  AcceptSuggestionsResult,
+  AiJobRow,
+  AiProviderView,
+  AiReviewCounts,
+  AiRoutingView,
+  AiSettings,
+  AiSettingsPatch,
+  AiSuggestionItem,
+  AiUsageSummary,
+  ApiKeyStatus,
+  CategorizeRunOptions,
+  EgressPreviewResult,
+  ModelPrice,
+  PreviewEgressInput,
+  PrivacyScopeView,
+  ProbeOptions,
+  ProbeResult,
+  UpsertProviderInput,
+} from '../types';
 import { invoke } from '@tauri-apps/api/core';
 import type {
   Account,
@@ -173,9 +194,34 @@ export interface IpcBridge {
   commitCsvImport(input: CommitCsvImportInput): Promise<CommitCsvImportResult>;
   rollbackImportBatch(batchId: string): Promise<ImportBatchRollbackReport>;
   listImportBatches(budgetId: string): Promise<ImportBatch[]>;
-  pickCsvFile(): Promise<string | null>;
-  pickSavePath(defaultName?: string | null, extension?: string | null, label?: string | null): Promise<string | null>;
-  pickBackupFile(): Promise<string | null>;
+
+
+  // M3: AI settings, providers, routing, privacy, jobs, suggestions, usage
+  aiGetSettings(): Promise<AiSettings>;
+  aiUpdateSettings(patch: AiSettingsPatch): Promise<AiSettings>;
+  aiListProviders(): Promise<AiProviderView[]>;
+  aiUpsertProvider(input: UpsertProviderInput): Promise<AiProviderView>;
+  aiDeleteProvider(providerId: string): Promise<void>;
+  aiSaveApiKey(providerId: string, apiKey: string): Promise<ApiKeyStatus>;
+  aiClearApiKey(providerId: string): Promise<ApiKeyStatus>;
+  aiProbeProvider(providerId: string, model?: string | null, opts?: ProbeOptions): Promise<ProbeResult>;
+  aiGetRouting(): Promise<AiRoutingView>;
+  aiSetRouting(task: string, providerId?: string | null, model?: string | null): Promise<AiRoutingView>;
+  aiGetPrivacyScopes(providerId: string): Promise<PrivacyScopeView>;
+  aiSetPrivacyScopes(scope: PrivacyScopeView): Promise<PrivacyScopeView>;
+  aiPreviewEgress(input: PreviewEgressInput): Promise<EgressPreviewResult>;
+  aiEnqueueCategorizeJob(budgetId: string, options?: CategorizeRunOptions | null): Promise<AiJobRow>;
+  aiListJobs(budgetId?: string | null, limit?: number | null): Promise<AiJobRow[]>;
+  aiGetJob(jobId: string): Promise<AiJobRow>;
+  aiCancelJob(jobId: string): Promise<AiJobRow>;
+  aiListSuggestions(budgetId: string, limit?: number | null): Promise<AiSuggestionItem[]>;
+  aiReviewCounts(budgetId: string): Promise<AiReviewCounts>;
+  aiAcceptSuggestions(input: AcceptSuggestionsInput): Promise<AcceptSuggestionsResult>;
+  aiRejectSuggestions(budgetId: string, transactionIds: string[]): Promise<number>;
+  aiResetDismissals(budgetId: string): Promise<number>;
+  aiUsageSummary(): Promise<AiUsageSummary>;
+  aiListModelPrices(providerId?: string | null): Promise<ModelPrice[]>;
+  aiSetModelPrice(providerId: string, model: string, inputPerMillionMicros: number, outputPerMillionMicros: number): Promise<ModelPrice>;
 
   // M2: Rules & merchant memory
   listRules(budgetId: string): Promise<Rule[]>;
@@ -495,19 +541,6 @@ export class TauriIpc implements IpcBridge {
   listImportBatches(budgetId: string): Promise<ImportBatch[]> {
     return invoke<ImportBatch[]>('list_import_batches', { budgetId });
   }
-  pickCsvFile(): Promise<string | null> {
-    return invoke<string | null>('pick_csv_file');
-  }
-  pickSavePath(defaultName?: string | null, extension?: string | null, label?: string | null): Promise<string | null> {
-    return invoke<string | null>('pick_save_path', {
-      defaultName: defaultName ?? null,
-      extension: extension ?? null,
-      label: label ?? null,
-    });
-  }
-  pickBackupFile(): Promise<string | null> {
-    return invoke<string | null>('pick_backup_file');
-  }
 
   // M2: Rules & merchant memory
   listRules(budgetId: string): Promise<Rule[]> {
@@ -577,6 +610,82 @@ export class TauriIpc implements IpcBridge {
   }
   removeDemoBudgets(): Promise<RemoveDemoResult> {
     return invoke<RemoveDemoResult>('remove_demo_budgets');
+  }
+  // M3: AI
+  aiGetSettings(): Promise<AiSettings> {
+    return invoke<AiSettings>('ai_get_settings');
+  }
+  aiUpdateSettings(patch: AiSettingsPatch): Promise<AiSettings> {
+    return invoke<AiSettings>('ai_update_settings', { patch });
+  }
+  aiListProviders(): Promise<AiProviderView[]> {
+    return invoke<AiProviderView[]>('ai_list_providers');
+  }
+  aiUpsertProvider(input: UpsertProviderInput): Promise<AiProviderView> {
+    return invoke<AiProviderView>('ai_upsert_provider', { input });
+  }
+  aiDeleteProvider(providerId: string): Promise<void> {
+    return invoke<void>('ai_delete_provider', { providerId });
+  }
+  aiSaveApiKey(providerId: string, apiKey: string): Promise<ApiKeyStatus> {
+    return invoke<ApiKeyStatus>('ai_save_api_key', { providerId, apiKey });
+  }
+  aiClearApiKey(providerId: string): Promise<ApiKeyStatus> {
+    return invoke<ApiKeyStatus>('ai_clear_api_key', { providerId });
+  }
+  aiProbeProvider(providerId: string, model?: string | null, opts?: ProbeOptions): Promise<ProbeResult> {
+    return invoke<ProbeResult>('ai_probe_provider', { providerId, model: model ?? null, opts: opts ?? null });
+  }
+  aiGetRouting(): Promise<AiRoutingView> {
+    return invoke<AiRoutingView>('ai_get_routing');
+  }
+  aiSetRouting(task: string, providerId?: string | null, model?: string | null): Promise<AiRoutingView> {
+    return invoke<AiRoutingView>('ai_set_routing', { task, providerId: providerId ?? null, model: model ?? null });
+  }
+  aiGetPrivacyScopes(providerId: string): Promise<PrivacyScopeView> {
+    return invoke<PrivacyScopeView>('ai_get_privacy_scopes', { providerId });
+  }
+  aiSetPrivacyScopes(scope: PrivacyScopeView): Promise<PrivacyScopeView> {
+    return invoke<PrivacyScopeView>('ai_set_privacy_scopes', { scope });
+  }
+  aiPreviewEgress(input: PreviewEgressInput): Promise<EgressPreviewResult> {
+    return invoke<EgressPreviewResult>('ai_preview_egress', { input });
+  }
+  aiEnqueueCategorizeJob(budgetId: string, options?: CategorizeRunOptions | null): Promise<AiJobRow> {
+    return invoke<AiJobRow>('ai_enqueue_categorize_job', { budgetId, options: options ?? null });
+  }
+  aiListJobs(budgetId?: string | null, limit?: number | null): Promise<AiJobRow[]> {
+    return invoke<AiJobRow[]>('ai_list_jobs', { budgetId: budgetId ?? null, limit: limit ?? null });
+  }
+  aiGetJob(jobId: string): Promise<AiJobRow> {
+    return invoke<AiJobRow>('ai_get_job', { jobId });
+  }
+  aiCancelJob(jobId: string): Promise<AiJobRow> {
+    return invoke<AiJobRow>('ai_cancel_job', { jobId });
+  }
+  aiListSuggestions(budgetId: string, limit?: number | null): Promise<AiSuggestionItem[]> {
+    return invoke<AiSuggestionItem[]>('ai_list_suggestions', { budgetId, limit: limit ?? null });
+  }
+  aiReviewCounts(budgetId: string): Promise<AiReviewCounts> {
+    return invoke<AiReviewCounts>('ai_review_counts', { budgetId });
+  }
+  aiAcceptSuggestions(input: AcceptSuggestionsInput): Promise<AcceptSuggestionsResult> {
+    return invoke<AcceptSuggestionsResult>('ai_accept_suggestions', { input });
+  }
+  aiRejectSuggestions(budgetId: string, transactionIds: string[]): Promise<number> {
+    return invoke<number>('ai_reject_suggestions', { budgetId, transactionIds });
+  }
+  aiResetDismissals(budgetId: string): Promise<number> {
+    return invoke<number>('ai_reset_dismissals', { budgetId });
+  }
+  aiUsageSummary(): Promise<AiUsageSummary> {
+    return invoke<AiUsageSummary>('ai_usage_summary');
+  }
+  aiListModelPrices(providerId?: string | null): Promise<ModelPrice[]> {
+    return invoke<ModelPrice[]>('ai_list_model_prices', { providerId: providerId ?? null });
+  }
+  aiSetModelPrice(providerId: string, model: string, inputPerMillionMicros: number, outputPerMillionMicros: number): Promise<ModelPrice> {
+    return invoke<ModelPrice>('ai_set_model_price', { providerId, model, inputPerMillionMicros, outputPerMillionMicros });
   }
 }
 

@@ -1,3 +1,4 @@
+import { pickCsvFile } from '../../lib/dialogs';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, ArrowRight, CheckCircle2, FileSpreadsheet, Upload } from 'lucide-react';
 import type { IpcBridge } from '../../lib/ipc';
@@ -106,7 +107,7 @@ export function ImportWizard({
   async function handlePickFile() {
     setError(null);
     try {
-      const path = await ipc.pickCsvFile();
+      const path = await pickCsvFile();
       if (!path) {
         setStatusMsg('No file selected (native picker unavailable in browser preview — paste CSV text below).');
         return;

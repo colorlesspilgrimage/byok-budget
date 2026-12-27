@@ -1,3 +1,4 @@
+import { pickSavePath, pickBackupFile } from '../../lib/dialogs';
 import { useState, type ReactNode } from 'react';
 import { Download, Eye, FileJson, FlaskConical, HardDriveDownload, HardDriveUpload, ShieldCheck, Sparkles, Trash2 } from 'lucide-react';
 import type { IpcBridge } from '../../lib/ipc';
@@ -41,12 +42,12 @@ export function ExportCard({
     try {
       const picked =
         target === 'txn'
-          ? await ipc.pickSavePath('transactions.csv', 'csv', 'CSV file')
+          ? await pickSavePath('transactions.csv', 'csv', 'CSV file')
           : target === 'alloc'
-            ? await ipc.pickSavePath('budget-allocations.csv', 'csv', 'CSV file')
+            ? await pickSavePath('budget-allocations.csv', 'csv', 'CSV file')
             : target === 'cat'
-              ? await ipc.pickSavePath('categories.csv', 'csv', 'CSV file')
-              : await ipc.pickSavePath('budget-export.json', 'json', 'JSON file');
+              ? await pickSavePath('categories.csv', 'csv', 'CSV file')
+              : await pickSavePath('budget-export.json', 'json', 'JSON file');
       if (picked) {
         if (target === 'txn') setTxnPath(picked);
         else if (target === 'alloc') setAllocPath(picked);
@@ -297,7 +298,7 @@ export function BackupRestoreCard({
               <Button
                 variant="ghost"
                 size="sm"
-                onClick={() => void ipc.pickSavePath('byok-budget-backup.bbkp', 'bbkp', 'Encrypted backup').then((p) => p && setCreatePath(p))}
+                onClick={() => void pickSavePath('byok-budget-backup.bbkp', 'bbkp', 'Encrypted backup').then((p) => p && setCreatePath(p))}
               >
                 Browse…
               </Button>
@@ -338,7 +339,7 @@ export function BackupRestoreCard({
               <Button
                 variant="ghost"
                 size="sm"
-                onClick={() => void ipc.pickBackupFile().then((p) => {
+                onClick={() => void pickBackupFile().then((p) => {
                   if (p) {
                     setRestorePath(p);
                     setInspection(null);
