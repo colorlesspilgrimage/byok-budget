@@ -505,6 +505,11 @@ async fn fetch_candidates(
             user_edited_fields_json: r.try_get("user_edited_fields_json")?,
             source_deleted_at: r.try_get("source_deleted_at")?,
             review_status: r.try_get("review_status")?,
+            suggested_category_id: r.try_get("suggested_category_id")?,
+            suggested_payee: r.try_get("suggested_payee")?,
+            ai_confidence: r.try_get("ai_confidence")?,
+            ai_dismissed: r.try_get("ai_dismissed")?,
+            ai_suggested_at: r.try_get("ai_suggested_at")?,
             created_at: r.try_get("created_at")?,
             updated_at: r.try_get("updated_at")?,
         };

@@ -158,6 +158,11 @@ impl TableName {
                 "user_edited_fields_json",
                 "source_deleted_at",
                 "review_status",
+                "suggested_category_id",
+                "suggested_payee",
+                "ai_confidence",
+                "ai_dismissed",
+                "ai_suggested_at",
                 "created_at",
                 "updated_at",
             ],
@@ -265,6 +270,14 @@ fn row_to_json(row: &SqliteRow, table: TableName) -> Result<Value, sqlx::Error> 
         } else if type_name == "INTEGER" {
             let n: i64 = row.try_get(col)?;
             map.insert(col.to_string(), serde_json::json!(n));
+        } else if type_name == "REAL" || type_name == "FLOAT" || type_name == "DOUBLE" {
+            let v: f64 = row.try_get(col)?;
+            map.insert(
+                col.to_string(),
+                serde_json::Number::from_f64(v)
+                    .map(Value::Number)
+                    .unwrap_or(Value::Null),
+            );
         } else {
             let s: String = row.try_get(col)?;
             map.insert(col.to_string(), Value::String(s));
@@ -353,7 +366,13 @@ fn bind_value<'q>(
 ) -> sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'q>> {
     match val {
         Value::Null => q.bind(None::<i64>),
-        Value::Number(n) => q.bind(n.as_i64().unwrap_or(0)),
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                q.bind(i)
+            } else {
+                q.bind(n.as_f64().unwrap_or(0.0))
+            }
+        }
         Value::String(s) => q.bind(s.clone()),
         other => q.bind(other.to_string()),
     }

@@ -52,6 +52,35 @@ impl From<crate::db::DbError> for CommandError {
     }
 }
 
+impl From<crate::ai::AiError> for CommandError {
+    fn from(e: crate::ai::AiError) -> Self {
+        use crate::ai::AiError as E;
+        let code = match &e {
+            E::Disabled => "ai_disabled",
+            E::Config(_) => "validation_error",
+            E::SsrfBlocked(_) => "ssrf_blocked",
+            E::Auth(_) => "ai_auth_failed",
+            E::Http { status, .. } if *status == 429 => "ai_rate_limited",
+            E::Http { .. } => "ai_http_error",
+            E::Network(_) => "ai_network_error",
+            E::Timeout => "ai_timeout",
+            E::TruncatedOutput => "ai_truncated_output",
+            E::StructuredOutputFailed { .. } => "structured_output_failed",
+            E::Cancelled => "ai_cancelled",
+            E::CircuitOpen { .. } => "circuit_open",
+            E::Unsupported(_) => "ai_unsupported",
+            E::Database(_) => "db_error",
+            E::Secret(_) => "secret_error",
+        };
+        let code_str = if e.to_string().contains("ai_cost_cap_exceeded") {
+            "ai_cost_cap_exceeded"
+        } else {
+            code
+        };
+        Self::new(code_str, e.to_string())
+    }
+}
+
 impl From<SecretError> for CommandError {
     fn from(e: SecretError) -> Self {
         let code = match e {
@@ -220,12 +249,13 @@ mod tests {
 
     async fn test_state(dir: &std::path::Path) -> AppState {
         let db = Db::open_at(&dir.join("budget.db")).await.unwrap();
+        let secrets =
+            SecretsState::with_store(Arc::new(MemorySecretStore::new()), SecretBackend::Keyring);
+        let jobs = crate::jobs::JobRunner::new(db.pool().clone(), secrets.shared_store());
         AppState {
             db,
-            secrets: SecretsState::with_store(
-                Arc::new(MemorySecretStore::new()),
-                SecretBackend::Keyring,
-            ),
+            secrets,
+            jobs,
             version: "0.1.0-test".to_string(),
         }
     }
@@ -237,7 +267,7 @@ mod tests {
         let health = get_app_health_inner(&state).await?;
         assert_eq!(health.version, "0.1.0-test");
         assert!(health.db_ready);
-        assert_eq!(health.migration_count, 3);
+        assert_eq!(health.migration_count, 4);
         assert_eq!(health.secret_backend, SecretBackend::Keyring);
         assert!(!health.secret_vault_locked);
 

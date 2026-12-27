@@ -103,6 +103,10 @@ impl SecretsState {
         self.store.as_ref()
     }
 
+    pub fn shared_store(&self) -> Arc<dyn SecretStore> {
+        Arc::clone(&self.store)
+    }
+
     pub fn is_vault_locked(&self) -> bool {
         self.encrypted_file
             .as_ref()
