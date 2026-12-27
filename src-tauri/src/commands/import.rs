@@ -1,5 +1,5 @@
 use crate::importer::service::{
-    commit_csv_import_tx, list_import_batches_pool, preview_csv_file_tx, preview_csv_text_tx_inner,
+    commit_csv_import_pool, list_import_batches_pool, preview_csv_file_pool, preview_csv_text_pool,
     rollback_import_batch_tx,
 };
 use crate::importer::{
@@ -16,10 +16,7 @@ pub async fn preview_csv_file_inner(
     account_id: &str,
     mapping: &CsvMapping,
 ) -> Result<CsvPreview, CommandError> {
-    let mut tx = state.db.pool().begin().await?;
-    let res = preview_csv_file_tx(&mut tx, path, account_id, mapping).await?;
-    tx.commit().await?;
-    Ok(res)
+    Ok(preview_csv_file_pool(state.db.pool(), path, account_id, mapping).await?)
 }
 
 pub async fn preview_csv_text_inner(
@@ -28,20 +25,14 @@ pub async fn preview_csv_text_inner(
     account_id: &str,
     mapping: &CsvMapping,
 ) -> Result<CsvPreview, CommandError> {
-    let mut tx = state.db.pool().begin().await?;
-    let res = preview_csv_text_tx_inner(&mut tx, text, account_id, mapping).await?;
-    tx.commit().await?;
-    Ok(res)
+    Ok(preview_csv_text_pool(state.db.pool(), text, account_id, mapping).await?)
 }
 
 pub async fn commit_csv_import_inner(
     state: &AppState,
     input: &CommitCsvImportInput,
 ) -> Result<CommitCsvImportResult, CommandError> {
-    let mut tx = state.db.pool().begin().await?;
-    let res = commit_csv_import_tx(&mut tx, input).await?;
-    tx.commit().await?;
-    Ok(res)
+    Ok(commit_csv_import_pool(state.db.pool(), input).await?)
 }
 
 pub async fn rollback_import_batch_inner(

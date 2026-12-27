@@ -7,7 +7,6 @@ use rust_decimal::{Decimal, RoundingStrategy};
 use serde_json::Number;
 use sqlx::Row;
 
-use crate::budget::engine::refresh_budget_cache_tx;
 use crate::ledger::payees::upsert_payee_tx;
 use crate::ledger::{is_cash_account_type, new_id, now_iso};
 use crate::rules::service::ImportCategorizer;
@@ -275,7 +274,6 @@ impl PlaidService {
         .await?;
 
         for bid in &budgets_touched {
-            refresh_budget_cache_tx(&mut tx, bid).await?;
             sqlx::query("UPDATE budgets SET revision = revision + 1 WHERE id = ?1")
                 .bind(bid)
                 .execute(&mut *tx)

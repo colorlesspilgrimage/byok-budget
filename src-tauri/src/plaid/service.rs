@@ -5,7 +5,6 @@ use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use sqlx::{Row, SqlitePool};
 use tokio_util::sync::CancellationToken;
 
-use crate::budget::engine::refresh_budget_cache_tx;
 use crate::db::undo::{
     fetch_row_by_pk, fetch_splits_for_txns, finish_budget_mutation_tx, insert_change_batch,
     Recorder, TableName,
@@ -1512,9 +1511,6 @@ impl PlaidService {
             }
         }
 
-        for bid in &affected_budgets {
-            refresh_budget_cache_tx(&mut tx, bid).await?;
-        }
         tx.commit().await?;
 
         // Kick initial sync; failures are recorded on the item and reported via summary defaults.
@@ -1817,9 +1813,6 @@ impl PlaidService {
             .execute(&mut *tx)
             .await?;
             // Insert change batch manually for first budget (or one per affected budget with its own rows).
-            for bid in &budgets {
-                refresh_budget_cache_tx(&mut tx, bid).await?;
-            }
             for (bid, rec) in recs {
                 if rec.ops.is_empty() {
                     continue;
@@ -1848,9 +1841,6 @@ impl PlaidService {
             .bind(&now)
             .execute(&mut *tx)
             .await?;
-            for bid in &budgets {
-                refresh_budget_cache_tx(&mut tx, bid).await?;
-            }
         }
 
         // Remove plaid_items (cascades plaid_accounts via FK); session link history retained without secrets.
@@ -1974,9 +1964,6 @@ impl PlaidService {
                 budgets.insert(bid);
                 count += 1;
             }
-        }
-        for bid in budgets {
-            refresh_budget_cache_tx(&mut tx, &bid).await?;
         }
         tx.commit().await?;
         Ok(count)

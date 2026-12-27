@@ -184,19 +184,26 @@ pub async fn apply_absolute_budgeted_map_tx(
         .iter()
         .map(|c| (c.category_id.clone(), c.budgeted_minor))
         .collect();
-    for (cid, val) in desired {
-        let cat = get_category_tx(tx, cid)
-            .await?
-            .filter(|c| c.budget_id == budget_id)
-            .ok_or_else(|| {
-                LedgerError::validation(format!("category {cid} not found in budget"))
-            })?;
-        if cat.is_income == 1 {
-            return Err(LedgerError::validation(
-                "cannot allocate to income category",
-            ));
+    if !desired.is_empty() {
+        let cats: Vec<(String, i64)> =
+            sqlx::query_as("SELECT id, is_income FROM categories WHERE budget_id = ?1")
+                .bind(budget_id)
+                .fetch_all(&mut **tx)
+                .await?;
+        let cat_income: HashMap<String, i64> = cats.into_iter().collect();
+        for (cid, val) in desired {
+            let Some(&is_income) = cat_income.get(cid) else {
+                return Err(LedgerError::validation(format!(
+                    "category {cid} not found in budget"
+                )));
+            };
+            if is_income == 1 {
+                return Err(LedgerError::validation(
+                    "cannot allocate to income category",
+                ));
+            }
+            after_budgeted.insert(cid.clone(), *val);
         }
-        after_budgeted.insert(cid.clone(), *val);
     }
     check_allocation_floor(&before, &after_budgeted, context)?;
 

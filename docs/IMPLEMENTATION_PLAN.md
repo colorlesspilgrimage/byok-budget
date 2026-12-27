@@ -124,7 +124,7 @@ Companion document: [`PLAID_DESKTOP.md`](./PLAID_DESKTOP.md) details the Plaid H
 - `import_batches` (`id` TEXT PK, `budget_id`, `source_type` [`csv`,`plaid`], `label` TEXT, `row_count` INTEGER, `imported_count` INTEGER, `skipped_duplicate_count` INTEGER, `status` TEXT, `rollback_json` TEXT, `created_at` TEXT)
 
 ### Envelope accounting invariants
-Computed in a pure Rust `budget` module and cached in a `budget_month_category_cache` table invalidated/recomputed inside the same SQLite transaction as any allocation, transaction, split, or transfer mutation:
+Computed on demand in a pure Rust `budget` module from ledger rows inside the current SQLite transaction (the unused `budget_month_category_cache` / `budget_month_summary_cache` tables were removed in migration 0007):
 1. Category `Available(M)` = prior month carryover + this month `budgeted` + this month activity (signed per envelope convention) + explicit transfers in/out, adjusted by the configured overspending policy.
 2. `To Budget / Ready to Assign(M)` = cash income available to budget (including unallocated prior-month carryover and minus holds) − sum of positive allocations. `ACCOUNTING.md` (written in M0) defines exact equations for overspending subtraction next month vs. negative rollover, refunds, and "hold for next month".
 3. Transfers between on-budget accounts never count as income or expense (with the documented exception of how credit-card payment categories interact with liability accounts — modeled explicitly and golden-tested).

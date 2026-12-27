@@ -1552,3 +1552,155 @@ async fn csv_exports_neutralize_formula_cells_and_encrypted_cap_is_512_mib() {
     let cat_raw = std::fs::read_to_string(&cat_csv).unwrap();
     assert!(cat_raw.contains("'@Group,'=WeirdCat"), "{cat_raw}");
 }
+
+#[tokio::test]
+async fn migration_0007_indexes_cache_drop_and_coalesced_csv_undo() -> anyhow::Result<()> {
+    use byok_budget_lib::commands::undo::undo_change_batch_inner;
+    use byok_budget_lib::importer::{CommitCsvImportInput, CsvMapping};
+    use common::cat;
+
+    let h = Harness::new("subtract-from-next-month-to-budget")
+        .await
+        .unwrap();
+    assert_eq!(h.state.db.migration_count().await?, 7);
+    for tbl in ["budget_month_category_cache", "budget_month_summary_cache"] {
+        let n: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        )
+        .bind(tbl)
+        .fetch_one(h.state.db.pool())
+        .await?;
+        assert_eq!(n, 0, "{tbl} should be dropped");
+    }
+    for idx in [
+        "ix_txn_ext",
+        "ix_txn_pending_txn",
+        "ix_txn_manual_amt",
+        "ix_txn_b_date_id_live",
+        "ix_txn_b_rev_live",
+        "ix_txn_bal_cov",
+        "ix_change_batches_budget_rev",
+    ] {
+        let n: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
+        )
+        .bind(idx)
+        .fetch_one(h.state.db.pool())
+        .await?;
+        assert_eq!(n, 1, "index {idx} missing");
+    }
+
+    let acct = create_account_inner(
+        &h.state,
+        &byok_budget_lib::ledger::models::CreateAccountInput {
+            budget_id: h.budget.id.clone(),
+            account_type: "checking".into(),
+            name: "ImportAcct".into(),
+            mask: None,
+            starting_balance_minor: Some(0),
+            starting_balance_date: Some("2026-05-01".into()),
+            include_in_budget: Some(true),
+            sort_order: None,
+        },
+    )
+    .await?;
+
+    let csv = "Date,Description,Amount\n2026-05-01,Coffee Shop,-4.50\n2026-05-31,Grocery Mart,-25.00\n2026-05-31,Grocery Mart,-25.00\n2026-06-01,Pharmacy,-12.75\n2026-06-15,Book Store,-20.00\n";
+    let mapping = CsvMapping {
+        preset_id: Some("generic".into()),
+        ..Default::default()
+    };
+    let preview = preview_csv_text_inner(&h.state, csv, &acct.id, &mapping).await?;
+    assert_eq!(preview.new_count, 4);
+    assert_eq!(preview.exact_count, 1);
+
+    let committed = commit_csv_import_inner(
+        &h.state,
+        &CommitCsvImportInput {
+            account_id: acct.id.clone(),
+            path: None,
+            text: Some(csv.into()),
+            mapping,
+            import_possible_duplicates: None,
+            selected_row_indices: None,
+            apply_rules: Some(false),
+            label: Some("boundary batch".into()),
+        },
+    )
+    .await?;
+    assert_eq!(committed.imported_count, 4);
+
+    let cb_id = committed.change_batch_id.clone().unwrap();
+    let (inv_json,): (String,) =
+        sqlx::query_as("SELECT inverse_json FROM change_batches WHERE id = ?1")
+            .bind(&cb_id)
+            .fetch_one(h.state.db.pool())
+            .await?;
+    let ops: serde_json::Value = serde_json::from_str(&inv_json)?;
+    let mut create_arrs = 0;
+    for op in ops.as_array().unwrap() {
+        if op.get("op").and_then(|v| v.as_str()) == Some("createRows")
+            && op.get("table").and_then(|v| v.as_str()) == Some("transactions")
+        {
+            create_arrs += 1;
+            assert_eq!(op.get("rows").unwrap().as_array().unwrap().len(), 4);
+        }
+    }
+    assert_eq!(
+        create_arrs, 1,
+        "expected single coalesced transactions CreateRows op: {inv_json}"
+    );
+
+    let groc = h.cat_id("Groceries").await;
+    let income_cat: String = sqlx::query_scalar(
+        "SELECT id FROM categories WHERE budget_id = ?1 AND is_income = 1 LIMIT 1",
+    )
+    .bind(&h.budget.id)
+    .fetch_one(h.state.db.pool())
+    .await?;
+    create_transaction_inner(
+        &h.state,
+        &byok_budget_lib::ledger::models::CreateTransactionInput {
+            budget_id: h.budget.id.clone(),
+            account_id: acct.id.clone(),
+            posted_date: "2026-05-02".into(),
+            amount_minor: 100_000,
+            payee_name: Some("Paycheck".into()),
+            payee_id: None,
+            memo: None,
+            category_id: Some(income_cat),
+            is_cleared: Some(true),
+            source: None,
+            review_status: None,
+            splits: None,
+        },
+    )
+    .await?;
+    set_allocation_inner(&h.state, &h.budget.id, "2026-05", &groc, 10_000).await?;
+    set_allocation_inner(&h.state, &h.budget.id, "2026-06", &groc, 20_000).await?;
+    let m5 = get_budget_month_inner(&h.state, &h.budget.id, "2026-05").await?;
+    let m6 = get_budget_month_inner(&h.state, &h.budget.id, "2026-06").await?;
+    assert_eq!(cat(&m5, "Groceries").budgeted_minor, 10_000);
+    assert_eq!(cat(&m6, "Groceries").budgeted_minor, 20_000);
+
+    undo_change_batch_inner(&h.state, &h.budget.id, Some(&cb_id)).await?;
+    let remaining = list_transactions_inner(
+        &h.state,
+        &h.budget.id,
+        &byok_budget_lib::ledger::models::TransactionFilter {
+            account_id: Some(acct.id.clone()),
+            ..Default::default()
+        },
+    )
+    .await?;
+    assert_eq!(
+        remaining
+            .items
+            .iter()
+            .filter(|t| t.txn.source == "csv")
+            .count(),
+        0,
+        "all imported csv txns removed after undo: {remaining:?}"
+    );
+    Ok(())
+}

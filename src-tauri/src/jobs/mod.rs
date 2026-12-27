@@ -228,7 +228,7 @@ impl JobRunner {
                 tokio::select! {
                     _ = shutdown.cancelled() => break,
                     _ = notify.notified() => {}
-                    _ = tokio::time::sleep(Duration::from_millis(80)) => {}
+                    _ = tokio::time::sleep(Duration::from_millis(2_000)) => {}
                 }
 
                 let Some(inner) = weak.upgrade() else {
@@ -296,22 +296,20 @@ async fn count_runner_lane_active(inner: &Arc<JobRunnerInner>, lane: &str) -> us
     if ids.is_empty() {
         return 0;
     }
-    let mut count = 0usize;
-    for id in ids {
-        let is_running_lane: Option<i64> = sqlx::query_scalar(
-            "SELECT 1 FROM jobs WHERE id = ?1 AND status = 'running' AND lane = ?2",
-        )
-        .bind(id)
-        .bind(lane)
-        .fetch_optional(&inner.pool)
-        .await
-        .ok()
-        .flatten();
-        if is_running_lane.is_some() {
-            count += 1;
-        }
+    let placeholders = (1..=ids.len())
+        .map(|i| format!("?{i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        "SELECT COUNT(*) FROM jobs WHERE status = 'running' AND lane = ?{} AND id IN ({placeholders})",
+        ids.len() + 1
+    );
+    let mut q = sqlx::query_scalar::<_, i64>(&sql);
+    for id in &ids {
+        q = q.bind(id);
     }
-    count
+    let n = q.bind(lane).fetch_one(&inner.pool).await.unwrap_or(0);
+    n.max(0) as usize
 }
 
 async fn dispatch_once(inner: &Arc<JobRunnerInner>) -> Result<(), AiError> {
@@ -420,7 +418,7 @@ async fn run_claimed_job(inner: &Arc<JobRunnerInner>, job_id: &str) {
             loop {
                 tokio::select! {
                     _ = &mut watch_stop_rx => break,
-                    _ = tokio::time::sleep(Duration::from_millis(100)) => {
+                    _ = tokio::time::sleep(Duration::from_millis(2_000)) => {
                         let flag: Option<i64> = sqlx::query_scalar("SELECT cancel_requested FROM jobs WHERE id = ?1")
                             .bind(&jid)
                             .fetch_optional(&pool)

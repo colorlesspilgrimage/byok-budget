@@ -114,7 +114,7 @@ async fn migration_five_applied_and_ai_defaults_off() {
         .await
         .unwrap();
     let count = h.state.db.migration_count().await.unwrap();
-    assert_eq!(count, 6);
+    assert_eq!(count, 7);
     let s = ai_get_settings_inner(&h.state).await.unwrap();
     assert!(!s.enabled);
     assert!(!s.local_only_mode);
@@ -975,7 +975,7 @@ async fn jobs_interactive_lane_precedes_chunked_background() {
     replace_job_runner(&mut h, gw);
 
     // Interactive job has 2 items in 1 call; background has 8 self-rescheduling chunks.
-    let int_done = wait_for_job(h.state.db.pool(), "job-int-seed", 5000).await;
+    let int_done = wait_for_job(h.state.db.pool(), "job-int-seed", 15000).await;
     assert_eq!(
         int_done.status, "succeeded",
         "int job: {:?}",

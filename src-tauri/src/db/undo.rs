@@ -4,8 +4,7 @@
 //! - domain writes,
 //! - `Recorder` inverse ops accumulated in forward application order,
 //! - `budgets.revision` increment,
-//! - `change_batches` insert, and
-//! - budget month cache recomputation.
+//! - `change_batches` insert.
 //!
 //! Undo replays `inverse_json` in reverse order (children/parents ordered by FK depth)
 //! inside a single SQLite transaction, validating optimistic `after` snapshots so a
@@ -316,14 +315,41 @@ pub async fn fetch_rows_by_ids(
     table: TableName,
     ids: &[String],
 ) -> Result<Vec<Value>, LedgerError> {
-    let mut out = Vec::new();
-    for id in ids {
-        let v = fetch_row_by_pk(tx, table, &serde_json::json!({ "id": id })).await?;
-        if let Some(row) = v {
-            out.push(row);
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    if table.pk_cols() != ["id"] {
+        let mut out = Vec::new();
+        for id in ids {
+            if let Some(v) = fetch_row_by_pk(tx, table, &serde_json::json!({ "id": id })).await? {
+                out.push(v);
+            }
+        }
+        return Ok(out);
+    }
+    // Chunked IN (...) lookups avoid N round-trips and stay under SQLite's 999 bind limit.
+    let mut by_id: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
+    for chunk in ids.chunks(900) {
+        let placeholders = (1..=chunk.len())
+            .map(|i| format!("?{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT * FROM {} WHERE id IN ({placeholders})",
+            table.as_str()
+        );
+        let mut q = sqlx::query(&sql);
+        for id in chunk {
+            q = q.bind(id);
+        }
+        for row in q.fetch_all(&mut **tx).await? {
+            let val = row_to_json(&row, table)?;
+            if let Some(id) = val.get("id").and_then(Value::as_str) {
+                by_id.insert(id.to_string(), val);
+            }
         }
     }
-    Ok(out)
+    Ok(ids.iter().filter_map(|id| by_id.get(id).cloned()).collect())
 }
 
 pub async fn fetch_allocation_rows_for_category(
@@ -569,8 +595,8 @@ pub async fn apply_inverse_json(
     Ok(())
 }
 
-/// Refresh budget month caches and persist the inverse change batch (if non-empty) in the same
-/// transaction. Call before committing any ledger/budget mutation transaction.
+/// Persist the inverse change batch (if non-empty) in the current transaction.
+/// Call before committing any ledger/budget mutation transaction.
 pub async fn finish_budget_mutation_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     budget_id: &str,
@@ -578,7 +604,6 @@ pub async fn finish_budget_mutation_tx(
     source: &str,
     recorder: Recorder,
 ) -> Result<Option<ChangeBatch>, LedgerError> {
-    crate::budget::engine::refresh_budget_cache_tx(tx, budget_id).await?;
     insert_change_batch(tx, budget_id, description, source, recorder, true).await
 }
 
@@ -675,7 +700,7 @@ pub async fn get_budget_revision(pool: &SqlitePool, budget_id: &str) -> Result<i
     )
 }
 
-/// Execute undo of a specific batch and return affected month bounds so caller can refresh caches.
+/// Execute undo of a specific batch inside the current transaction.
 pub async fn undo_batch_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     batch_id: &str,
@@ -701,8 +726,6 @@ pub async fn undo_batch_tx(
         .bind(&now)
         .execute(&mut **tx)
         .await?;
-
-    crate::budget::engine::refresh_budget_cache_tx(tx, &batch.budget_id).await?;
 
     let revision: i64 = sqlx::query_scalar(
         "UPDATE budgets SET revision = revision + 1 WHERE id = ?1 RETURNING revision",

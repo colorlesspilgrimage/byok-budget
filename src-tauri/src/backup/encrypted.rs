@@ -570,14 +570,6 @@ pub async fn restore_encrypted_backup(
             .await?;
         }
 
-        // Refresh derived caches deterministically for the restored budgets.
-        let bids: Vec<String> = sqlx::query_scalar("SELECT id FROM budgets")
-            .fetch_all(&mut *tx)
-            .await?;
-        for bid in &bids {
-            crate::budget::engine::refresh_budget_cache_tx(&mut tx, bid).await?;
-        }
-
         // Verify referential integrity of the restored dataset before committing.
         let fk_rows = sqlx::query("PRAGMA main.foreign_key_check")
             .fetch_all(&mut *tx)

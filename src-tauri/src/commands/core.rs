@@ -279,7 +279,7 @@ mod tests {
         let health = get_app_health_inner(&state).await?;
         assert_eq!(health.version, "0.1.0-test");
         assert!(health.db_ready);
-        assert_eq!(health.migration_count, 6);
+        assert_eq!(health.migration_count, 7);
         assert_eq!(health.secret_backend, SecretBackend::Keyring);
         assert!(!health.secret_vault_locked);
 

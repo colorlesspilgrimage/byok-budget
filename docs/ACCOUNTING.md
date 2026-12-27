@@ -264,7 +264,7 @@ Transfers with an off-budget endpoint **require a category on the on-budget cash
 2. **Uncategorized normalization**: non-transfer on-budget transactions with `category_id IS NULL` and zero splits are assigned the budget's Uncategorized expense category before insert. Transfers (`transfer_pair_id IS NOT NULL` or explicit transfer command) never get Uncategorized; off-budget-linked cash legs must supply a valid category.
 3. **Direction & flag rules**: income categories forbidden on CC accounts; CC payment categories forbidden as explicit non-transfer/split `category_id`; `is_income` and `is_credit_card_payment` mutually exclusive; non-transfer on-budget transaction with splits must satisfy `SUM(splits.amount_minor) = t.amount_minor` and `t.category_id IS NULL`.
 4. **Overspend setting change**: changing a budget's `overspending_policy` takes effect starting on the first day of the current month (recomputes carryover from `M-1` using the new policy; prior months' persisted snapshots remain unchanged). To avoid mid-month policy ambiguity, Rust applies a policy change prospectively from `M+1` (stores `pendingOverspendingPolicy` applied on month rollover). Deterministic choice for M1: apply on first day of next month `M+1` so historical closed month results never shift under user feet.
-5. **Immutability / Undo**: every mutation (allocation, transaction, split, transfer, reconciliation adjustment) writes an inverse patch to `change_batches` in the same transaction. `budget_month_category_cache` rows for all months `>= M` (where `M` is the earliest affected month) are recomputed sequentially from `M-1`'s cached snapshot in the **same** SQLite transaction.
+5. **Immutability / Undo**: every mutation (allocation, transaction, split, transfer, reconciliation adjustment) writes an inverse patch to `change_batches` in the same transaction. Month summaries and envelope balances are computed on demand from source ledger rows (`compute_series_range_tx`); no redundant SQL cache tables are maintained. (Legacy `budget_month_*_cache` tables were removed in migration 0007.)
 
 ---
 
@@ -438,11 +438,11 @@ Checks: April RTA = `465000 + 300000 - 40000 - 0 + 15000 = 740000` (`5500` highe
 
 ---
 
-## 11. Reconciliation with `budget_month_category_cache` and property-test invariants
+## 11. Property-test invariants for computed month series
 
 M1 property tests (`proptest`) over randomized sequences of 10,000+ operations (paychecks, refunds, cash & CC spend, partial/over-payments, off-budget transfers categorized per §6.3, Move Money respecting §7, holds/releases, policy selection fixed per scenario) must assert after every operation:
 1. Master identity `RTA(M) + Σ_c Available(M, c) + Held(M) == Cash(M)` for all evaluated months `M` (checked against independently summed account balances).
 2. Split sum invariant `SUM(splits.amount_minor) == t.amount_minor` and `t.category_id IS NULL` whenever splits exist; transfers have zero splits and NULL `category_id`.
 3. `Available(M, c)` changes from an on-budget cash↔cash transfer by exactly `0`, and `RTA(M)` changes from it by `0`.
 4. `TotalBudgeted` (and hence `RTA` from allocations) changes by `0` under Move Money between non-income categories.
-5. Non-tombstoning / soft-delete reversal and Undo restore prior cached month rows byte-for-byte (equal integers for `RTA`, `Available`, `Held`).
+5. Soft-delete reversal and Undo restore prior computed month series exactly (equal integers for `RTA`, `Available`, `Held`, and per-category figures).

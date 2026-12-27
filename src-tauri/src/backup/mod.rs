@@ -1105,8 +1105,6 @@ pub async fn import_full_json_tx(
         insert_remapped_row(tx, "merchant_memory", MEM_COLS_ARR, &row).await?;
     }
 
-    crate::budget::engine::refresh_budget_cache_tx(tx, &budget_id).await?;
-
     let _ = old_budget_id;
     Ok(ImportFullJsonResult {
         budget_id,

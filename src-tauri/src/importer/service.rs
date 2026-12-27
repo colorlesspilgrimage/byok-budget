@@ -1,11 +1,13 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 use chrono::NaiveDate;
 use serde_json::Value;
 use sqlx::SqlitePool;
 
-use crate::db::undo::{fetch_row_by_pk, finish_budget_mutation_tx, InverseOp, Recorder, TableName};
+use crate::db::undo::{
+    fetch_row_by_pk, fetch_rows_by_ids, finish_budget_mutation_tx, InverseOp, Recorder, TableName,
+};
 use crate::ledger::accounts::get_account_tx;
 use crate::ledger::models::{CreateTransactionInput, TransactionRow};
 use crate::ledger::payees::normalize_payee;
@@ -364,8 +366,8 @@ struct ExistingTxn {
     norm_payee: String,
 }
 
-async fn load_existing_for_account_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+async fn load_existing_for_account<'e, E: sqlx::Executor<'e, Database = sqlx::Sqlite>>(
+    executor: E,
     account_id: &str,
 ) -> Result<Vec<ExistingTxn>, LedgerError> {
     type ExistingRow = (String, String, i64, Option<String>, Option<String>, String);
@@ -373,7 +375,7 @@ async fn load_existing_for_account_tx(
         "SELECT id, posted_date, amount_minor, import_hash, normalized_payee, raw_payee FROM transactions WHERE account_id = ?1 AND source_deleted_at IS NULL",
     )
     .bind(account_id)
-    .fetch_all(&mut **tx)
+    .fetch_all(executor)
     .await?;
     Ok(rows
         .into_iter()
@@ -451,8 +453,26 @@ fn classify_rows_for_account(
         .map(|e| (e.date, e.amount_minor, e.norm_payee.as_str()))
         .collect();
 
+    // Prebuilt indexes preserve exact first-match order while avoiding O(existing) scans per row.
+    let mut by_hash: HashMap<&str, usize> = HashMap::new();
+    let mut by_exact_tuple: HashMap<(NaiveDate, i64, &str), usize> = HashMap::new();
+    let mut by_abs_amount: HashMap<u64, Vec<usize>> = HashMap::new();
+    for (i, e) in existing.iter().enumerate() {
+        if let Some(h) = e.import_hash.as_deref() {
+            by_hash.entry(h).or_insert(i);
+        }
+        by_exact_tuple
+            .entry((e.date, e.amount_minor, e.norm_payee.as_str()))
+            .or_insert(i);
+        by_abs_amount
+            .entry(e.amount_minor.unsigned_abs())
+            .or_default()
+            .push(i);
+    }
+
     let mut seen_file_hashes: HashSet<String> = HashSet::new();
     let mut earlier: Vec<(NaiveDate, i64, String, usize)> = Vec::new();
+    let mut earlier_by_abs: HashMap<u64, Vec<usize>> = HashMap::new();
     let mut out = Vec::with_capacity(parsed.data_rows.len());
 
     for (row_index, raw_row) in parsed.data_rows.iter().enumerate() {
@@ -516,15 +536,17 @@ fn classify_rows_for_account(
                     out.push(base(
                         "exact",
                         Some("Already imported (exact match)".to_string()),
-                        existing
-                            .iter()
-                            .find(|e| {
-                                e.import_hash.as_deref() == Some(hash.as_str())
-                                    || (e.date == row_date
-                                        && e.amount_minor == amount_minor
-                                        && e.norm_payee == norm_payee)
-                            })
-                            .map(|e| e.id.clone()),
+                        match (
+                            by_hash.get(hash.as_str()).copied(),
+                            by_exact_tuple
+                                .get(&(row_date, amount_minor, norm_payee.as_str()))
+                                .copied(),
+                        ) {
+                            (Some(a), Some(b)) => Some(existing[a.min(b)].id.clone()),
+                            (Some(a), None) => Some(existing[a].id.clone()),
+                            (None, Some(b)) => Some(existing[b].id.clone()),
+                            (None, None) => None,
+                        },
                     ));
                     continue;
                 }
@@ -538,10 +560,12 @@ fn classify_rows_for_account(
                 }
 
                 // Possible duplicate: same magnitude amount, ±3 days, similar payee vs DB or same file.
-                let db_match = existing.iter().find(|e| {
-                    e.amount_minor.unsigned_abs() == amount_minor.unsigned_abs()
-                        && (e.date - row_date).num_days().abs() <= 3
-                        && payee_similar(&e.norm_payee, &norm_payee)
+                let abs_amt = amount_minor.unsigned_abs();
+                let db_match = by_abs_amount.get(&abs_amt).and_then(|cands| {
+                    cands.iter().map(|&i| &existing[i]).find(|e| {
+                        (e.date - row_date).num_days().abs() <= 3
+                            && payee_similar(&e.norm_payee, &norm_payee)
+                    })
                 });
                 if let Some(m) = db_match {
                     out.push(base(
@@ -554,10 +578,14 @@ fn classify_rows_for_account(
                     ));
                     continue;
                 }
-                let file_match = earlier.iter().find(|(d, amt, np, _)| {
-                    amt.unsigned_abs() == amount_minor.unsigned_abs()
-                        && (*d - row_date).num_days().abs() <= 3
-                        && payee_similar(np, &norm_payee)
+                let file_match = earlier_by_abs.get(&abs_amt).and_then(|cands| {
+                    cands
+                        .iter()
+                        .copied()
+                        .map(|ei| &earlier[ei])
+                        .find(|(d, _, np, _)| {
+                            (*d - row_date).num_days().abs() <= 3 && payee_similar(np, &norm_payee)
+                        })
                 });
                 if let Some((d, _, _, idx)) = file_match {
                     out.push(base(
@@ -571,6 +599,10 @@ fn classify_rows_for_account(
                     continue;
                 }
 
+                earlier_by_abs
+                    .entry(abs_amt)
+                    .or_default()
+                    .push(earlier.len());
                 earlier.push((row_date, amount_minor, norm_payee, row_index));
                 out.push(base("new", None, None));
             }
@@ -622,21 +654,66 @@ fn build_preview(parsed: ParsedCsv, rows: Vec<CsvRowPreview>) -> CsvPreview {
     }
 }
 
-async fn preview_bytes_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    bytes: &[u8],
+fn parse_preview_bytes(bytes: &[u8], mapping: &CsvMapping) -> Result<ParsedCsv, LedgerError> {
+    let (text, enc) = decode_csv_bytes(bytes)?;
+    parse_csv_text_resolved(&text, enc, mapping)
+}
+
+async fn preview_parsed_pool(
+    pool: &SqlitePool,
+    account_id: &str,
+    parsed: ParsedCsv,
+) -> Result<CsvPreview, LedgerError> {
+    let exists: Option<String> = sqlx::query_scalar("SELECT id FROM accounts WHERE id = ?1")
+        .bind(account_id)
+        .fetch_optional(pool)
+        .await?;
+    if exists.is_none() {
+        return Err(LedgerError::NotFound(format!("account {account_id}")));
+    }
+    let existing = load_existing_for_account(pool, account_id).await?;
+    let aid = account_id.to_string();
+    tokio::task::spawn_blocking(move || {
+        let rows = classify_rows_for_account(&aid, &parsed, &existing);
+        build_preview(parsed, rows)
+    })
+    .await
+    .map_err(|e| LedgerError::validation(format!("CSV classify task failed: {e}")))
+}
+
+/// Preview a CSV file without holding a database transaction during file read, parse, or matching.
+pub async fn preview_csv_file_pool(
+    pool: &SqlitePool,
+    path: &str,
     account_id: &str,
     mapping: &CsvMapping,
 ) -> Result<CsvPreview, LedgerError> {
-    let (text, enc) = decode_csv_bytes(bytes)?;
-    let acct = get_account_tx(tx, account_id)
-        .await?
-        .ok_or_else(|| LedgerError::NotFound(format!("account {account_id}")))?;
-    let _ = acct.budget_id;
-    let parsed = parse_csv_text_resolved(&text, enc, mapping)?;
-    let existing = load_existing_for_account_tx(tx, account_id).await?;
-    let rows = classify_rows_for_account(account_id, &parsed, &existing);
-    Ok(build_preview(parsed, rows))
+    let path_owned = path.to_string();
+    let bytes = tokio::task::spawn_blocking(move || read_file_bytes(&path_owned))
+        .await
+        .map_err(|e| LedgerError::validation(format!("CSV read task failed: {e}")))??;
+    let mapping_owned = mapping.clone();
+    let parsed = tokio::task::spawn_blocking(move || parse_preview_bytes(&bytes, &mapping_owned))
+        .await
+        .map_err(|e| LedgerError::validation(format!("CSV parse task failed: {e}")))??;
+    preview_parsed_pool(pool, account_id, parsed).await
+}
+
+pub async fn preview_csv_text_pool(
+    pool: &SqlitePool,
+    text: &str,
+    account_id: &str,
+    mapping: &CsvMapping,
+) -> Result<CsvPreview, LedgerError> {
+    let text_owned = text.to_string();
+    let mapping_owned = mapping.clone();
+    let parsed = tokio::task::spawn_blocking(move || {
+        let (text, enc) = decode_csv_bytes(text_owned.as_bytes())?;
+        parse_csv_text_resolved(&text, enc, &mapping_owned)
+    })
+    .await
+    .map_err(|e| LedgerError::validation(format!("CSV parse task failed: {e}")))??;
+    preview_parsed_pool(pool, account_id, parsed).await
 }
 
 fn read_file_bytes(path: &str) -> Result<Vec<u8>, LedgerError> {
@@ -653,65 +730,47 @@ fn read_file_bytes(path: &str) -> Result<Vec<u8>, LedgerError> {
         .map_err(|e| LedgerError::validation(format!("cannot read CSV file '{path}': {e}")))
 }
 
-pub async fn preview_csv_text_tx_inner(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    text: &str,
-    account_id: &str,
-    mapping: &CsvMapping,
-) -> Result<CsvPreview, LedgerError> {
-    preview_bytes_tx(tx, text.as_bytes(), account_id, mapping).await
-}
-
-pub async fn preview_csv_file_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    path: &str,
-    account_id: &str,
-    mapping: &CsvMapping,
-) -> Result<CsvPreview, LedgerError> {
-    let bytes = read_file_bytes(path)?;
-    preview_bytes_tx(tx, &bytes, account_id, mapping).await
-}
-
-fn replace_recorded_create_snapshot(rec: &mut Recorder, txn_id: &str, fresh: Value) {
-    for op in rec.ops.iter_mut().rev() {
-        if let InverseOp::CreateRows { table, rows } = op {
-            if *table == TableName::Transactions {
-                if let Some(slot) = rows
-                    .iter_mut()
-                    .find(|r| r.get("id").and_then(Value::as_str) == Some(txn_id))
-                {
-                    *slot = fresh;
-                    return;
-                }
-            }
-        }
-    }
-}
-
-/// Commit a CSV import atomically. Exact duplicates and error rows are never imported.
-/// Possible duplicates are skipped unless `import_possible_duplicates` is true.
-pub async fn commit_csv_import_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+/// Commit a CSV import atomically. Reads and parses the CSV outside the write transaction,
+/// then re-validates dedupe hashes inside the transaction before inserting.
+pub async fn commit_csv_import_pool(
+    pool: &SqlitePool,
     input: &CommitCsvImportInput,
 ) -> Result<CommitCsvImportResult, LedgerError> {
-    let bytes: Vec<u8> = match (&input.text, &input.path) {
-        (Some(t), _) if !t.is_empty() => t.as_bytes().to_vec(),
-        (_, Some(p)) if !p.is_empty() => read_file_bytes(p)?,
-        _ => {
-            return Err(LedgerError::validation(
-                "either CSV text or a CSV file path is required",
-            ))
-        }
-    };
-    let (text, encoding) = decode_csv_bytes(&bytes)?;
-    let parsed = parse_csv_text_resolved(&text, encoding, &input.mapping)?;
+    let input_owned = input.clone();
+    let parsed = tokio::task::spawn_blocking(move || -> Result<ParsedCsv, LedgerError> {
+        let bytes: Vec<u8> = match (&input_owned.text, &input_owned.path) {
+            (Some(t), _) if !t.is_empty() => t.as_bytes().to_vec(),
+            (_, Some(p)) if !p.is_empty() => read_file_bytes(p)?,
+            _ => {
+                return Err(LedgerError::validation(
+                    "either CSV text or a CSV file path is required",
+                ))
+            }
+        };
+        let (text, encoding) = decode_csv_bytes(&bytes)?;
+        parse_csv_text_resolved(&text, encoding, &input_owned.mapping)
+    })
+    .await
+    .map_err(|e| LedgerError::validation(format!("CSV parse task failed: {e}")))??;
+
+    let mut tx = pool.begin().await?;
+    let res = commit_csv_import_parsed_tx(&mut tx, input, parsed).await?;
+    tx.commit().await?;
+    Ok(res)
+}
+
+async fn commit_csv_import_parsed_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    input: &CommitCsvImportInput,
+    parsed: ParsedCsv,
+) -> Result<CommitCsvImportResult, LedgerError> {
     let acct = get_account_tx(tx, &input.account_id)
         .await?
         .ok_or_else(|| LedgerError::NotFound(format!("account {}", input.account_id)))?;
     let budget_id = acct.budget_id.clone();
 
     // Re-validate dedupe state inside the write transaction.
-    let existing = load_existing_for_account_tx(tx, &input.account_id).await?;
+    let existing = load_existing_for_account(&mut **tx, &input.account_id).await?;
     let preview_rows = classify_rows_for_account(&input.account_id, &parsed, &existing);
 
     let import_possible = input.import_possible_duplicates.unwrap_or(false);
@@ -759,6 +818,7 @@ pub async fn commit_csv_import_tx(
 
     let mut rec = Recorder::new();
     let mut imported_count = 0usize;
+    let mut created_ids: Vec<String> = Vec::new();
     let mut skipped_exact = 0usize;
     let mut skipped_possible = 0usize;
     let mut error_row_count = 0usize;
@@ -868,17 +928,45 @@ pub async fn commit_csv_import_tx(
             .execute(&mut **tx)
             .await?;
 
-        // Refresh CreateRows snapshot so standard undo compares the final stored row.
-        if let Some(fresh) = fetch_row_by_pk(
-            tx,
-            TableName::Transactions,
-            &serde_json::json!({"id": created.id}),
-        )
-        .await?
-        {
-            replace_recorded_create_snapshot(&mut rec, &created.id, fresh);
-        }
+        created_ids.push(created.id);
         imported_count += 1;
+    }
+
+    // Batch-fetch final transaction rows once (for import_hash/batch_id) and coalesce per-row
+    // CreateRows entries into a single inverse op at the position of the last inserted txn.
+    if !created_ids.is_empty() {
+        let fresh_rows = fetch_rows_by_ids(tx, TableName::Transactions, &created_ids).await?;
+        let mut by_id: HashMap<String, Value> = fresh_rows
+            .into_iter()
+            .filter_map(|v| {
+                let id = v.get("id").and_then(Value::as_str)?.to_string();
+                Some((id, v))
+            })
+            .collect();
+        let ordered_rows: Vec<Value> = created_ids
+            .iter()
+            .filter_map(|id| by_id.remove(id))
+            .collect();
+        let mut last_pos: Option<usize> = None;
+        let mut i = 0usize;
+        while i < rec.ops.len() {
+            if matches!(&rec.ops[i], InverseOp::CreateRows { table, .. } if *table == TableName::Transactions)
+            {
+                last_pos = Some(i);
+                rec.ops.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+        if let Some(pos) = last_pos {
+            rec.ops.insert(
+                pos.min(rec.ops.len()),
+                InverseOp::CreateRows {
+                    table: TableName::Transactions,
+                    rows: ordered_rows,
+                },
+            );
+        }
     }
 
     for (rule_id, hits) in &rule_hits {

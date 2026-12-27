@@ -3,10 +3,7 @@ use std::collections::{BTreeMap, HashMap};
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, SqlitePool};
 
-use crate::ledger::{
-    first_day_of_month, is_cash_account_type, months_between_inclusive, shift_month, validate_ym,
-    ym_from_date, LedgerError,
-};
+use crate::ledger::{is_cash_account_type, months_between_inclusive, validate_ym, LedgerError};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OverspendingPolicy {
@@ -292,7 +289,7 @@ pub async fn compute_series_range_tx(
               AND t.source_deleted_at IS NULL AND t.pending = 0
               AND t.category_id IS NOT NULL
               AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id)
-              AND substr(t.posted_date, 1, 7) >= ?2 AND substr(t.posted_date, 1, 7) <= ?3
+              AND t.posted_date >= (?2 || '-01') AND t.posted_date < date(?3 || '-01', '+1 month')
             GROUP BY ym, t.account_id, t.category_id
             UNION ALL
             SELECT substr(t.posted_date, 1, 7) AS ym, t.account_id AS account_id, s.category_id AS category_id, SUM(s.amount_minor) AS total
@@ -302,7 +299,7 @@ pub async fn compute_series_range_tx(
             WHERE t.budget_id = ?1 AND a.include_in_budget = 1
               AND t.source_deleted_at IS NULL AND t.pending = 0
               AND s.category_id IS NOT NULL
-              AND substr(t.posted_date, 1, 7) >= ?2 AND substr(t.posted_date, 1, 7) <= ?3
+              AND t.posted_date >= (?2 || '-01') AND t.posted_date < date(?3 || '-01', '+1 month')
             GROUP BY ym, t.account_id, s.category_id
         ) GROUP BY ym, account_id, category_id
         "#,
@@ -374,7 +371,7 @@ pub async fn compute_series_range_tx(
           AND ct.amount_minor > 0 AND ot.amount_minor = -ct.amount_minor
           AND ct.source_deleted_at IS NULL AND ct.pending = 0
           AND ot.source_deleted_at IS NULL AND ot.pending = 0
-          AND substr(ct.posted_date, 1, 7) >= ?2 AND substr(ct.posted_date, 1, 7) <= ?3
+          AND ct.posted_date >= (?2 || '-01') AND ct.posted_date < date(?3 || '-01', '+1 month')
         GROUP BY ym, ct.account_id
         "#,
     )
@@ -392,7 +389,7 @@ pub async fn compute_series_range_tx(
     let alloc_rows: Vec<(String, String, i64)> = sqlx::query_as(
         "SELECT substr(bm.month, 1, 7) AS ym, ba.category_id, ba.budgeted_minor \
          FROM budget_allocations ba JOIN budget_months bm ON bm.id = ba.budget_month_id \
-         WHERE bm.budget_id = ?1 AND substr(bm.month, 1, 7) <= ?2",
+         WHERE bm.budget_id = ?1 AND bm.month < date(?2 || '-01', '+1 month')",
     )
     .bind(budget_id)
     .bind(end_month)
@@ -418,7 +415,7 @@ pub async fn compute_series_range_tx(
          WHERE t.budget_id = ?1 AND a.include_in_budget = 1 \
            AND a.type IN ('checking', 'savings', 'cash', 'other_asset') \
            AND t.source_deleted_at IS NULL AND t.pending = 0 \
-           AND substr(t.posted_date, 1, 7) <= ?2 \
+           AND t.posted_date < date(?2 || '-01', '+1 month') \
          GROUP BY ym ORDER BY ym ASC",
     )
     .bind(budget_id)
@@ -586,89 +583,6 @@ pub async fn compute_series_range_tx(
     }
 
     Ok(result)
-}
-
-/// Recompute `budget_month_summary_cache` and `budget_month_category_cache` inside the current
-/// SQLite write transaction, sequentially from epoch month so every month's carryover is exact.
-pub async fn refresh_budget_cache_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    budget_id: &str,
-) -> Result<(), LedgerError> {
-    let current_ym = chrono::Utc::now().format("%Y-%m").to_string();
-    let horizon_default = shift_month(&current_ym, 24);
-    let max_bm: Option<String> =
-        sqlx::query_scalar("SELECT MAX(month) FROM budget_months WHERE budget_id = ?1")
-            .bind(budget_id)
-            .fetch_one(&mut **tx)
-            .await?;
-    let max_tx: Option<String> =
-        sqlx::query_scalar("SELECT MAX(posted_date) FROM transactions WHERE budget_id = ?1")
-            .bind(budget_id)
-            .fetch_one(&mut **tx)
-            .await?;
-    let mut horizon = horizon_default;
-    if let Some(m) = max_bm.map(|s| s[..7.min(s.len())].to_string()) {
-        if m > horizon {
-            horizon = m;
-        }
-    }
-    if let Some(m) = max_tx.map(|s| ym_from_date(&s)) {
-        if m > horizon {
-            horizon = m;
-        }
-    }
-    let start = effective_epoch_start(tx, budget_id, &horizon).await?;
-    let series = compute_series_range_tx(tx, budget_id, &start, &horizon).await?;
-    let now = crate::ledger::now_iso();
-
-    sqlx::query("DELETE FROM budget_month_category_cache WHERE budget_id = ?1")
-        .bind(budget_id)
-        .execute(&mut **tx)
-        .await?;
-    sqlx::query("DELETE FROM budget_month_summary_cache WHERE budget_id = ?1")
-        .bind(budget_id)
-        .execute(&mut **tx)
-        .await?;
-
-    for (ym, s) in &series {
-        sqlx::query(
-            "INSERT INTO budget_month_summary_cache (budget_id, month, rta_minor, cash_in_minor, total_budgeted_minor, \
-             prior_overspend_deduction_minor, held_minor, activity_total_minor, overspent_total_minor, cash_total_minor, overspending_policy, updated_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-        )
-        .bind(budget_id)
-        .bind(first_day_of_month(ym))
-        .bind(s.rta_minor)
-        .bind(s.cash_in_minor)
-        .bind(s.budgeted_total_minor)
-        .bind(s.prior_overspend_deduction_minor)
-        .bind(s.held_minor)
-        .bind(s.activity_total_minor)
-        .bind(s.overspent_total_minor)
-        .bind(s.cash_total_minor)
-        .bind(&s.overspending_policy)
-        .bind(&now)
-        .execute(&mut **tx)
-        .await?;
-
-        for c in &s.categories {
-            sqlx::query(
-                "INSERT INTO budget_month_category_cache (budget_id, month, category_id, carry_in_minor, budgeted_minor, activity_minor, available_minor, updated_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            )
-            .bind(budget_id)
-            .bind(first_day_of_month(ym))
-            .bind(&c.category_id)
-            .bind(c.carry_in_minor)
-            .bind(c.budgeted_minor)
-            .bind(c.activity_minor)
-            .bind(c.available_minor)
-            .bind(&now)
-            .execute(&mut **tx)
-            .await?;
-        }
-    }
-    Ok(())
 }
 
 pub async fn get_overspending_policy_info(

@@ -168,35 +168,6 @@ async fn twelve_month_multi_bank_cc_simulation_matches_caches_and_balances() -> 
             let sm = h.month(month_m).await;
             assert_master_identity(&sm);
         }
-
-        // Verify SQL caches match live computed summary numbers.
-        let cached: Option<(i64, i64, i64, i64)> = sqlx::query_as(
-            "SELECT rta_minor, cash_in_minor, held_minor, cash_total_minor FROM budget_month_summary_cache \
-             WHERE budget_id = ?1 AND month = ?2",
-        )
-        .bind(&h.budget.id)
-        .bind(format!("{ym}-01"))
-        .fetch_optional(h.state.db.pool())
-        .await?;
-        let c = cached.expect("summary cache row exists for simulated month");
-        assert_eq!(
-            c,
-            (
-                s.rta_minor,
-                s.cash_in_minor,
-                s.held_minor,
-                s.cash_total_minor
-            )
-        );
-
-        let cache_cat_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM budget_month_category_cache WHERE budget_id = ?1 AND month = ?2",
-        )
-        .bind(&h.budget.id)
-        .bind(format!("{ym}-01"))
-        .fetch_one(h.state.db.pool())
-        .await?;
-        assert_eq!(cache_cat_count as usize, s.categories.len());
     }
 
     // Independent account-balance sum check for Cash at December.
@@ -293,19 +264,33 @@ async fn undo_restores_exact_caches_and_detects_conflicts() -> anyhow::Result<()
     let chk = h.acct("checking", "Checking", 100000, "2027-01-01").await;
     h.bud("2027-01", "Groceries", 20000).await;
 
-    // Snapshot all summary + category cache rows (ignoring volatile updated_at timestamp).
-    type SummaryCacheTuple = (String, i64, i64, i64, i64, i64, i64, i64, String);
-    type CategoryCacheTuple = (String, String, i64, i64, i64, i64);
+    // Snapshot live computed month summaries to verify undo restores exact integer state.
+    type MonthSnap = (String, i64, i64, i64, i64, i64, i64);
     let snapshot = |pool: sqlx::SqlitePool| {
         let bid = h.budget.id.clone();
         async move {
-            let s: Vec<SummaryCacheTuple> = sqlx::query_as(
-                "SELECT month, rta_minor, cash_in_minor, total_budgeted_minor, prior_overspend_deduction_minor, held_minor, activity_total_minor, cash_total_minor, overspending_policy FROM budget_month_summary_cache WHERE budget_id = ?1 ORDER BY month",
-            ).bind(&bid).fetch_all(&pool).await?;
-            let c: Vec<CategoryCacheTuple> = sqlx::query_as(
-                "SELECT month, category_id, carry_in_minor, budgeted_minor, activity_minor, available_minor FROM budget_month_category_cache WHERE budget_id = ?1 ORDER BY month, category_id",
-            ).bind(&bid).fetch_all(&pool).await?;
-            Ok::<_, sqlx::Error>((s, c))
+            let mut tx = pool.begin().await?;
+            let series = byok_budget_lib::budget::engine::compute_series_range_tx(
+                &mut tx, &bid, "2027-01", "2027-12",
+            )
+            .await?;
+            tx.commit().await?;
+            Ok::<_, anyhow::Error>(
+                series
+                    .into_iter()
+                    .map(|(ym, s)| {
+                        (
+                            ym,
+                            s.rta_minor,
+                            s.cash_in_minor,
+                            s.budgeted_total_minor,
+                            s.held_minor,
+                            s.cash_total_minor,
+                            s.activity_total_minor,
+                        )
+                    })
+                    .collect::<Vec<MonthSnap>>(),
+            )
         }
     };
     let before_snap = snapshot(h.state.db.pool().clone()).await?;
@@ -369,7 +354,7 @@ async fn undo_restores_exact_caches_and_detects_conflicts() -> anyhow::Result<()
     let after_snap = snapshot(h.state.db.pool().clone()).await?;
     assert_eq!(
         before_snap, after_snap,
-        "undo all must restore cache rows byte-for-byte in integer/string columns"
+        "undo all must restore computed month summaries byte-for-byte"
     );
     let m = h.month("2027-01").await;
     assert_master_identity(&m);
