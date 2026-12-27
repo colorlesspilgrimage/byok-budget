@@ -215,7 +215,7 @@ export function ImportWizard({
             aria-current={step === n ? 'step' : undefined}
             className={`rounded-lg border px-3 py-2 text-xs font-medium ${
               step === n
-                ? 'border-teal-600 bg-teal-50 text-teal-900 dark:border-teal-500 dark:bg-teal-950 dark:text-teal-200'
+                ? 'border-accent-600 bg-accent-50 text-accent-900 dark:border-accent-500 dark:bg-accent-950 dark:text-accent-200'
                 : 'border-slate-200 bg-white text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400'
             }`}
           >

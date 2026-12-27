@@ -106,7 +106,7 @@ export function ProposalCard({
   const showStale = p.isStale && p.status === 'pending';
 
   return (
-    <Card data-testid={`proposal-card-${p.id}`} className="border-teal-200 dark:border-teal-900">
+    <Card data-testid={`proposal-card-${p.id}`} className="border-accent-200 dark:border-accent-900">
       <CardHeader
         title={p.title}
         description={KIND_LABELS[p.kind] ?? p.kind}

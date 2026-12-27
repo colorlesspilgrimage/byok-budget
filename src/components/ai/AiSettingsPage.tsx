@@ -276,7 +276,7 @@ export function AiSettingsPage({
                 type="checkbox"
                 checked={settings?.enabled ?? false}
                 onChange={(e) => void patchSettings({ enabled: e.target.checked })}
-                className="h-4 w-4 accent-teal-700"
+                className="h-4 w-4 accent-accent-700"
               />
               Master AI switch
             </label>
@@ -285,7 +285,7 @@ export function AiSettingsPage({
                 type="checkbox"
                 checked={settings?.localOnlyMode ?? false}
                 onChange={(e) => void patchSettings({ localOnlyMode: e.target.checked })}
-                className="h-4 w-4 accent-teal-700"
+                className="h-4 w-4 accent-accent-700"
               />
               Local-only mode
             </label>
@@ -294,7 +294,7 @@ export function AiSettingsPage({
                 type="checkbox"
                 checked={settings?.categorizeEnabled ?? false}
                 onChange={(e) => void patchSettings({ categorizeEnabled: e.target.checked })}
-                className="h-4 w-4 accent-teal-700"
+                className="h-4 w-4 accent-accent-700"
               />
               Enable AI categorization
             </label>
@@ -339,7 +339,7 @@ export function AiSettingsPage({
               className="h-2.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800"
             >
               <div
-                className={`h-full ${spendPct >= 90 ? 'bg-red-500' : 'bg-teal-600'}`}
+                className={`h-full ${spendPct >= 90 ? 'bg-red-500' : 'bg-accent-600'}`}
                 style={{ width: `${capMicros !== null ? spendPct : Math.min(100, spendPct)}%` }}
               />
             </div>

@@ -283,7 +283,7 @@ export function BackupRestoreCard({
       <CardHeader
         title="Backup & restore"
         description="Encrypted with Argon2id and AES-256-GCM (BBKP0001). Backups include every budget and never contain keyring secrets."
-        action={<ShieldCheck className="h-5 w-5 text-teal-600" aria-hidden="true" />}
+        action={<ShieldCheck className="h-5 w-5 text-accent-600" aria-hidden="true" />}
       />
       <CardContent className="space-y-6">
         {error && <div role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700 dark:bg-red-950 dark:text-red-300">{error}</div>}

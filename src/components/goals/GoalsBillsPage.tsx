@@ -149,7 +149,7 @@ export function GoalsBillsPage({
       <section className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="flex items-center gap-2 text-base font-semibold text-slate-800 dark:text-slate-200">
-            <Target className="h-4 w-4 text-teal-600" aria-hidden="true" /> Savings goals ({goals.length})
+            <Target className="h-4 w-4 text-accent-600" aria-hidden="true" /> Savings goals ({goals.length})
           </h2>
           <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
             <input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} />
@@ -183,7 +183,7 @@ export function GoalsBillsPage({
                     aria-valuemax={100}
                     className="h-2.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800"
                   >
-                    <div className="h-full bg-teal-600" style={{ width: `${Math.min(100, g.percentComplete)}%` }} />
+                    <div className="h-full bg-accent-600" style={{ width: `${Math.min(100, g.percentComplete)}%` }} />
                   </div>
                   <div className="flex justify-between">
                     <span>Funded (Available): <strong>{formatMoneyMinor(g.fundedMinor, currencyCode)}</strong></span>
@@ -340,8 +340,8 @@ export function GoalsBillsPage({
       )}
 
       {goalModalOpen && (
-        <div role="dialog" aria-modal="true" aria-label={editingGoal ? 'Edit savings goal' : 'New savings goal'} className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <Card className="w-full max-w-md">
+        <div role="dialog" aria-modal="true" aria-label={editingGoal ? 'Edit savings goal' : 'New savings goal'} className="fixed inset-0 animate-backdrop-in z-50 flex items-center justify-center bg-black/40 p-4">
+          <Card className="animate-modal-in w-full max-w-md">
             <CardHeader
               title={editingGoal ? 'Edit savings goal' : 'New savings goal'}
               description="Funded amount = current envelope Available for the chosen category (clamped at zero)."

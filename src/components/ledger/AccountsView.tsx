@@ -312,7 +312,7 @@ export function AccountsView({
           {showAdd && (
             <form
               onSubmit={(e) => void handleCreate(e)}
-              className="space-y-4 rounded-xl border border-teal-200 bg-teal-50/40 p-4 dark:border-teal-900 dark:bg-teal-950/20"
+              className="space-y-4 rounded-xl border border-accent-200 bg-accent-50/40 p-4 dark:border-accent-900 dark:bg-accent-950/20"
             >
               <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                 New account

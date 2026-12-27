@@ -20,6 +20,7 @@ import { Button } from './components/ui/button';
 import { Card, CardContent, CardHeader } from './components/ui/card';
 import { Input, Select } from './components/ui/input';
 import { Sidebar, type TabId } from './components/Sidebar';
+import { useAppearance } from './lib/appearance';
 import { SettingsPage } from './components/SettingsPage';
 import { BanksPage } from './components/plaid/BanksPage';
 import { GoalsBillsPage } from './components/goals/GoalsBillsPage';
@@ -64,13 +65,7 @@ const CURRENCIES = ['USD', 'EUR', 'GBP', 'CAD', 'AUD', 'JPY'];
 
 export function App({ ipc = getDefaultIpc() }: { ipc?: IpcBridge }) {
   const [activeTab, setActiveTab] = useState<TabId>('budget');
-  const [dark, setDark] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('byok-theme') === 'dark';
-    } catch {
-      return false;
-    }
-  });
+  const { dark, toggleDark } = useAppearance();
   const [budgets, setBudgets] = useState<Budget[]>([]);
   const [activeBudgetId, setActiveBudgetId] = useState<string>('');
   const [health, setHealth] = useState<AppHealth | null>(null);
@@ -93,14 +88,7 @@ export function App({ ipc = getDefaultIpc() }: { ipc?: IpcBridge }) {
   const [updatePill, setUpdatePill] = useState<{ version: string | null } | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
 
-  useEffect(() => {
-    document.documentElement.classList.toggle('dark', dark);
-    try {
-      localStorage.setItem('byok-theme', dark ? 'dark' : 'light');
-    } catch {
-      // ignore storage errors in private contexts
-    }
-  }, [dark]);
+
 
   const refreshHealth = useCallback(async () => {
     try {
@@ -236,7 +224,7 @@ export function App({ ipc = getDefaultIpc() }: { ipc?: IpcBridge }) {
         selectTab('settings');
         setUpdatesCheckTrigger((n) => n + 1);
       },
-      toggleTheme: () => setDark((d) => !d),
+      toggleTheme: () => toggleDark(),
       syncPlaid: async () => {
         try {
           const summaries = await ipc.plaidSyncNow(null);
@@ -280,7 +268,7 @@ export function App({ ipc = getDefaultIpc() }: { ipc?: IpcBridge }) {
       },
       openPlaidConnect: () => selectTab('banks'),
     }),
-    [ipc, activeBudgetId],
+    [ipc, activeBudgetId, toggleDark],
   );
 
   const handlersRef = useRef(actionHandlers);
@@ -370,7 +358,7 @@ export function App({ ipc = getDefaultIpc() }: { ipc?: IpcBridge }) {
 
           <div className="flex flex-wrap items-center gap-2">
             {updatePill && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-teal-100 px-2.5 py-0.5 text-xs font-medium text-teal-800 dark:bg-teal-950 dark:text-teal-200">
+              <span className="inline-flex items-center gap-1 rounded-full bg-accent-100 px-2.5 py-0.5 text-xs font-medium text-accent-800 dark:bg-accent-950 dark:text-accent-200">
                 <button
                   type="button"
                   onClick={() => {
@@ -385,7 +373,7 @@ export function App({ ipc = getDefaultIpc() }: { ipc?: IpcBridge }) {
                   type="button"
                   aria-label="Dismiss update available notification"
                   onClick={() => setUpdatePill(null)}
-                  className="cursor-pointer px-1 text-teal-700 hover:text-teal-900 dark:text-teal-300"
+                  className="cursor-pointer px-1 text-accent-700 hover:text-accent-900 dark:text-accent-300"
                 >
                   ×
                 </button>
@@ -404,11 +392,11 @@ export function App({ ipc = getDefaultIpc() }: { ipc?: IpcBridge }) {
             </Button>
             <button
               type="button"
-              onClick={() => setDark((d) => !d)}
+              onClick={() => toggleDark()}
               aria-label={dark ? 'Switch to light theme' : 'Switch to dark theme'}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-900"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 transition-all duration-200 hover:-translate-y-px hover:bg-slate-50 active:scale-[0.98] dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-900"
             >
-              {dark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+              {dark ? <Sun className="h-3.5 w-3.5 transition-transform duration-300" /> : <Moon className="h-3.5 w-3.5 transition-transform duration-300" />}
               {dark ? 'Light' : 'Dark'}
             </button>
           </div>
@@ -427,7 +415,7 @@ export function App({ ipc = getDefaultIpc() }: { ipc?: IpcBridge }) {
           {actionNotice && (
             <div
               role="status"
-              className="mx-auto mb-4 flex max-w-6xl items-center justify-between rounded-lg border border-teal-200 bg-teal-50 px-4 py-2 text-sm text-teal-900 dark:border-teal-900 dark:bg-teal-950 dark:text-teal-100"
+              className="animate-toast-in mx-auto mb-4 flex max-w-6xl items-center justify-between rounded-lg border border-accent-200 bg-accent-50 px-4 py-2 text-sm text-accent-900 shadow-xs dark:border-accent-900 dark:bg-accent-950 dark:text-accent-100"
             >
               <span>{actionNotice}</span>
               <button
@@ -441,6 +429,7 @@ export function App({ ipc = getDefaultIpc() }: { ipc?: IpcBridge }) {
             </div>
           )}
 
+          <div key={`${activeBudgetId}:${activeTab}`} className="animate-page-in">
           {activeTab === 'budget' && (
             <div className="space-y-4">
               <BudgetGrid
@@ -595,6 +584,7 @@ export function App({ ipc = getDefaultIpc() }: { ipc?: IpcBridge }) {
               updatesCheckTrigger={updatesCheckTrigger}
             />
           )}
+          </div>
         </main>
       </div>
 
@@ -634,9 +624,9 @@ export function App({ ipc = getDefaultIpc() }: { ipc?: IpcBridge }) {
             role="dialog"
             aria-modal="true"
             aria-label="New transaction"
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+            className="fixed inset-0 animate-backdrop-in z-50 flex items-center justify-center bg-black/40 p-4"
           >
-            <Card className="w-full max-w-md">
+            <Card className="animate-modal-in w-full max-w-md">
               <CardHeader
                 title="New transaction"
                 description="Create an account first before recording a transaction."
@@ -678,9 +668,9 @@ export function App({ ipc = getDefaultIpc() }: { ipc?: IpcBridge }) {
         <div
           role="dialog"
           aria-label="Create budget"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+          className="fixed inset-0 animate-backdrop-in z-50 flex items-center justify-center bg-black/40 p-4"
         >
-          <Card className="w-full max-w-md">
+          <Card className="animate-modal-in w-full max-w-md">
             <CardHeader
               title="Create budget"
               description="Each budget has its own accounts, categories, and envelope history."

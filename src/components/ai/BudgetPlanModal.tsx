@@ -237,7 +237,7 @@ export function BudgetPlanModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+      className="fixed inset-0 animate-backdrop-in z-50 flex items-center justify-center bg-black/50 p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget && !busy) onClose();
       }}
@@ -247,7 +247,7 @@ export function BudgetPlanModal({
         aria-modal="true"
         aria-label="AI Budget Plan"
         data-testid="budget-plan-modal"
-        className="max-h-[90vh] w-full max-w-4xl overflow-y-auto"
+        className="animate-modal-in max-h-[90vh] w-full max-w-4xl overflow-y-auto"
       >
         <Card>
           <CardHeader
@@ -304,7 +304,7 @@ export function BudgetPlanModal({
                 onChange={(e) => setNotes(e.target.value)}
                 maxLength={500}
                 rows={3}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:outline-2 focus:outline-teal-600/30 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-accent-600 focus:outline-2 focus:outline-accent-600/30 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                 placeholder="e.g. Prioritize groceries and utilities"
               />
               <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">

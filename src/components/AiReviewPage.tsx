@@ -277,7 +277,7 @@ export function AiReviewPage({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="flex items-center gap-2 text-xl font-semibold text-slate-900 dark:text-slate-100">
-            <Sparkles className="h-5 w-5 text-teal-600" aria-hidden="true" />
+            <Sparkles className="h-5 w-5 text-accent-600" aria-hidden="true" />
             AI Review
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400">
@@ -412,7 +412,7 @@ export function AiReviewPage({
             )}
 
             {activeJob && (
-              <div className="mt-4 space-y-2 rounded-lg bg-teal-50/60 p-3 dark:bg-teal-950/30">
+              <div className="mt-4 space-y-2 rounded-lg bg-accent-50/60 p-3 dark:bg-accent-950/30">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="font-medium text-slate-800 dark:text-slate-100">
                     AI job {activeJob.status} · {activeJob.progressDone}/{activeJob.progressTotal || '?'} transactions
@@ -430,7 +430,7 @@ export function AiReviewPage({
                   className="h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700"
                 >
                   <div
-                    className="h-full bg-teal-600 transition-all"
+                    className="h-full bg-accent-600 transition-all"
                     style={{
                       width: `${activeJob.progressTotal > 0 ? Math.min(100, (activeJob.progressDone / activeJob.progressTotal) * 100) : 5}%`,
                     }}
@@ -556,7 +556,7 @@ export function AiReviewPage({
                           )}
                         </td>
                         <td className="py-2 pr-3 whitespace-nowrap">{formatMoneyMinor(s.amountMinor)}</td>
-                        <td className="py-2 pr-3 font-medium text-teal-700 dark:text-teal-300">
+                        <td className="py-2 pr-3 font-medium text-accent-700 dark:text-accent-300">
                           {s.suggestedCategoryName ?? '—'}
                         </td>
                         <td className="py-2 pr-3">

@@ -10,7 +10,7 @@ const styles: Record<BadgeVariant, string> = {
     'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300',
   warning:
     'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300',
-  accent: 'bg-teal-100 text-teal-800 dark:bg-teal-950 dark:text-teal-300',
+  accent: 'bg-accent-100 text-accent-800 dark:bg-accent-950 dark:text-accent-300',
 };
 
 export function Badge({

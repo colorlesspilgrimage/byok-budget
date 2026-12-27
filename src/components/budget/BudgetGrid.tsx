@@ -329,7 +329,7 @@ export function BudgetGrid({
                 className={`text-3xl font-bold tabular-nums ${
                   summary.rtaMinor < 0
                     ? 'text-red-600 dark:text-red-400'
-                    : 'text-teal-700 dark:text-teal-300'
+                    : 'text-accent-700 dark:text-accent-300'
                 }`}
                 data-testid="rta-value"
               >
@@ -602,7 +602,7 @@ export function BudgetGrid({
                               return next;
                             })
                           }
-                          className="inline-flex items-center gap-1.5 text-slate-800 hover:text-teal-700 dark:text-slate-100 cursor-pointer"
+                          className="inline-flex items-center gap-1.5 text-slate-800 hover:text-accent-700 dark:text-slate-100 cursor-pointer"
                         >
                           {collapsed ? (
                             <ChevronRight className="h-4 w-4" aria-hidden="true" />
@@ -618,7 +618,7 @@ export function BudgetGrid({
                       <td className="px-3 py-2 text-right">
                         <button
                           type="button"
-                          className="text-xs font-normal text-teal-700 hover:underline dark:text-teal-400 cursor-pointer"
+                          className="text-xs font-normal text-accent-700 hover:underline dark:text-accent-400 cursor-pointer"
                           onClick={() => {
                             setNewCategoryForGroup(
                               newCategoryForGroup === group.groupId ? null : group.groupId,
@@ -632,7 +632,7 @@ export function BudgetGrid({
                     </tr>,
                     ...(newCategoryForGroup === group.groupId
                       ? [
-                          <tr key={`ng-${group.groupId}`} className="bg-teal-50/40 dark:bg-teal-950/20">
+                          <tr key={`ng-${group.groupId}`} className="bg-accent-50/40 dark:bg-accent-950/20">
                             <td colSpan={5} className="px-4 py-2">
                               <form
                                 className="flex items-center gap-2"
@@ -703,7 +703,7 @@ export function BudgetGrid({
                                   type="button"
                                   aria-label={`Edit budgeted for ${cat.name}`}
                                   onClick={() => startEdit(cat)}
-                                  className="w-28 rounded px-2 py-1 text-right tabular-nums hover:bg-teal-50 hover:text-teal-800 dark:hover:bg-slate-800 cursor-text"
+                                  className="w-28 rounded px-2 py-1 text-right tabular-nums hover:bg-accent-50 hover:text-accent-800 dark:hover:bg-slate-800 cursor-text"
                                 >
                                   {formatMinorPlain(cat.budgetedMinor)}
                                 </button>
@@ -728,7 +728,7 @@ export function BudgetGrid({
                                   setMoveTo('');
                                   setMoveOpen(true);
                                 }}
-                                className="text-xs text-slate-500 hover:text-teal-700 dark:text-slate-400 dark:hover:text-teal-300 cursor-pointer"
+                                className="text-xs text-slate-500 hover:text-accent-700 dark:text-slate-400 dark:hover:text-accent-300 cursor-pointer"
                               >
                                 Move
                               </button>
@@ -752,9 +752,9 @@ export function BudgetGrid({
         <div
           role="dialog"
           aria-label="Move money"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+          className="fixed inset-0 animate-backdrop-in z-50 flex items-center justify-center bg-black/40 p-4"
         >
-          <Card className="w-full max-w-md">
+          <Card className="animate-modal-in w-full max-w-md">
             <CardHeader
               title="Move money"
               description="Move budgeted funds between envelopes or Ready to Assign."

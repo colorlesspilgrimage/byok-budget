@@ -40,7 +40,7 @@ export function EgressPreviewModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+      className="fixed inset-0 animate-backdrop-in z-50 flex items-center justify-center bg-black/50 p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -49,7 +49,7 @@ export function EgressPreviewModal({
         role="dialog"
         aria-modal="true"
         aria-label="Data Egress Preview"
-        className="w-full max-w-3xl"
+        className="animate-modal-in w-full max-w-3xl"
       >
         <Card>
           <CardHeader

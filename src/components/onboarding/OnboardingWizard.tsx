@@ -288,9 +288,9 @@ export function OnboardingWizard({
       role="dialog"
       aria-modal="true"
       aria-label="Onboarding guide"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+      className="fixed inset-0 animate-backdrop-in z-50 flex items-center justify-center bg-black/50 p-4"
     >
-      <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl bg-slate-50 shadow-2xl dark:bg-slate-950">
+      <div className="animate-modal-in flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl bg-slate-50 shadow-2xl dark:bg-slate-950">
         <div className="flex items-center justify-between border-b border-slate-200 bg-white px-6 py-4 dark:border-slate-800 dark:bg-slate-900">
           <div>
             <h1 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
@@ -309,7 +309,7 @@ export function OnboardingWizard({
           {[1, 2, 3, 4, 5].map((n) => (
             <div
               key={n}
-              className={`h-1.5 rounded-full ${n <= step ? 'bg-teal-600' : 'bg-slate-200 dark:bg-slate-800'}`}
+              className={`h-1.5 rounded-full ${n <= step ? 'bg-accent-600' : 'bg-slate-200 dark:bg-slate-800'}`}
             />
           ))}
         </div>
@@ -437,8 +437,8 @@ export function OnboardingWizard({
                     aria-pressed={source === card.id}
                     className={`cursor-pointer rounded-xl border p-4 text-left transition-colors ${
                       source === card.id
-                        ? 'border-teal-600 bg-teal-50/70 dark:border-teal-500 dark:bg-teal-950/40'
-                        : 'border-slate-200 bg-white hover:border-teal-400 dark:border-slate-800 dark:bg-slate-900'
+                        ? 'border-accent-600 bg-accent-50/70 dark:border-accent-500 dark:bg-accent-950/40'
+                        : 'border-slate-200 bg-white hover:border-accent-400 dark:border-slate-800 dark:bg-slate-900'
                     }`}
                   >
                     <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">{card.title}</div>
@@ -514,7 +514,7 @@ export function OnboardingWizard({
                     aria-pressed={presetKey === p.key}
                     className={`cursor-pointer rounded-xl border p-3 text-left ${
                       presetKey === p.key
-                        ? 'border-teal-600 bg-teal-50 dark:border-teal-500 dark:bg-teal-950/40'
+                        ? 'border-accent-600 bg-accent-50 dark:border-accent-500 dark:bg-accent-950/40'
                         : 'border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900'
                     }`}
                   >
@@ -538,7 +538,7 @@ export function OnboardingWizard({
                           href="https://ollama.com/download"
                           target="_blank"
                           rel="noreferrer"
-                          className="inline-flex items-center gap-1 text-teal-700 underline dark:text-teal-300"
+                          className="inline-flex items-center gap-1 text-accent-700 underline dark:text-accent-300"
                         >
                           https://ollama.com/download <ExternalLink className="h-3 w-3" aria-hidden="true" />
                         </a>
@@ -625,7 +625,7 @@ export function OnboardingWizard({
           {step === 5 && (
             <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
               <div className="flex items-center gap-2">
-                <Sparkles className="h-5 w-5 text-teal-600" aria-hidden="true" />
+                <Sparkles className="h-5 w-5 text-accent-600" aria-hidden="true" />
                 <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">You&apos;re ready to budget</h2>
               </div>
               <dl className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">

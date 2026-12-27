@@ -5,6 +5,7 @@ import { formatIpcError } from '../lib/ipc';
 import type { AppHealth, Budget, SecretPutStatus } from '../types';
 import { BackupRestoreCard, DemoDataCard, ExportCard } from './settings/DataManagementCards';
 import { DesktopBehaviorCard, UpdatesAboutCard } from './settings/DesktopCards';
+import { AppearanceCard } from './settings/AppearanceCard';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { Card, CardContent, CardHeader } from './ui/card';
@@ -35,10 +36,11 @@ export function SettingsPage({
       <div>
         <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">Settings</h1>
         <p className="text-sm text-slate-500 dark:text-slate-400">
-          Local storage health, secret storage backend, and vault verification.
+          Appearance, local storage health, secret storage backend, and vault verification.
         </p>
       </div>
 
+      <AppearanceCard />
       <SystemHealthCard health={health} error={healthError} onRefresh={onRefreshHealth} />
       {health?.secretVaultLocked && (
         <VaultUnlockCard ipc={ipc} onUnlocked={onRefreshHealth} />
@@ -250,7 +252,7 @@ export function SecretVaultCard({
       />
       <CardContent className="space-y-4">
         <div className="flex items-start gap-2 rounded-lg bg-slate-50 p-3 text-xs text-slate-600 dark:bg-slate-950 dark:text-slate-400">
-          <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-teal-600" aria-hidden="true" />
+          <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-accent-600" aria-hidden="true" />
           <p>
             Entries are stored under the isolated <code className="font-mono">vault:</code> namespace
             (reserved prefixes like <code className="font-mono">plaid:</code> cannot be overwritten).
