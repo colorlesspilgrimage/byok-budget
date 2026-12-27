@@ -4,13 +4,18 @@ pub mod budget;
 pub mod commands;
 pub mod db;
 pub mod demo;
+pub mod desktop;
 pub mod importer;
 pub mod jobs;
 pub mod ledger;
+pub mod menu;
+pub mod notifications;
 pub mod plaid;
 pub mod rules;
 pub mod secrets;
 pub mod state;
+
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use db::budgets::ensure_default_budget;
 use db::Db;
@@ -26,10 +31,14 @@ pub fn run() {
         )
         .try_init();
 
-    // Plugin registration point: dialog plugin provides native cross-platform open/save pickers.
+    // Plugin registration point: window-state is registered first on the builder
+    // chain so window creation/lifecycle hooks are installed before windows open.
     tauri::Builder::default()
+        .plugin(tauri_plugin_window_state::Builder::default().build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let app_data_dir = app.path().app_data_dir()?;
             let handle = app.handle().clone();
@@ -42,6 +51,18 @@ pub fn run() {
                 let jobs = crate::jobs::JobRunner::new(db.pool().clone(), secrets.shared_store());
                 let plaid_runtime =
                     crate::plaid::PlaidRuntime::production(&db, secrets.shared_store());
+                let minimize_flag = crate::commands::flags::read_bool_flag(
+                    db.pool(),
+                    crate::commands::flags::MINIMIZE_TO_TRAY_ON_CLOSE,
+                    false,
+                )
+                .await;
+                let notifications_flag = crate::commands::flags::read_bool_flag(
+                    db.pool(),
+                    crate::commands::flags::NOTIFICATIONS_ENABLED,
+                    false,
+                )
+                .await;
                 Ok::<AppState, anyhow::Error>(AppState {
                     db,
                     secrets,
@@ -49,6 +70,8 @@ pub fn run() {
                     version: handle.package_info().version.to_string(),
                     chat_cancels: Default::default(),
                     plaid_runtime,
+                    minimize_to_tray_on_close: AtomicBool::new(minimize_flag),
+                    notifications_enabled: AtomicBool::new(notifications_flag),
                 })
             })
             .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
@@ -64,11 +87,58 @@ pub fn run() {
                     3_000,
                     60_000,
                 );
+                crate::notifications::spawn_notification_watcher(
+                    app.handle().clone(),
+                    state_ref.db.pool().clone(),
+                );
             }
+
+            // Native application menu: menu IDs map to stable actions emitted to webview.
+            app.on_menu_event(|app_handle, event| {
+                crate::menu::handle_menu_event(app_handle, event.id().as_ref());
+            });
+            match crate::menu::build_app_menu(app) {
+                Ok(m) => {
+                    if let Err(err) = app.set_menu(m) {
+                        tracing::warn!("could not install native menu: {err}");
+                    }
+                }
+                Err(err) => tracing::warn!("could not build native menu: {err}"),
+            }
+
+            // Opt-in tray icon (failure is non-fatal).
+            if let Err(err) = crate::desktop::setup_tray(app) {
+                tracing::warn!("tray setup skipped: {err}");
+            }
+
+            // Opt-in close-to-tray behavior via cached AtomicBool (sync closure safe).
+            if let Some(window) = app.get_webview_window("main") {
+                let win = window.clone();
+                window.on_window_event(move |event| {
+                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                        let should_hide = win
+                            .app_handle()
+                            .try_state::<AppState>()
+                            .map(|s| s.minimize_to_tray_on_close.load(Ordering::Relaxed))
+                            .unwrap_or(false);
+                        if should_hide {
+                            api.prevent_close();
+                            let _ = win.hide();
+                        }
+                    }
+                });
+            }
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             commands::core::get_app_health,
+            commands::flags::get_app_flags,
+            commands::flags::set_app_flag,
+            crate::notifications::request_notification_permission,
+            crate::notifications::get_notification_permission,
+            commands::updater::updater_check,
+            commands::updater::updater_install_and_restart,
             commands::plaid::plaid_get_config,
             commands::plaid::plaid_save_config,
             commands::plaid::plaid_save_secret,
@@ -213,6 +283,21 @@ pub fn run() {
             commands::ai_chat::ai_chat_delete_conversation,
             commands::ai_chat::ai_chat_rename_conversation,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running byok-budget Tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building byok-budget Tauri application")
+        .run(|app_handle, event| {
+            if matches!(
+                event,
+                tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
+            ) {
+                if let Some(state) = app_handle.try_state::<AppState>() {
+                    state.jobs.shutdown();
+                    if let Ok(tokens) = state.chat_cancels.lock() {
+                        for token in tokens.values() {
+                            token.cancel();
+                        }
+                    }
+                }
+            }
+        });
 }

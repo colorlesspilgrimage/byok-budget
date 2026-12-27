@@ -1,0 +1,205 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Publish a GitHub Release (requires running on a tag ref or providing release_tag)'
+        type: boolean
+        required: false
+        default: false
+      release_tag:
+        description: 'Release tag to publish when manually dispatching from a branch (e.g. v1.0.0; must start with v)'
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: 'macos-14'
+            target: 'aarch64-apple-darwin'
+            label: 'macos-arm64'
+          - os: 'macos-13'
+            target: 'x86_64-apple-darwin'
+            label: 'macos-x64'
+          - os: 'windows-latest'
+            target: 'x86_64-pc-windows-msvc'
+            label: 'windows-x64'
+          - os: 'ubuntu-22.04'
+            target: 'x86_64-unknown-linux-gnu'
+            label: 'linux-x64'
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: ${{ matrix.target }}
+          cache-on-failure: true
+
+      - name: Install Tauri Linux system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+            librsvg2-dev libssl-dev libdbus-1-dev patchelf
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Frontend typecheck
+        run: pnpm typecheck
+
+      - name: Build macOS bundles
+        if: runner.os == 'macOS'
+        shell: bash
+        run: pnpm tauri build --target "${{ matrix.target }}" --bundles app,dmg
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+
+      - name: Build Windows bundles
+        if: runner.os == 'Windows'
+        shell: bash
+        run: pnpm tauri build --target "${{ matrix.target }}" --bundles msi,nsis
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+
+      - name: Build Linux bundles
+        if: runner.os == 'Linux'
+        shell: bash
+        run: pnpm tauri build --target "${{ matrix.target }}" --bundles appimage,deb
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+
+      - name: Collect bundles into flat staging directory
+        shell: bash
+        run: python scripts/collect_bundles.py --target-dir target --target-triple "${{ matrix.target }}" --out-dir staged
+
+      - name: Upload staged bundles
+        uses: actions/upload-artifact@v4
+        with:
+          name: bundles-${{ matrix.label }}
+          path: staged/*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.event_name == 'push' || inputs.publish_release
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download all platform bundles
+        uses: actions/download-artifact@v4
+        with:
+          pattern: bundles-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate updater manifest, SHA256SUMS, and release notes
+        id: manifest
+        shell: bash
+        env:
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          RELEASE_TAG_INPUT: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "${GITHUB_REF_TYPE}" != "tag" ]]; then
+            TAG="${RELEASE_TAG_INPUT}"
+          fi
+          if [[ -z "${TAG}" ]]; then
+            echo "::error::Publishing from workflow_dispatch on a non-tag ref requires 'release_tag' (e.g. v1.0.0)."
+            exit 1
+          fi
+          if [[ "${TAG}" != v* ]]; then
+            echo "::error::Release tag must start with 'v' (got '${TAG}')."
+            exit 1
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+          python3 scripts/generate_release_manifest.py \
+            --assets-dir release-assets \
+            --tag "${TAG}" \
+            --repo "colorlesspilgrimage/byok-budget" \
+            --out-dir out
+
+          cp out/latest.json out/SHA256SUMS.txt release-assets/
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.manifest.outputs.tag }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          PRERELEASE_ARGS=()
+          if [[ "${TAG}" == *-* ]]; then
+            PRERELEASE_ARGS+=(--prerelease --latest=false)
+          fi
+
+          if gh release view "${TAG}" --repo colorlesspilgrimage/byok-budget >/dev/null 2>&1; then
+            echo "Release ${TAG} already exists; updating notes and uploading assets (--clobber)."
+            gh release edit "${TAG}" \
+              --repo colorlesspilgrimage/byok-budget \
+              --title "byok-budget ${TAG}" \
+              --notes-file out/notes.md
+            gh release upload "${TAG}" release-assets/* \
+              --repo colorlesspilgrimage/byok-budget \
+              --clobber
+          else
+            gh release create "${TAG}" release-assets/* \
+              --repo colorlesspilgrimage/byok-budget \
+              --title "byok-budget ${TAG}" \
+              --notes-file out/notes.md \
+              --target "${GITHUB_SHA}" \
+              "${PRERELEASE_ARGS[@]}"
+          fi

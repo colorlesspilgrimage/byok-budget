@@ -19,6 +19,7 @@ export interface TransactionsViewProps {
   initialAccountId?: string | null;
   uncategorizedOnly?: boolean;
   onClearUncategorizedFilter?: () => void;
+  refreshKey?: number;
 }
 
 export function TransactionsView({
@@ -28,6 +29,7 @@ export function TransactionsView({
   initialAccountId,
   uncategorizedOnly = false,
   onClearUncategorizedFilter,
+  refreshKey: externalRefreshKey = 0,
 }: TransactionsViewProps) {
   const [accounts, setAccounts] = useState<AccountWithBalance[]>([]);
   const [categoryTree, setCategoryTree] = useState<CategoryTree | null>(null);
@@ -70,7 +72,7 @@ export function TransactionsView({
     return () => {
       active = false;
     };
-  }, [ipc, budgetId, refreshKey]);
+  }, [ipc, budgetId, refreshKey, externalRefreshKey]);
 
   useEffect(() => {
     let active = true;
@@ -100,7 +102,7 @@ export function TransactionsView({
     return () => {
       active = false;
     };
-  }, [ipc, budgetId, accountFilter, monthFilter, searchFilter, sourceFilter, uncategorizedOnly, refreshKey]);
+  }, [ipc, budgetId, accountFilter, monthFilter, searchFilter, sourceFilter, uncategorizedOnly, refreshKey, externalRefreshKey]);
 
   const bumpRefresh = () => setRefreshKey((k) => k + 1);
 
