@@ -71,9 +71,16 @@ import type {
   UndoResult,
   UpdateAccountInput,
   UpdateTransactionInput,
+  PlaidConfigView, PlaidConfigPatch, PlaidSecretStatus, PlaidTestCredentialsResult,
+  PlaidStartLinkResult, PlaidLinkSessionStatus, PlaidAccountMappingRow, PlaidMappingDecision,
+  PlaidItemView, PlaidSyncSummary, PlaidDisconnectResult, RemovedTransactionView,
+  ConfirmRemoveResult, PlaidSandboxItemResult, PlaidPfcMappingsOverview, PlaidRecurringPreview,
+  RecurringBill, SavingsGoalView, CreateSavingsGoalInput, UpdateSavingsGoalInput,
 } from '../types';
 import { ACCOUNT_TYPES, isCashAccountType } from '../types';
 import type { IpcBridge } from './ipc';
+import { MockPlaidService } from './mockPlaid';
+import { MockGoalsService } from './mockGoals';
 import { fitBudgetPlanToPool } from './hamilton';
 import type {
   BackupInspection,
@@ -209,6 +216,10 @@ function unflattenState(
 
 export class MockIpc implements IpcBridge, MockAiHost {
   private readonly ai: MockAiService;
+  private readonly plaidSvc: MockPlaidService;
+  private readonly goalsSvc: MockGoalsService;
+  /** Last https URL opened via openExternalHttpsUrl (mock never launches a real browser). */
+  public lastOpenedExternalUrl: string | null = null;
   private m4Proposals = new Map<string, AiProposalView>();
   private m4Conversations = new Map<string, ChatConversationView>();
   private m4Messages = new Map<string, ChatMessageView[]>();
@@ -225,6 +236,24 @@ export class MockIpc implements IpcBridge, MockAiHost {
   constructor() {
     this.seedDefaultBudget('Personal');
     this.ai = new MockAiService(this);
+    this.goalsSvc = new MockGoalsService({
+      getState: (bid) => this.getState(bid),
+      getBudget: (bid) => this.getBudget(bid),
+      nextUid: (prefix) => uid(prefix),
+    });
+    this.plaidSvc = new MockPlaidService({
+      getState: (bid) => this.getState(bid),
+      getBudget: (bid) => this.getBudget(bid),
+      listBudgetsRaw: () => this.budgets,
+      nextUid: (prefix) => uid(prefix),
+      runMutation: (bid, desc, fn, source, out) => this.runMutation(bid, desc, fn, source, out),
+      createAccount: (input) => this.createAccount(input),
+      computeCategoryAvailable: (bid, cid, ym) => {
+        const s = this.getState(bid);
+        const b = this.getBudget(bid);
+        return computeMonthSummary(s, b, ym).categories.find((c) => c.categoryId === cid)?.availableMinor ?? 0;
+      },
+    });
   }
 
   private seedDefaultBudget(name: string): Budget {
@@ -407,7 +436,7 @@ export class MockIpc implements IpcBridge, MockAiHost {
       dbPath: '/mock/app-data/byok-budget/budget.db',
       dbReady: true,
       secretBackend: 'keyring',
-      migrationCount: 3,
+      migrationCount: 6,
       secretVaultLocked: this.vaultLocked,
     };
   }
@@ -965,6 +994,7 @@ export class MockIpc implements IpcBridge, MockAiHost {
       );
     }
     if (filter.reviewStatus) rows = rows.filter((t) => t.reviewStatus === filter.reviewStatus);
+    if (filter.source) rows = rows.filter((t) => t.source === filter.source);
     if (filter.search && filter.search.trim()) {
       const q = filter.search.trim().toLowerCase();
       rows = rows.filter(
@@ -1044,7 +1074,7 @@ export class MockIpc implements IpcBridge, MockAiHost {
 
   async updateTransaction(transactionId: string, input: UpdateTransactionInput): Promise<TransactionRow> {
     const bid = this.findTxnBudgetId(transactionId);
-    return this.runMutation(bid, 'Update transaction', (s) => {
+    const updated = this.runMutation(bid, 'Update transaction', (s) => {
       const t = s.txns.find((x) => x.id === transactionId);
       if (!t) throw new MockIpcError('not_found', `transaction ${transactionId}`);
       const acct = s.accounts.find((a) => a.id === t.accountId) as Account;
@@ -1142,6 +1172,10 @@ export class MockIpc implements IpcBridge, MockAiHost {
       for (const l of allLegs) l.updatedAt = nowIso();
       return t;
     });
+    if (input.categoryId !== undefined && input.categoryId !== null) {
+      this.plaidSvc.learnFromTransaction(transactionId);
+    }
+    return updated;
   }
 
   private findTxnBudgetId(txnId: string): string {
@@ -2965,6 +2999,80 @@ export class MockIpc implements IpcBridge, MockAiHost {
       });
     }
   }
+
+  // -------------------------------------------------------------------------
+  // M5: Plaid & Goals delegates
+  // -------------------------------------------------------------------------
+  plaidGetConfig(): Promise<PlaidConfigView> { return this.plaidSvc.plaidGetConfig(); }
+  plaidSaveConfig(patch: PlaidConfigPatch): Promise<PlaidConfigView> { return this.plaidSvc.plaidSaveConfig(patch); }
+  plaidSaveSecret(secret: string): Promise<PlaidSecretStatus> { return this.plaidSvc.plaidSaveSecret(secret); }
+  plaidClearSecret(): Promise<PlaidSecretStatus> { return this.plaidSvc.plaidClearSecret(); }
+  plaidTestCredentials(): Promise<PlaidTestCredentialsResult> { return this.plaidSvc.plaidTestCredentials(); }
+  plaidStartLink(): Promise<PlaidStartLinkResult> { return this.plaidSvc.plaidStartLink(); }
+  plaidGetLinkSession(sessionId: string): Promise<PlaidLinkSessionStatus> { return this.plaidSvc.plaidGetLinkSession(sessionId); }
+  plaidCancelLinkSession(sessionId: string): Promise<PlaidLinkSessionStatus> { return this.plaidSvc.plaidCancelLinkSession(sessionId); }
+  plaidStartUpdateMode(itemId: string): Promise<PlaidStartLinkResult> { return this.plaidSvc.plaidStartUpdateMode(itemId); }
+  plaidListAccountMapping(itemId: string, budgetId?: string | null): Promise<PlaidAccountMappingRow[]> {
+    return this.plaidSvc.plaidListAccountMapping(itemId, budgetId);
+  }
+  plaidConfirmAccountMapping(itemId: string, decisions: PlaidMappingDecision[], budgetId?: string | null): Promise<PlaidSyncSummary> {
+    return this.plaidSvc.plaidConfirmAccountMapping(itemId, decisions, budgetId);
+  }
+  plaidListItems(): Promise<PlaidItemView[]> { return this.plaidSvc.plaidListItems(); }
+  plaidSyncNow(itemId?: string | null): Promise<PlaidSyncSummary[]> { return this.plaidSvc.plaidSyncNow(itemId); }
+  plaidForceRefresh(itemId: string): Promise<string> { return this.plaidSvc.plaidForceRefresh(itemId); }
+  plaidDisconnectItem(itemId: string, mode: string): Promise<PlaidDisconnectResult> { return this.plaidSvc.plaidDisconnectItem(itemId, mode); }
+  plaidListRemovedTransactions(budgetId: string): Promise<RemovedTransactionView[]> { return this.plaidSvc.plaidListRemovedTransactions(budgetId); }
+  plaidKeepRemovedTransactions(ids: string[]): Promise<number> { return this.plaidSvc.plaidKeepRemovedTransactions(ids); }
+  plaidConfirmRemoveTransactions(budgetId: string, ids: string[]): Promise<ConfirmRemoveResult> {
+    return this.plaidSvc.plaidConfirmRemoveTransactions(budgetId, ids);
+  }
+  plaidSandboxCreateTestItem(): Promise<PlaidSandboxItemResult> { return this.plaidSvc.plaidSandboxCreateTestItem(); }
+  plaidSandboxResetLogin(itemId: string): Promise<void> { return this.plaidSvc.plaidSandboxResetLogin(itemId); }
+  plaidListPfcMappings(budgetId: string): Promise<PlaidPfcMappingsOverview> { return this.plaidSvc.plaidListPfcMappings(budgetId); }
+  plaidSetPfcMapping(pfcPrimary: string, pfcDetailed: string | null, categoryId: string): Promise<void> {
+    return this.plaidSvc.plaidSetPfcMapping(pfcPrimary, pfcDetailed, categoryId);
+  }
+  plaidDeletePfcMapping(pfcPrimary: string, pfcDetailed: string | null): Promise<void> {
+    return this.plaidSvc.plaidDeletePfcMapping(pfcPrimary, pfcDetailed);
+  }
+  plaidLearnPfcMapping(transactionId: string): Promise<boolean> { return this.plaidSvc.plaidLearnPfcMapping(transactionId); }
+  plaidGetRecurringPreview(itemId: string): Promise<PlaidRecurringPreview> { return this.plaidSvc.plaidGetRecurringPreview(itemId); }
+  getRecurringBills(budgetId: string, daysAhead?: number | null): Promise<RecurringBill[]> {
+    return Promise.resolve(this.goalsSvc.detectRecurringBills(budgetId, daysAhead ?? 30));
+  }
+  async openExternalHttpsUrl(url: string): Promise<void> {
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      throw new MockIpcError('validation_error', 'invalid URL');
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (parsed.protocol !== 'https:' || !(host === 'plaid.com' || host.endsWith('.plaid.com'))) {
+      throw new MockIpcError('validation_error', 'URL must be https:// on plaid.com (or a subdomain of plaid.com)');
+    }
+    this.lastOpenedExternalUrl = url;
+  }
+  getSavingsGoals(budgetId: string, includeArchived = false, month?: string | null): Promise<SavingsGoalView[]> {
+    return this.goalsSvc.getSavingsGoals(budgetId, includeArchived, month);
+  }
+  createSavingsGoal(input: CreateSavingsGoalInput): Promise<SavingsGoalView> {
+    return this.goalsSvc.createSavingsGoal(input);
+  }
+  updateSavingsGoal(goalId: string, input: UpdateSavingsGoalInput): Promise<SavingsGoalView> {
+    return this.goalsSvc.updateSavingsGoal(goalId, input);
+  }
+  archiveSavingsGoal(goalId: string, archived: boolean): Promise<SavingsGoalView> {
+    return this.goalsSvc.archiveSavingsGoal(goalId, archived);
+  }
+  deleteSavingsGoal(goalId: string): Promise<void> {
+    return this.goalsSvc.deleteSavingsGoal(goalId);
+  }
+  /** Mock-only test helper: queue a bank-removed tombstone for external_id on the next sync. */
+  simulatePlaidRemovalForTests(externalId: string): void {
+    this.plaidSvc.simulatePlaidRemoval(externalId);
+  }
 }
 
 function rowPayloadFixPreview(prop: AiProposalView, preview: BudgetPlanPreview): void {
@@ -3006,3 +3114,4 @@ function isValidLabel(label: string): boolean {
 
 // Re-export parseMoneyToMinor for convenience in consumers/tests.
 export { parseMoneyToMinor };
+

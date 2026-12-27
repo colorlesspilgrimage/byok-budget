@@ -25,12 +25,15 @@ impl Harness {
         let secrets =
             SecretsState::with_store(Arc::new(MemorySecretStore::new()), SecretBackend::Keyring);
         let jobs = byok_budget_lib::jobs::JobRunner::new(db.pool().clone(), secrets.shared_store());
+        let plaid_runtime =
+            byok_budget_lib::plaid::PlaidRuntime::production(&db, secrets.shared_store());
         let state = AppState {
             db,
             secrets,
             jobs,
             version: "0.1.0-test".to_string(),
             chat_cancels: Default::default(),
+            plaid_runtime,
         };
         if policy != "subtract-from-next-month-to-budget" {
             // Set base policy directly so ALL months (including epoch) use it for golden scenario tests.

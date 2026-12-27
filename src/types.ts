@@ -232,6 +232,7 @@ export interface TransactionFilter {
   categoryId?: string | null;
   uncategorizedOnly?: boolean | null;
   reviewStatus?: string | null;
+  source?: string | null;
   search?: string | null;
   month?: string | null;
   fromDate?: string | null;
@@ -1152,4 +1153,267 @@ export interface SendChatInput {
   conversationId?: string | null;
   message: string;
   requestId: string;
+}
+
+// ---------------------------------------------------------------------------
+// M5: Plaid bank sync, recurring bills, and savings goals
+// ---------------------------------------------------------------------------
+
+export type PlaidEnvironment = 'sandbox' | 'production';
+export type PlaidTrackingMode = 'budget' | 'off_budget' | 'ignored';
+
+export interface PlaidConfigView {
+  environment: PlaidEnvironment | string;
+  clientId: string | null;
+  hasSecret: boolean;
+  secretLast4: string | null;
+  clientName: string;
+  countryCodes: string[];
+  daysRequested: number;
+  autoSyncEnabled: boolean;
+  syncIntervalMinutes: number;
+  learnPfcMappings: boolean;
+  autoAiOnSync: boolean;
+  usePlaidRecurring: boolean;
+  configured: boolean;
+}
+
+export interface PlaidConfigPatch {
+  environment?: PlaidEnvironment | string | null;
+  clientId?: string | null;
+  clientName?: string | null;
+  countryCodes?: string[] | null;
+  daysRequested?: number | null;
+  autoSyncEnabled?: boolean | null;
+  syncIntervalMinutes?: number | null;
+  learnPfcMappings?: boolean | null;
+  autoAiOnSync?: boolean | null;
+  usePlaidRecurring?: boolean | null;
+}
+
+export interface PlaidSecretStatus {
+  hasSecret: boolean;
+  last4: string | null;
+}
+
+export interface PlaidTestCredentialsResult {
+  ok: boolean;
+  institutionSampleCount: number;
+  environment: string;
+  requestId: string | null;
+}
+
+export interface PlaidStartLinkResult {
+  sessionId: string;
+  expiresAt: string;
+  hostedLinkUrl: string;
+}
+
+export interface PlaidLinkSessionStatus {
+  sessionId: string;
+  kind: 'new' | 'update' | string;
+  status: 'waiting' | 'completed' | 'cancelled' | 'exited' | 'expired' | string;
+  statusMessage: string | null;
+  expiresAt: string;
+  items: PlaidLinkedItemDiscovery[];
+}
+
+export interface PlaidLinkedItemDiscovery {
+  itemId: string;
+  institutionName: string | null;
+  accounts: PlaidAccountMappingRow[];
+}
+
+export interface PlaidAccountMappingRow {
+  plaidAccountId: string;
+  name: string | null;
+  officialName: string | null;
+  mask: string | null;
+  plaidType: string;
+  subtype: string | null;
+  currentBalanceMinor: number | null;
+  availableBalanceMinor: number | null;
+  isoCurrencyCode: string | null;
+  trackingMode: string;
+  linkedLocalAccountId: string | null;
+  localBalanceMinor: number | null;
+  suggestedAction: 'link_existing' | 'create_new' | 'ignore' | string;
+  suggestedLocalAccountId: string | null;
+  suggestedAccountType: AccountType | string;
+  suggestedTrackingMode: PlaidTrackingMode | string;
+  duplicateWarning: boolean;
+}
+
+export interface PlaidMappingDecision {
+  plaidAccountId: string;
+  action: 'link_existing' | 'create_new' | 'ignore' | string;
+  localAccountId?: string | null;
+  accountType?: AccountType | string | null;
+  trackingMode?: PlaidTrackingMode | string | null;
+}
+
+export interface PlaidAccountView {
+  plaidAccountId: string;
+  name: string | null;
+  mask: string | null;
+  plaidType: string;
+  subtype: string | null;
+  currentBalanceMinor: number | null;
+  isoCurrencyCode: string | null;
+  trackingMode: string;
+  linkedLocalAccountId: string | null;
+  localBalanceMinor: number | null;
+}
+
+export interface PlaidSyncSummary {
+  itemId: string;
+  addedCount: number;
+  modifiedCount: number;
+  removedCount: number;
+  mergedPendingCount: number;
+  tombstonedCount: number;
+  skippedAccountCount: number;
+  skippedCurrencyCount: number;
+  possibleManualDuplicates: number;
+  transactionsUpdateStatus: string;
+  durationMs: number;
+  alreadyInProgress: boolean;
+}
+
+export interface PlaidItemView {
+  itemId: string;
+  environment: string;
+  institutionId: string | null;
+  institutionName: string | null;
+  status: 'active' | 'needs_reauth' | 'removed' | string;
+  consentExpirationTime: string | null;
+  consentExpiresInDays: number | null;
+  consentWarning: boolean;
+  lastSyncAt: string | null;
+  lastSuccessfulUpdate: string | null;
+  transactionsUpdateStatus: string | null;
+  transactionsCursorSet: boolean;
+  consecutiveErrors: number;
+  lastErrorCode: string | null;
+  lastErrorMessage: string | null;
+  linkedAccountCount: number;
+  accounts: PlaidAccountView[];
+  lastSyncSummary: PlaidSyncSummary | null;
+}
+
+export interface PlaidDisconnectResult {
+  itemId: string;
+  mode: 'keep_history' | 'delete_imported_history' | string;
+  deletedTransactionCount: number;
+  undoBatchId: string | null;
+  warningIfPlaidRemoveFailed: string | null;
+}
+
+export interface RemovedTransactionView {
+  id: string;
+  budgetId: string;
+  accountId: string;
+  accountName: string;
+  postedDate: string;
+  amountMinor: number;
+  payeeName: string;
+  categoryName: string | null;
+  source: string;
+  pending: number;
+  sourceDeletedAt: string | null;
+}
+
+export interface ConfirmRemoveResult {
+  deletedTransactionCount: number;
+  undoBatchId: string | null;
+}
+
+export interface PlaidSandboxItemResult {
+  itemId: string;
+  accounts: PlaidAccountMappingRow[];
+}
+
+export interface PfcMappingView {
+  pfcPrimary: string;
+  pfcDetailed: string;
+  categoryId: string;
+  categoryName: string | null;
+  source: string;
+  updatedAt: string;
+}
+
+export interface PfcSeenPairView {
+  pfcPrimary: string;
+  pfcDetailed: string;
+  transactionCount: number;
+  mappedCategoryId: string | null;
+}
+
+export interface PlaidPfcMappingsOverview {
+  mappings: PfcMappingView[];
+  seenPairs: PfcSeenPairView[];
+}
+
+export interface PlaidRecurringStreamView {
+  name: string;
+  kind: 'outflow' | 'inflow' | string;
+  frequency: string | null;
+  averageAmountMinor: number | null;
+  lastDate: string | null;
+  nextDate: string | null;
+  isActive: boolean | null;
+}
+
+export interface PlaidRecurringPreview {
+  itemId: string;
+  note: string;
+  streams: PlaidRecurringStreamView[];
+}
+
+export interface RecurringBill {
+  payee: string;
+  typicalAmountMinor: number;
+  medianAmountMinor: number;
+  cadence: string;
+  lastSeenDate: string;
+  expectedNextDate: string;
+  occurrences: number;
+}
+
+export interface SavingsGoalView {
+  id: string;
+  budgetId: string;
+  categoryId: string;
+  categoryName: string;
+  name: string;
+  targetMinor: number;
+  targetDate: string | null;
+  isArchived: boolean;
+  month: string;
+  fundedMinor: number;
+  remainingMinor: number;
+  percentComplete: number;
+  monthlyNeededMinor: number | null;
+  monthsRemaining: number | null;
+  overdue: boolean;
+  avgMonthlySpendMinor: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateSavingsGoalInput {
+  budgetId: string;
+  name: string;
+  categoryId: string;
+  targetMinor: number;
+  targetDate?: string | null;
+}
+
+export interface UpdateSavingsGoalInput {
+  name?: string | null;
+  categoryId?: string | null;
+  targetMinor?: number | null;
+  targetDate?: string | null;
+  clearTargetDate?: boolean | null;
+  isArchived?: boolean | null;
 }

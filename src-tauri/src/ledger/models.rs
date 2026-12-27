@@ -199,6 +199,7 @@ pub struct TransactionFilter {
     pub category_id: Option<String>,
     pub uncategorized_only: Option<bool>,
     pub review_status: Option<String>,
+    pub source: Option<String>,
     pub search: Option<String>,
     pub month: Option<String>,
     pub from_date: Option<String>,

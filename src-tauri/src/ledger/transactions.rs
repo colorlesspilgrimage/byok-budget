@@ -539,6 +539,9 @@ pub async fn update_transaction_tx(
     if before_row != after_row {
         recorder.record_update(TableName::Transactions, before_row, after_row);
     }
+    if patch.category_id.is_some() {
+        let _ = crate::plaid::service::learn_pfc_from_transaction_tx(tx, txn_id).await;
+    }
 
     get_transaction_tx(tx, txn_id)
         .await?
@@ -1002,6 +1005,11 @@ fn push_filter_conditions(
         qb.push(
             " AND t.transfer_pair_id IS NULL AND t.is_opening_balance = 0 AND EXISTS (SELECT 1 FROM accounts ua WHERE ua.id = t.account_id AND ua.include_in_budget = 1) AND (t.category_id IS NULL OR t.category_id IN (SELECT id FROM categories WHERE budget_id = t.budget_id AND name = 'Uncategorized' AND is_credit_card_payment = 0))",
         );
+    }
+    if let Some(src) = &filter.source {
+        if !src.is_empty() {
+            qb.push(" AND t.source = ").push_bind(src.clone());
+        }
     }
     if let Some(rs) = &filter.review_status {
         if !rs.is_empty() {

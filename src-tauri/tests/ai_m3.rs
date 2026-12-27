@@ -114,7 +114,7 @@ async fn migration_five_applied_and_ai_defaults_off() {
         .await
         .unwrap();
     let count = h.state.db.migration_count().await.unwrap();
-    assert_eq!(count, 5);
+    assert_eq!(count, 6);
     let s = ai_get_settings_inner(&h.state).await.unwrap();
     assert!(!s.enabled);
     assert!(!s.local_only_mode);

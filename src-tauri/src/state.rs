@@ -5,6 +5,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::db::Db;
 use crate::jobs::JobRunner;
+use crate::plaid::{PlaidRuntime, PlaidService};
 use crate::secrets::SecretsState;
 
 /// Shared Tauri application state (single instance managed by Tauri).
@@ -15,4 +16,16 @@ pub struct AppState {
     pub version: String,
     /// Active interactive chat turn cancellation tokens keyed by request_id.
     pub chat_cancels: Arc<Mutex<HashMap<String, CancellationToken>>>,
+    pub plaid_runtime: PlaidRuntime,
+}
+
+impl AppState {
+    pub fn plaid_service(&self) -> PlaidService {
+        PlaidService::from_parts(
+            self.db.clone(),
+            self.secrets.shared_store(),
+            self.plaid_runtime.clone(),
+            Some(self.jobs.clone()),
+        )
+    }
 }

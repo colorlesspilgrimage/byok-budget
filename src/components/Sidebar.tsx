@@ -4,6 +4,8 @@ import {
   BrainCircuit,
   FileSpreadsheet,
   Landmark,
+  Building2,
+  Target,
   MessageSquare,
   ListChecks,
   Settings,
@@ -17,6 +19,8 @@ export type TabId =
   | 'budget'
   | 'transactions'
   | 'accounts'
+  | 'banks'
+  | 'goals-bills'
   | 'import'
   | 'rules'
   | 'reports'
@@ -35,6 +39,8 @@ export const NAV_ITEMS: NavItem[] = [
   { id: 'budget', label: 'Budget', icon: Wallet },
   { id: 'transactions', label: 'Transactions', icon: ArrowLeftRight },
   { id: 'accounts', label: 'Accounts', icon: Landmark },
+  { id: 'banks', label: 'Banks & Sync', icon: Building2 },
+  { id: 'goals-bills', label: 'Goals & Bills', icon: Target },
   { id: 'import', label: 'Import', icon: FileSpreadsheet },
   { id: 'rules', label: 'Rules', icon: ListChecks },
   { id: 'reports', label: 'Reports', icon: BarChart3 },
@@ -88,7 +94,7 @@ export function Sidebar({
         })}
       </nav>
       <div className="mt-auto px-4 py-4 text-[11px] leading-relaxed text-slate-400 dark:text-slate-500">
-        Secrets never leave the Rust core. Envelope budget engine · Milestone M4.
+        Secrets never leave the Rust core. Envelope budget engine · Milestone M5.
       </div>
     </aside>
   );

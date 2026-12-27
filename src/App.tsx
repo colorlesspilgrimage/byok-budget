@@ -9,6 +9,8 @@ import { Card, CardContent, CardHeader } from './components/ui/card';
 import { Input, Select } from './components/ui/input';
 import { Sidebar, type TabId } from './components/Sidebar';
 import { SettingsPage } from './components/SettingsPage';
+import { BanksPage } from './components/plaid/BanksPage';
+import { GoalsBillsPage } from './components/goals/GoalsBillsPage';
 import { BudgetGrid } from './components/budget/BudgetGrid';
 import { AccountsView } from './components/ledger/AccountsView';
 import { TransactionsView } from './components/ledger/TransactionsView';
@@ -24,6 +26,8 @@ const TAB_TITLES: Record<TabId, string> = {
   budget: 'Budget',
   transactions: 'Transactions',
   accounts: 'Accounts',
+  banks: 'Banks & Sync',
+  'goals-bills': 'Goals & Bills',
   import: 'Import',
   rules: 'Rules',
   reports: 'Reports',
@@ -253,6 +257,26 @@ export function App({ ipc = getDefaultIpc() }: { ipc?: IpcBridge }) {
                 setActiveTab('transactions');
               }}
               onNavigateToBudget={() => selectTab('budget')}
+            />
+          )}
+
+          {activeTab === 'banks' && activeBudgetId && (
+            <BanksPage
+              ipc={ipc}
+              budgetId={activeBudgetId}
+              currencyCode={currencyCode}
+              onDataChanged={() => {
+                setBudgetRefreshKey((k) => k + 1);
+                setLedgerRefreshKey((k) => k + 1);
+              }}
+            />
+          )}
+
+          {activeTab === 'goals-bills' && activeBudgetId && (
+            <GoalsBillsPage
+              ipc={ipc}
+              budgetId={activeBudgetId}
+              currencyCode={currencyCode}
             />
           )}
 
