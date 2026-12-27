@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
-use super::gateway::{build_structured_body, ProviderRuntime};
+use super::gateway::{build_structured_body, ProviderRuntime, MAX_STREAM_ACCUMULATED_BYTES};
 use super::probe::run_models_probe;
 use super::schema::{schema_for_task, validate_json_against_schema};
 use super::sse::{parse_openai_sse_data, stream_sse_events};
@@ -396,6 +396,8 @@ async fn anthropic_chat_completion(
     let mut completion_tokens = 0u32;
     let mut finish_reason: Option<String> = None;
     let mut tool_blocks: BTreeMap<usize, AnthropicToolBlock> = BTreeMap::new();
+    let mut acc_bytes: usize = 0;
+    let mut overflow = false;
 
     stream_sse_events(runtime, &body, cancel, |ev| {
         if ev.data.trim() == "[DONE]" {
@@ -435,6 +437,7 @@ async fn anthropic_chat_completion(
                             .and_then(Value::as_str)
                             .filter(|s| !s.is_empty())
                         {
+                            acc_bytes = acc_bytes.saturating_add(t.len());
                             text.push_str(t);
                             on_delta(t.to_string());
                         }
@@ -474,12 +477,14 @@ async fn anthropic_chat_completion(
                             .and_then(Value::as_str)
                             .filter(|s| !s.is_empty())
                         {
+                            acc_bytes = acc_bytes.saturating_add(t.len());
                             text.push_str(t);
                             on_delta(t.to_string());
                         }
                     }
                     Some("input_json_delta") => {
                         if let Some(partial) = delta.get("partial_json").and_then(Value::as_str) {
+                            acc_bytes = acc_bytes.saturating_add(partial.len());
                             tool_blocks
                                 .entry(index)
                                 .or_default()
@@ -502,12 +507,27 @@ async fn anthropic_chat_completion(
                     completion_tokens = n as u32;
                 }
             }
-            "message_stop" => return false,
+            "message_stop" => {
+                if acc_bytes > MAX_STREAM_ACCUMULATED_BYTES {
+                    overflow = true;
+                }
+                return false;
+            }
             _ => {}
+        }
+        if acc_bytes > MAX_STREAM_ACCUMULATED_BYTES {
+            overflow = true;
+            return false;
         }
         true
     })
     .await?;
+
+    if overflow {
+        return Err(AiError::StructuredOutputFailed {
+            detail: "streamed response exceeded 32 MiB accumulated output limit".to_string(),
+        });
+    }
 
     let tool_calls = tool_blocks
         .into_values()

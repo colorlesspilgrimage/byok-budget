@@ -1412,3 +1412,143 @@ async fn full_json_backup_roundtrips_ai_columns_and_tolerates_legacy_rows() {
     .unwrap();
     assert_eq!(row2, (None, None, None, 0, None));
 }
+
+#[tokio::test]
+async fn csv_exports_neutralize_formula_cells_and_encrypted_cap_is_512_mib() {
+    let h = Harness::new("subtract-from-next-month-to-budget")
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+
+    // 1. Oversize sparse encrypted file rejected via size cap before decrypt (512 MiB + 1).
+    let big_bk = dir.path().join("huge.bbkp");
+    let f = std::fs::File::create(&big_bk).unwrap();
+    f.set_len(512 * 1024 * 1024 + 1).unwrap();
+    drop(f);
+    let err = inspect_encrypted_backup(&h.state.db, big_bk.to_str().unwrap(), "passphrase-12345")
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("512 MiB"), "{err}");
+
+    // 2. Formula payloads in account/group/category/payee/memo/splits are prefixed with '.
+    let group = byok_budget_lib::commands::ledger::create_category_group_inner(
+        &h.state,
+        &byok_budget_lib::ledger::models::CreateGroupInput {
+            budget_id: h.budget.id.clone(),
+            name: "@Group".into(),
+            sort_order: Some(99),
+        },
+    )
+    .await
+    .unwrap();
+    let cat = create_category_inner(
+        &h.state,
+        &byok_budget_lib::ledger::models::CreateCategoryInput {
+            budget_id: h.budget.id.clone(),
+            group_id: group.id.clone(),
+            name: "=WeirdCat".into(),
+            is_income: Some(false),
+            sort_order: Some(1),
+        },
+    )
+    .await
+    .unwrap();
+    let acct = create_account_inner(
+        &h.state,
+        &byok_budget_lib::ledger::models::CreateAccountInput {
+            budget_id: h.budget.id.clone(),
+            account_type: "checking".into(),
+            name: "+Acct".into(),
+            mask: None,
+            starting_balance_minor: Some(50_000),
+            starting_balance_date: Some("2026-03-01".into()),
+            include_in_budget: Some(true),
+            sort_order: None,
+        },
+    )
+    .await
+    .unwrap();
+    create_transaction_inner(
+        &h.state,
+        &byok_budget_lib::ledger::models::CreateTransactionInput {
+            budget_id: h.budget.id.clone(),
+            account_id: acct.id.clone(),
+            posted_date: "2026-03-05".into(),
+            amount_minor: -12345,
+            payee_name: Some("-cmd".into()),
+            payee_id: None,
+            memo: Some("\t=SUM(1,2)".into()),
+            category_id: Some(cat.id.clone()),
+            is_cleared: Some(false),
+            source: None,
+            review_status: None,
+            splits: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    set_allocation_inner(&h.state, &h.budget.id, "2026-03", &cat.id, 10_000)
+        .await
+        .unwrap();
+    let tx_csv = dir.path().join("tx.csv");
+    let mut tx1 = h.state.db.pool().begin().await.unwrap();
+    export_transactions_csv_tx(&mut tx1, &h.budget.id, tx_csv.to_str().unwrap())
+        .await
+        .unwrap();
+    tx1.commit().await.unwrap();
+    let raw = std::fs::read_to_string(&tx_csv).unwrap();
+    assert!(
+        !raw.contains("=WeirdCat") || raw.contains("'=WeirdCat"),
+        "{raw}"
+    );
+    let mut rdr = csv::Reader::from_reader(raw.as_bytes());
+    let mut saw_row = false;
+    for rec in rdr.records() {
+        let r = rec.unwrap();
+        if r.get(2) == Some("'-cmd") {
+            saw_row = true;
+            assert_eq!(r.get(0), Some("'+Acct"));
+            assert_eq!(r.get(2), Some("'-cmd"));
+            assert_eq!(r.get(3), Some("'=WeirdCat"));
+            assert_eq!(r.get(4), Some("'\t=SUM(1,2)"));
+            assert_eq!(
+                r.get(6),
+                Some("-123.45"),
+                "numeric amount must not be prefixed: {}",
+                &r[6]
+            );
+        }
+    }
+    assert!(
+        saw_row,
+        "exported CSV missing guarded transaction row: {raw}"
+    );
+
+    let alloc_csv = dir.path().join("alloc.csv");
+    let mut tx2 = h.state.db.pool().begin().await.unwrap();
+    export_budget_allocations_csv_tx(
+        &mut tx2,
+        &h.budget.id,
+        alloc_csv.to_str().unwrap(),
+        Some("2026-03"),
+        None,
+    )
+    .await
+    .unwrap();
+    tx2.commit().await.unwrap();
+    let alloc_raw = std::fs::read_to_string(&alloc_csv).unwrap();
+    assert!(
+        alloc_raw.contains(",'@Group,'=WeirdCat,") || alloc_raw.contains("'@Group,'=WeirdCat,"),
+        "{alloc_raw}"
+    );
+
+    let cat_csv = dir.path().join("cat.csv");
+    let mut tx3 = h.state.db.pool().begin().await.unwrap();
+    export_categories_csv_tx(&mut tx3, &h.budget.id, cat_csv.to_str().unwrap())
+        .await
+        .unwrap();
+    tx3.commit().await.unwrap();
+    let cat_raw = std::fs::read_to_string(&cat_csv).unwrap();
+    assert!(cat_raw.contains("'@Group,'=WeirdCat"), "{cat_raw}");
+}

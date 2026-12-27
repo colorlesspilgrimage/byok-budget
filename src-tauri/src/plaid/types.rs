@@ -5,7 +5,7 @@ use serde_json::{Number, Value};
 // Plaid REST API request/response types (never deny_unknown_fields on responses)
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct LinkTokenCreateRequest {
     pub client_name: String,
     pub user: LinkUser,
@@ -36,7 +36,7 @@ pub struct HostedLinkOptions {
     pub completion_redirect_uri: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct LinkTokenCreateResponse {
     pub link_token: String,
     #[serde(default)]
@@ -47,7 +47,7 @@ pub struct LinkTokenCreateResponse {
     pub request_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct LinkTokenGetResponse {
     #[serde(default)]
     pub link_sessions: Vec<LinkSessionInfo>,
@@ -58,7 +58,7 @@ pub struct LinkTokenGetResponse {
     pub request_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct LinkSessionInfo {
     #[serde(default)]
     pub finished_at: Option<String>,
@@ -124,7 +124,7 @@ pub struct LinkSessionResults {
     pub item_add_results: Vec<ItemAddResult>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct ItemAddResult {
     #[serde(default)]
     pub public_token: Option<String>,
@@ -152,7 +152,7 @@ pub struct LinkEvent {
     pub error_message: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct ExchangeTokenResponse {
     pub access_token: String,
     pub item_id: String,
@@ -349,7 +349,7 @@ pub struct InstitutionGetByIdData {
     pub name: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct SandboxPublicTokenResponse {
     pub public_token: String,
     #[serde(default)]
@@ -698,4 +698,120 @@ pub struct UpdateSavingsGoalInput {
     pub target_date: Option<String>,
     pub clear_target_date: Option<bool>,
     pub is_archived: Option<bool>,
+}
+
+impl std::fmt::Debug for LinkTokenCreateRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LinkTokenCreateRequest")
+            .field("client_name", &self.client_name)
+            .field("user", &self.user)
+            .field("language", &self.language)
+            .field("country_codes", &self.country_codes)
+            .field("products", &self.products)
+            .field("transactions", &self.transactions)
+            .field("hosted_link", &self.hosted_link)
+            .field("access_token", &self.access_token.as_ref().map(|_| "***"))
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for LinkTokenCreateResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LinkTokenCreateResponse")
+            .field("link_token", &"***")
+            .field("hosted_link_url", &self.hosted_link_url)
+            .field("expiration", &self.expiration)
+            .field("request_id", &self.request_id)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for LinkTokenGetResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LinkTokenGetResponse")
+            .field("link_sessions", &self.link_sessions)
+            .field("public_token", &self.public_token.as_ref().map(|_| "***"))
+            .field("request_id", &self.request_id)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for LinkSessionInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LinkSessionInfo")
+            .field("finished_at", &self.finished_at)
+            .field("results", &self.results)
+            .field("public_token", &self.public_token.as_ref().map(|_| "***"))
+            .field("events", &self.events)
+            .field("status", &self.status)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for ItemAddResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ItemAddResult")
+            .field("public_token", &self.public_token.as_ref().map(|_| "***"))
+            .field("item_id", &self.item_id)
+            .field("institution", &self.institution)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for ExchangeTokenResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExchangeTokenResponse")
+            .field("access_token", &"***")
+            .field("item_id", &self.item_id)
+            .field("request_id", &self.request_id)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for SandboxPublicTokenResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SandboxPublicTokenResponse")
+            .field("public_token", &"***")
+            .field("institution_id", &self.institution_id)
+            .field("request_id", &self.request_id)
+            .finish()
+    }
+}
+
+#[cfg(test)]
+mod debug_redaction_tests {
+    use super::*;
+
+    #[test]
+    fn plaid_token_structs_never_leak_tokens_in_debug() {
+        let s1 = format!(
+            "{:?}",
+            LinkTokenCreateResponse {
+                link_token: "link-secret-xyz".into(),
+                hosted_link_url: None,
+                expiration: None,
+                request_id: Some("req1".into())
+            }
+        );
+        let s2 = format!(
+            "{:?}",
+            ExchangeTokenResponse {
+                access_token: "access-secret-xyz".into(),
+                item_id: "item1".into(),
+                request_id: None
+            }
+        );
+        let s3 = format!(
+            "{:?}",
+            SandboxPublicTokenResponse {
+                public_token: "public-secret-xyz".into(),
+                institution_id: None,
+                request_id: None
+            }
+        );
+        assert!(!s1.contains("link-secret-xyz"), "{s1}");
+        assert!(!s2.contains("access-secret-xyz"), "{s2}");
+        assert!(!s3.contains("public-secret-xyz"), "{s3}");
+        assert!(s1.contains("***") && s2.contains("***") && s3.contains("***"));
+    }
 }

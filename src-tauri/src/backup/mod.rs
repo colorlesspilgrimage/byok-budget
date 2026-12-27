@@ -221,6 +221,21 @@ pub struct ExportResult {
     pub row_count: usize,
 }
 
+/// Neutralizes spreadsheet formula injection on untrusted text cells (OWASP CSV Injection).
+/// Numeric amounts (formatted separately) must never be passed through this guard.
+pub(crate) fn guard_csv_formula(s: &str) -> String {
+    let first = s.chars().next();
+    let after_ws = s.trim_start().chars().next();
+    let risky = matches!(first, Some('=' | '+' | '-' | '@' | '\t' | '\r'))
+        || (first.is_some_and(|c| c.is_whitespace())
+            && matches!(after_ws, Some('=' | '+' | '-' | '@')));
+    if risky {
+        format!("'{s}")
+    } else {
+        s.to_string()
+    }
+}
+
 /// Export transactions to CSV: ONE ROW PER TRANSACTION (splits summarized in `splits` column
 /// and `category` set to `"Split"`). Columns include account,date,payee,category,memo,cleared,
 /// amount,transfer_id plus splits. Amount is balance impact on the account (decimal string).
@@ -319,16 +334,23 @@ pub async fn export_transactions_csv_tx(
             .bind(&id)
             .fetch_one(&mut **tx)
             .await?;
+        let c_acct = guard_csv_formula(acct_map.get(&aid).map(String::as_str).unwrap_or(""));
+        let c_payee = guard_csv_formula(&payee);
+        let c_cat = guard_csv_formula(&category_str);
+        let c_memo = guard_csv_formula(&memo);
+        let c_splits = guard_csv_formula(&splits_str);
+        let c_transfer = guard_csv_formula(transfer_id.as_deref().unwrap_or(""));
+        let amount_str = format_minor(amount);
         wtr.write_record([
-            acct_map.get(&aid).map(String::as_str).unwrap_or(""),
-            &date,
-            &payee,
-            &category_str,
-            &memo,
+            c_acct.as_str(),
+            date.as_str(),
+            c_payee.as_str(),
+            c_cat.as_str(),
+            c_memo.as_str(),
             if cleared == 1 { "true" } else { "false" },
-            &format_minor(amount),
-            &splits_str,
-            transfer_id.as_deref().unwrap_or(""),
+            amount_str.as_str(),
+            c_splits.as_str(),
+            c_transfer.as_str(),
         ])
         .map_err(|e| LedgerError::validation(format!("CSV write error: {e}")))?;
         count += 1;
@@ -389,8 +411,13 @@ pub async fn export_budget_allocations_csv_tx(
     };
     let count = rows.len();
     for (m, g, c, amt) in rows {
-        wtr.write_record([m, g, c, format_minor(amt)])
-            .map_err(|e| LedgerError::validation(format!("CSV write error: {e}")))?;
+        wtr.write_record([
+            m.as_str(),
+            guard_csv_formula(&g).as_str(),
+            guard_csv_formula(&c).as_str(),
+            format_minor(amt).as_str(),
+        ])
+        .map_err(|e| LedgerError::validation(format!("CSV write error: {e}")))?;
     }
     let data = wtr
         .into_inner()
@@ -426,13 +453,16 @@ pub async fn export_categories_csv_tx(
     ])
     .map_err(|e| LedgerError::validation(format!("CSV write error: {e}")))?;
     for (g, c, inc, ccp, arch, sort) in &rows {
+        let gs = guard_csv_formula(g);
+        let cs = guard_csv_formula(c);
+        let sort_str = sort.to_string();
         wtr.write_record([
-            g.as_str(),
-            c.as_str(),
+            gs.as_str(),
+            cs.as_str(),
             if *inc == 1 { "true" } else { "false" },
             if *ccp == 1 { "true" } else { "false" },
             if *arch == 1 { "true" } else { "false" },
-            &sort.to_string(),
+            sort_str.as_str(),
         ])
         .map_err(|e| LedgerError::validation(format!("CSV write error: {e}")))?;
     }
@@ -579,9 +609,31 @@ fn validate_envelope(v: &Value) -> Result<(), LedgerError> {
     Ok(())
 }
 
+pub const MAX_JSON_IMPORT_BYTES: u64 = 128 * 1024 * 1024;
+
 pub fn read_json_envelope_file(path: &str) -> Result<Value, LedgerError> {
-    let bytes = std::fs::read(path)
+    use std::io::Read;
+
+    let meta = std::fs::metadata(path)
         .map_err(|e| LedgerError::validation(format!("cannot read JSON file '{path}': {e}")))?;
+    if meta.len() > MAX_JSON_IMPORT_BYTES {
+        return Err(LedgerError::validation(format!(
+            "JSON import file exceeds {} MiB size limit",
+            MAX_JSON_IMPORT_BYTES / (1024 * 1024)
+        )));
+    }
+    let file = std::fs::File::open(path)
+        .map_err(|e| LedgerError::validation(format!("cannot read JSON file '{path}': {e}")))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_JSON_IMPORT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| LedgerError::validation(format!("cannot read JSON file '{path}': {e}")))?;
+    if bytes.len() as u64 > MAX_JSON_IMPORT_BYTES {
+        return Err(LedgerError::validation(format!(
+            "JSON import file exceeds {} MiB size limit",
+            MAX_JSON_IMPORT_BYTES / (1024 * 1024)
+        )));
+    }
     let v: Value = serde_json::from_slice(&bytes)
         .map_err(|e| LedgerError::validation(format!("invalid JSON file: {e}")))?;
     validate_envelope(&v)?;
@@ -1066,4 +1118,41 @@ pub async fn import_full_json_tx(
 
 fn normalize_payee_str(t: &Value) -> String {
     crate::ledger::payees::normalize_payee(t.get("raw_payee").and_then(Value::as_str).unwrap_or(""))
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+
+    #[test]
+    fn csv_formula_guard_prefixes_dangerous_prefixes_only() {
+        for input in [
+            "=HYPERLINK(\"http://evil\",\"x\")",
+            "+1",
+            "-cmd",
+            "@SUM(A1:A2)",
+            "\t=SUM(1,2)",
+            "\r=1+1",
+            "  =2+2",
+        ] {
+            let g = guard_csv_formula(input);
+            assert!(g.starts_with("'"), "{input:?} -> {g:?}");
+        }
+        assert_eq!(guard_csv_formula("Groceries"), "Groceries");
+        assert_eq!(guard_csv_formula("Store - Main"), "Store - Main");
+        assert_eq!(guard_csv_formula(""), "");
+        // Numeric negative amounts formatted via format_minor are not passed to guard.
+        assert_eq!(format_minor(-12345), "-123.45");
+    }
+
+    #[test]
+    fn json_import_size_cap_rejects_sparse_oversize_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("huge.json");
+        let f = std::fs::File::create(&p).unwrap();
+        f.set_len(MAX_JSON_IMPORT_BYTES + 1).unwrap();
+        drop(f);
+        let err = read_json_envelope_file(p.to_str().unwrap()).unwrap_err();
+        assert!(err.to_string().contains("128 MiB"), "{err}");
+    }
 }

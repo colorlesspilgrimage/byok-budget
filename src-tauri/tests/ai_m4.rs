@@ -2148,3 +2148,37 @@ async fn category_spending_tool_includes_splits_excludes_off_budget_and_nets_ref
         out_ex.model_payload
     );
 }
+
+#[tokio::test]
+async fn chat_user_message_over_32000_chars_rejected_before_provider_call() {
+    let h = common::Harness::new("subtract-from-next-month-to-budget")
+        .await
+        .unwrap();
+    let ctx = AiGatewayContext {
+        gateway_override: None,
+        provider_id: None,
+        is_local_override: None,
+        jobs: None,
+    };
+    let cb: Arc<dyn Fn(ChatEvent) + Send + Sync> = Arc::new(|_| {});
+    let msg = "a".repeat(32_001);
+    let err = run_chat_turn(
+        h.state.db.pool(),
+        h.state.secrets.store(),
+        &SendChatInput {
+            budget_id: h.budget.id.clone(),
+            conversation_id: None,
+            message: msg,
+            request_id: "req-long".into(),
+        },
+        &ctx,
+        tokio_util::sync::CancellationToken::new(),
+        cb,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("32000") || err.to_string().contains("32,000"),
+        "{err}"
+    );
+}

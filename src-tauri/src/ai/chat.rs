@@ -22,6 +22,7 @@ use super::tools::{
 use super::{AiError, ChatRequest, ChatTurnMessage, InferenceGateway};
 
 pub const MAX_TOOL_ROUNDS: u32 = 8;
+const MAX_USER_CHAT_MESSAGE_CHARS: usize = 32_000;
 const HISTORY_TURNS: i64 = 12;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -355,6 +356,11 @@ pub async fn run_chat_turn(
     let user_message = input.message.trim().to_string();
     if user_message.is_empty() {
         return Err(AiError::Config("chat message must not be empty".into()));
+    }
+    if user_message.chars().count() > MAX_USER_CHAT_MESSAGE_CHARS {
+        return Err(AiError::Config(format!(
+            "chat message exceeds {MAX_USER_CHAT_MESSAGE_CHARS} character limit"
+        )));
     }
 
     let prep = prepare_ai_call(pool, secrets, "chat", ctx).await?;

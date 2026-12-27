@@ -3,7 +3,9 @@
 use futures::StreamExt;
 use tokio_util::sync::CancellationToken;
 
-use super::gateway::{endpoint_request_url, ProviderRuntime};
+use super::gateway::{
+    endpoint_request_url, read_http_body_bounded, ProviderRuntime, MAX_ERROR_BODY_BYTES,
+};
 use super::AiError;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -11,6 +13,8 @@ pub struct SseEvent {
     pub event: Option<String>,
     pub data: String,
 }
+
+const MAX_SSE_BUFFER_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Default)]
 pub struct SseDecoder {
@@ -22,7 +26,7 @@ impl SseDecoder {
         Self::default()
     }
 
-    pub fn push(&mut self, chunk: &[u8]) -> Vec<SseEvent> {
+    pub fn push(&mut self, chunk: &[u8]) -> Result<Vec<SseEvent>, AiError> {
         self.buffer.extend_from_slice(chunk);
         let mut out = Vec::new();
         loop {
@@ -37,13 +41,27 @@ impl SseDecoder {
                 out.push(ev);
             }
         }
-        out
+        if self.buffer.len() > MAX_SSE_BUFFER_BYTES {
+            self.buffer.clear();
+            return Err(AiError::Http {
+                status: 200,
+                detail: "SSE event exceeded 8 MiB buffer limit without delimiter".to_string(),
+            });
+        }
+        Ok(out)
     }
 
-    pub fn finish(mut self) -> Vec<SseEvent> {
+    pub fn finish(mut self) -> Result<Vec<SseEvent>, AiError> {
         if self.buffer.iter().all(u8::is_ascii_whitespace) {
             self.buffer.clear();
-            return Vec::new();
+            return Ok(Vec::new());
+        }
+        if self.buffer.len() > MAX_SSE_BUFFER_BYTES {
+            self.buffer.clear();
+            return Err(AiError::Http {
+                status: 200,
+                detail: "SSE event exceeded 8 MiB buffer limit without delimiter".to_string(),
+            });
         }
         let mut rest = std::mem::take(&mut self.buffer);
         rest.extend_from_slice(b"\n\n");
@@ -80,10 +98,7 @@ where
         });
     }
     if !(200..300).contains(&status) {
-        let bytes = tokio::select! {
-            _ = cancel.cancelled() => return Err(AiError::Cancelled),
-            res = resp.bytes() => res.map_err(|e| map_stream_reqwest_err(runtime, e))?,
-        };
+        let bytes = read_http_body_bounded(resp, MAX_ERROR_BODY_BYTES, cancel, status).await?;
         let text = String::from_utf8_lossy(&bytes);
         let detail = runtime.sanitize_error_text(&text, 500);
         if status == 401 || status == 403 {
@@ -101,7 +116,7 @@ where
         };
         match next {
             Some(Ok(bytes)) => {
-                for ev in dec.push(&bytes) {
+                for ev in dec.push(&bytes)? {
                     if !on_event(ev) {
                         return Ok(());
                     }
@@ -117,7 +132,7 @@ where
         }
     }
 
-    for ev in dec.finish() {
+    for ev in dec.finish()? {
         if !on_event(ev) {
             break;
         }
@@ -193,9 +208,9 @@ mod tests {
         let bytes = b"event: message\ndata: {\"a\":\ndata: 1}\r\n\r\n: comment\ndata: [DONE]\n\n";
         let mut got = Vec::new();
         for part in bytes.chunks(7) {
-            got.extend(dec.push(part));
+            got.extend(dec.push(part).unwrap());
         }
-        got.extend(dec.finish());
+        got.extend(dec.finish().unwrap());
         assert_eq!(got.len(), 2);
         assert_eq!(got[0].event.as_deref(), Some("message"));
         assert_eq!(got[0].data, "{\"a\":\n1}");
@@ -207,9 +222,9 @@ mod tests {
     #[test]
     fn finish_flushes_trailing_block_once_without_duplication() {
         let mut dec = SseDecoder::new();
-        let events = dec.push(b"data: {\"a\":1}\n\ndata: {\"b\":2}");
+        let events = dec.push(b"data: {\"a\":1}\n\ndata: {\"b\":2}").unwrap();
         assert_eq!(events.len(), 1);
-        let tail = dec.finish();
+        let tail = dec.finish().unwrap();
         assert_eq!(tail.len(), 1);
         assert_eq!(tail[0].data, "{\"b\":2}");
     }
@@ -241,7 +256,7 @@ mod tests {
         let mut dec = SseDecoder::new();
         let mut seen = Vec::new();
         while let Some(Ok(chunk)) = stream.next().await {
-            for ev in dec.push(&chunk) {
+            for ev in dec.push(&chunk).unwrap() {
                 if let Some(v) = parse_openai_sse_data(&ev.data) {
                     seen.push(v);
                 }
@@ -249,5 +264,81 @@ mod tests {
         }
         assert_eq!(seen.len(), 1);
         assert_eq!(seen[0]["choices"][0]["delta"]["content"], "hi");
+    }
+
+    #[test]
+    fn sse_decoder_rejects_never_terminated_line_over_8_mib() {
+        let mut dec = SseDecoder::new();
+        let chunk = vec![b'a'; MAX_SSE_BUFFER_BYTES + 1];
+        let err = dec.push(&chunk).unwrap_err();
+        assert!(err.to_string().contains("8 MiB"), "{err}");
+        // Buffer cleared after overflow; subsequent valid event parses cleanly.
+        assert_eq!(dec.push(b"data: ok\n\n").unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn wiremock_stream_sse_rejects_oversized_line_and_oversized_error_body() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let mut body = b"data: ".to_vec();
+        body.extend(vec![b'x'; MAX_SSE_BUFFER_BYTES + 1024]);
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/err"))
+            .respond_with(
+                ResponseTemplate::new(500)
+                    .set_body_raw(vec![b'e'; MAX_ERROR_BODY_BYTES + 1024], "text/plain"),
+            )
+            .mount(&server)
+            .await;
+
+        let rt = ProviderRuntime {
+            kind: "openai_compatible".into(),
+            base_url: format!("{}/v1", server.uri()),
+            model: "m".into(),
+            api_key: None,
+            client: reqwest::Client::new(),
+            is_local: true,
+        };
+        let err = stream_sse_events(
+            &rt,
+            &serde_json::json!({}),
+            &CancellationToken::new(),
+            |_| true,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("8 MiB"), "{err}");
+
+        Mock::given(method("POST"))
+            .and(path("/v1err/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(500)
+                    .set_body_raw(vec![b'e'; MAX_ERROR_BODY_BYTES + 1024], "text/plain"),
+            )
+            .mount(&server)
+            .await;
+        let rt_err = ProviderRuntime {
+            base_url: format!("{}/v1err", server.uri()),
+            ..rt
+        };
+        let err2 = stream_sse_events(
+            &rt_err,
+            &serde_json::json!({}),
+            &CancellationToken::new(),
+            |_| true,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(err2, AiError::Http { status: 500, .. }),
+            "{err2:?}"
+        );
+        assert!(err2.to_string().contains("1 MiB"), "{err2}");
     }
 }

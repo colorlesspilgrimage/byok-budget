@@ -17,7 +17,7 @@ pub const ARGON2_M_COST: u32 = 19_456; // 19 MiB
 pub const ARGON2_T_COST: u32 = 2;
 pub const ARGON2_P_COST: u32 = 1;
 const MAX_MANIFEST_BYTES: u32 = 64 * 1024;
-const MAX_ENCRYPTED_BACKUP_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+const MAX_ENCRYPTED_BACKUP_BYTES: u64 = 512 * 1024 * 1024;
 pub const MIN_BACKUP_PASSPHRASE_CHARS: usize = 12;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -120,7 +120,7 @@ fn parse_and_decrypt(path: &str, passphrase: &str) -> Result<DecryptedBackup, Le
         .map_err(|e| LedgerError::validation(format!("cannot read backup file '{path}': {e}")))?;
     if meta.len() > MAX_ENCRYPTED_BACKUP_BYTES {
         return Err(LedgerError::validation(
-            "backup file is too large (max 4 GB)",
+            "backup file is too large (max 512 MiB)",
         ));
     }
     let raw = std::fs::read(path)
@@ -284,9 +284,6 @@ pub async fn create_encrypted_backup(
         .execute(db.pool())
         .await?;
     set_mode(&snap_path, 0o600)?;
-    let plain = std::fs::read(&snap_path)
-        .map_err(|e| LedgerError::validation(format!("read snapshot failed: {e}")))?;
-
     let schema_version: i64 = sqlx::query_scalar(
         "SELECT COALESCE(MAX(version), 0) FROM _sqlx_migrations WHERE success = 1",
     )
@@ -317,41 +314,53 @@ pub async fn create_encrypted_backup(
     header.extend_from_slice(&mlen.to_be_bytes());
     header.extend_from_slice(&manifest_bytes);
 
-    let key = derive_key(passphrase, &salt, &kdf)?;
-    let cipher = Aes256Gcm::new_from_slice(&key)
-        .map_err(|e| LedgerError::validation(format!("cipher init failed: {e}")))?;
-    let mut nonce_bytes = [0u8; 12];
-    OsRng.fill_bytes(&mut nonce_bytes);
-    let ciphertext = cipher
-        .encrypt(
-            Nonce::from_slice(&nonce_bytes),
-            Payload {
-                msg: &plain,
-                aad: &header,
-            },
-        )
-        .map_err(|e| LedgerError::validation(format!("backup encryption failed: {e}")))?;
+    let pass_owned = passphrase.to_string();
+    let dest_parent_cb = dest_parent.clone();
+    let dest_cb = dest.clone();
+    let res_pair = tokio::task::spawn_blocking(move || -> Result<(u64, String), LedgerError> {
+        let plain = std::fs::read(&snap_path)
+            .map_err(|e| LedgerError::validation(format!("read snapshot failed: {e}")))?;
+        let key = derive_key(&pass_owned, &salt, &kdf)?;
+        let cipher = Aes256Gcm::new_from_slice(&key)
+            .map_err(|e| LedgerError::validation(format!("cipher init failed: {e}")))?;
+        let mut nonce_bytes = [0u8; 12];
+        OsRng.fill_bytes(&mut nonce_bytes);
+        let ciphertext = cipher
+            .encrypt(
+                Nonce::from_slice(&nonce_bytes),
+                Payload {
+                    msg: &plain,
+                    aad: &header,
+                },
+            )
+            .map_err(|e| LedgerError::validation(format!("backup encryption failed: {e}")))?;
+        drop(plain);
 
-    let mut out_bytes = header;
-    out_bytes.extend_from_slice(&nonce_bytes);
-    out_bytes.extend_from_slice(&ciphertext);
+        let mut out_bytes = header;
+        out_bytes.extend_from_slice(&nonce_bytes);
+        out_bytes.extend_from_slice(&ciphertext);
+        let out_len = out_bytes.len() as u64;
 
-    // Atomic write via temp file in destination directory with 0600 permissions, then rename.
-    let tmp_out = dest_parent.join(format!(".bbkp-out-{}.tmp", new_id()));
-    write_plaintext_temp(
-        tmp_out.parent().unwrap_or_else(|| Path::new(".")),
-        tmp_out.file_name().unwrap().to_str().unwrap(),
-        &out_bytes,
-    )?;
-    std::fs::rename(&tmp_out, &dest)
-        .map_err(|e| LedgerError::validation(format!("finalize backup write failed: {e}")))?;
-    set_mode(&dest, 0o600)?;
+        let tmp_out = dest_parent_cb.join(format!(".bbkp-out-{}.tmp", new_id()));
+        write_plaintext_temp(
+            tmp_out.parent().unwrap_or_else(|| Path::new(".")),
+            tmp_out.file_name().unwrap().to_str().unwrap(),
+            &out_bytes,
+        )?;
+        std::fs::rename(&tmp_out, &dest_cb)
+            .map_err(|e| LedgerError::validation(format!("finalize backup write failed: {e}")))?;
+        set_mode(&dest_cb, 0o600)?;
+        Ok((out_len, manifest.created_at.clone()))
+    })
+    .await
+    .map_err(|e| LedgerError::validation(format!("backup encrypt task failed: {e}")))??;
     drop(tmp_dir); // removes plaintext snapshot immediately
+    let (size_bytes, created_at) = res_pair;
 
     Ok(CreateBackupResult {
         path: dest.to_string_lossy().into_owned(),
-        size_bytes: out_bytes.len() as u64,
-        created_at: manifest.created_at,
+        size_bytes,
+        created_at,
     })
 }
 
@@ -360,10 +369,22 @@ pub async fn inspect_encrypted_backup(
     path: &str,
     passphrase: &str,
 ) -> Result<BackupInspection, LedgerError> {
-    let decrypted = parse_and_decrypt(path, passphrase)?;
     // Private 0700 temp dir + 0600 decrypted DB, removed by RAII on all exit paths.
     let tmp_dir = private_tempdir_in(db.app_data_dir(), ".bbkp-inspect-")?;
-    let snap_path = write_plaintext_temp(tmp_dir.path(), "inspect.sqlite", &decrypted.bytes)?;
+    let tmp_path = tmp_dir.path().to_path_buf();
+    let p_owned = path.to_string();
+    let pass_owned = passphrase.to_string();
+    let (snap_path, manifest, file_size) = tokio::task::spawn_blocking(
+        move || -> Result<(PathBuf, BackupManifest, u64), LedgerError> {
+            let decrypted = parse_and_decrypt(&p_owned, &pass_owned)?;
+            let size = decrypted.file_size;
+            let man = decrypted.manifest.clone();
+            let p = write_plaintext_temp(&tmp_path, "inspect.sqlite", &decrypted.bytes)?;
+            Ok((p, man, size))
+        },
+    )
+    .await
+    .map_err(|e| LedgerError::validation(format!("backup inspect task failed: {e}")))??;
 
     let pool = open_immutable_sqlite(&snap_path).await?;
     let meta_result: Result<BackupInspection, LedgerError> = async {
@@ -387,9 +408,9 @@ pub async fn inspect_encrypted_backup(
                 .fetch_one(&pool)
                 .await?;
         Ok(BackupInspection {
-            app_version: decrypted.manifest.app_version.clone(),
-            created_at: decrypted.manifest.created_at.clone(),
-            schema_version: decrypted.manifest.schema_version,
+            app_version: manifest.app_version.clone(),
+            created_at: manifest.created_at.clone(),
+            schema_version: manifest.schema_version,
             budget_names: budgets,
             budget_count,
             account_count,
@@ -397,7 +418,7 @@ pub async fn inspect_encrypted_backup(
             category_count,
             earliest_txn_date: dates.0,
             latest_txn_date: dates.1,
-            file_size_bytes: decrypted.file_size,
+            file_size_bytes: file_size,
         })
     }
     .await;
@@ -424,11 +445,17 @@ pub async fn restore_encrypted_backup(
             "unsupported restore mode '{mode}' (only 'replace_current_database' is supported)"
         )));
     }
-    let decrypted = parse_and_decrypt(path, passphrase)?;
-
     // 1. Verify schema compatibility of decrypted snapshot before touching live data.
     let tmp_dir = private_tempdir_in(db.app_data_dir(), ".bbkp-restore-")?;
-    let plain_path = write_plaintext_temp(tmp_dir.path(), "decrypted.sqlite", &decrypted.bytes)?;
+    let tmp_path = tmp_dir.path().to_path_buf();
+    let p_owned = path.to_string();
+    let pass_owned = passphrase.to_string();
+    let plain_path = tokio::task::spawn_blocking(move || -> Result<PathBuf, LedgerError> {
+        let decrypted = parse_and_decrypt(&p_owned, &pass_owned)?;
+        write_plaintext_temp(&tmp_path, "decrypted.sqlite", &decrypted.bytes)
+    })
+    .await
+    .map_err(|e| LedgerError::validation(format!("backup restore decrypt task failed: {e}")))??;
     let current_max_version: i64 = sqlx::query_scalar(
         "SELECT COALESCE(MAX(version), 0) FROM _sqlx_migrations WHERE success = 1",
     )
