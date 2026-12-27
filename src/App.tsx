@@ -18,6 +18,7 @@ import { ImportWizard } from './components/import/ImportWizard';
 import { RulesPage } from './components/rules/RulesPage';
 import { AiReviewPage } from './components/AiReviewPage';
 import { AiSettingsPage } from './components/ai/AiSettingsPage';
+import { ChatPage } from './components/ai/ChatPage';
 
 const TAB_TITLES: Record<TabId, string> = {
   budget: 'Budget',
@@ -27,6 +28,7 @@ const TAB_TITLES: Record<TabId, string> = {
   rules: 'Rules',
   reports: 'Reports',
   'ai-review': 'AI Review',
+  'ai-chat': 'AI Chat',
   'ai-settings': 'AI Settings',
   settings: 'Settings',
 };
@@ -278,6 +280,24 @@ export function App({ ipc = getDefaultIpc() }: { ipc?: IpcBridge }) {
             <AiReviewPage
               ipc={ipc}
               budgetId={activeBudgetId || null}
+              onDataChanged={() => {
+                setBudgetRefreshKey((k) => k + 1);
+                setLedgerRefreshKey((k) => k + 1);
+              }}
+            />
+          )}
+
+          {activeTab === 'ai-chat' && (
+            <ChatPage
+              ipc={ipc}
+              budgetId={activeBudgetId || null}
+              currencyCode={currencyCode}
+              onOpenAiSettings={() => selectTab('ai-settings')}
+              onOpenTransactions={() => {
+                setUncatOnly(false);
+                setTxnAccountFilter(null);
+                selectTab('transactions');
+              }}
               onDataChanged={() => {
                 setBudgetRefreshKey((k) => k + 1);
                 setLedgerRefreshKey((k) => k + 1);

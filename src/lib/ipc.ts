@@ -13,13 +13,22 @@ import type {
   CategorizeRunOptions,
   EgressPreviewResult,
   ModelPrice,
+  GenerateBudgetPlanInput,
+  FitBudgetPlanInput,
+  CreateProposalInput,
+  BudgetPlanPreview,
+  AiProposalView,
+  ChatEvent,
+  ChatConversationView,
+  ChatMessageView,
+  SendChatInput,
   PreviewEgressInput,
   PrivacyScopeView,
   ProbeOptions,
   ProbeResult,
   UpsertProviderInput,
 } from '../types';
-import { invoke } from '@tauri-apps/api/core';
+import { Channel, invoke } from '@tauri-apps/api/core';
 import type {
   Account,
   AccountWithBalance,
@@ -209,6 +218,20 @@ export interface IpcBridge {
   aiSetRouting(task: string, providerId?: string | null, model?: string | null): Promise<AiRoutingView>;
   aiGetPrivacyScopes(providerId: string): Promise<PrivacyScopeView>;
   aiSetPrivacyScopes(scope: PrivacyScopeView): Promise<PrivacyScopeView>;
+  aiGenerateBudgetPlan(input: GenerateBudgetPlanInput): Promise<BudgetPlanPreview>;
+  aiFitBudgetPlanProposal(input: FitBudgetPlanInput): Promise<BudgetPlanPreview>;
+  aiListProposals(budgetId: string, status?: string | null): Promise<AiProposalView[]>;
+  aiGetProposal(proposalId: string): Promise<AiProposalView>;
+  aiCreateProposal(input: CreateProposalInput): Promise<AiProposalView>;
+  aiApplyProposal(proposalId: string): Promise<AiProposalView>;
+  aiRejectProposal(proposalId: string): Promise<AiProposalView>;
+  aiRebaseProposal(proposalId: string): Promise<AiProposalView>;
+  aiChatSend(input: SendChatInput, onEvent: (ev: ChatEvent) => void): Promise<void>;
+  aiChatCancel(requestId: string): Promise<void>;
+  aiChatListConversations(budgetId: string): Promise<ChatConversationView[]>;
+  aiChatGetMessages(conversationId: string): Promise<ChatMessageView[]>;
+  aiChatDeleteConversation(conversationId: string): Promise<void>;
+  aiChatRenameConversation(conversationId: string, title: string): Promise<void>;
   aiPreviewEgress(input: PreviewEgressInput): Promise<EgressPreviewResult>;
   aiEnqueueCategorizeJob(budgetId: string, options?: CategorizeRunOptions | null): Promise<AiJobRow>;
   aiListJobs(budgetId?: string | null, limit?: number | null): Promise<AiJobRow[]>;
@@ -647,6 +670,66 @@ export class TauriIpc implements IpcBridge {
   }
   aiSetPrivacyScopes(scope: PrivacyScopeView): Promise<PrivacyScopeView> {
     return invoke<PrivacyScopeView>('ai_set_privacy_scopes', { scope });
+  }
+  aiGenerateBudgetPlan(input: GenerateBudgetPlanInput): Promise<BudgetPlanPreview> {
+    return invoke<BudgetPlanPreview>('ai_generate_budget_plan', {
+      budgetId: input.budgetId,
+      month: input.month,
+      userNotes: input.userNotes ?? null,
+      reserveMinor: input.reserveMinor ?? null,
+    });
+  }
+  aiFitBudgetPlanProposal(input: FitBudgetPlanInput): Promise<BudgetPlanPreview> {
+    return invoke<BudgetPlanPreview>('ai_fit_budget_plan_proposal', {
+      proposalId: input.proposalId,
+      items: input.items,
+      reserveMinor: input.reserveMinor ?? null,
+    });
+  }
+  aiListProposals(budgetId: string, status?: string | null): Promise<AiProposalView[]> {
+    return invoke<AiProposalView[]>('ai_list_proposals', { budgetId, status: status ?? null });
+  }
+  aiGetProposal(proposalId: string): Promise<AiProposalView> {
+    return invoke<AiProposalView>('ai_get_proposal', { proposalId });
+  }
+  aiCreateProposal(input: CreateProposalInput): Promise<AiProposalView> {
+    return invoke<AiProposalView>('ai_create_proposal', {
+      budgetId: input.budgetId,
+      kind: input.kind,
+      title: input.title,
+      rationale: input.rationale,
+      payload: input.payload,
+      previewDiff: input.previewDiff,
+    });
+  }
+  aiApplyProposal(proposalId: string): Promise<AiProposalView> {
+    return invoke<AiProposalView>('ai_apply_proposal', { proposalId });
+  }
+  aiRejectProposal(proposalId: string): Promise<AiProposalView> {
+    return invoke<AiProposalView>('ai_reject_proposal', { proposalId });
+  }
+  aiRebaseProposal(proposalId: string): Promise<AiProposalView> {
+    return invoke<AiProposalView>('ai_rebase_proposal', { proposalId });
+  }
+  async aiChatSend(input: SendChatInput, onEvent: (ev: ChatEvent) => void): Promise<void> {
+    const channel = new Channel<ChatEvent>();
+    channel.onmessage = onEvent;
+    await invoke('ai_chat_send', { input, onEvent: channel });
+  }
+  aiChatCancel(requestId: string): Promise<void> {
+    return invoke<void>('ai_chat_cancel', { requestId });
+  }
+  aiChatListConversations(budgetId: string): Promise<ChatConversationView[]> {
+    return invoke<ChatConversationView[]>('ai_chat_list_conversations', { budgetId });
+  }
+  aiChatGetMessages(conversationId: string): Promise<ChatMessageView[]> {
+    return invoke<ChatMessageView[]>('ai_chat_get_messages', { conversationId });
+  }
+  aiChatDeleteConversation(conversationId: string): Promise<void> {
+    return invoke<void>('ai_chat_delete_conversation', { conversationId });
+  }
+  aiChatRenameConversation(conversationId: string, title: string): Promise<void> {
+    return invoke<void>('ai_chat_rename_conversation', { conversationId, title });
   }
   aiPreviewEgress(input: PreviewEgressInput): Promise<EgressPreviewResult> {
     return invoke<EgressPreviewResult>('ai_preview_egress', { input });

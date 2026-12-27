@@ -109,12 +109,12 @@ async fn setup_loopback_provider(h: &mut common::Harness, base_url: &str, model:
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn migration_four_applied_and_ai_defaults_off() {
+async fn migration_five_applied_and_ai_defaults_off() {
     let h = common::Harness::new("subtract-from-next-month-to-budget")
         .await
         .unwrap();
     let count = h.state.db.migration_count().await.unwrap();
-    assert_eq!(count, 4);
+    assert_eq!(count, 5);
     let s = ai_get_settings_inner(&h.state).await.unwrap();
     assert!(!s.enabled);
     assert!(!s.local_only_mode);
@@ -284,6 +284,7 @@ async fn privacy_pseudonym_redaction_and_egress_preview_never_leak_secret() {
             excluded_account_ids: vec![acct2.id.clone()],
             include_real_merchants: false,
             include_memos_categorize: false,
+            include_memos_chat: false,
             round_amounts: true,
         },
     )
@@ -1233,6 +1234,7 @@ async fn categorization_candidates_scopes_dismissals_and_optimistic_race() {
             excluded_account_ids: vec![acct_excl.id.clone()],
             include_real_merchants: false,
             include_memos_categorize: false,
+            include_memos_chat: false,
             round_amounts: false,
         },
     )

@@ -33,6 +33,80 @@ pub struct ChatCompletionResponse {
     pub finish_reason: Option<String>,
 }
 
+/// Rich chat turn message for agentic tool loops.
+/// role is "user", "assistant", or "tool".
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatTurnMessage {
+    pub role: String,
+    pub content: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<ToolCall>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+}
+
+impl ChatTurnMessage {
+    pub fn user(content: impl Into<String>) -> Self {
+        Self {
+            role: "user".to_string(),
+            content: content.into(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+        }
+    }
+
+    pub fn assistant_text(content: impl Into<String>) -> Self {
+        Self {
+            role: "assistant".to_string(),
+            content: content.into(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+        }
+    }
+
+    pub fn assistant_tool_calls(content: impl Into<String>, tool_calls: Vec<ToolCall>) -> Self {
+        Self {
+            role: "assistant".to_string(),
+            content: content.into(),
+            tool_calls,
+            tool_call_id: None,
+        }
+    }
+
+    pub fn tool_result(tool_call_id: impl Into<String>, content: impl Into<String>) -> Self {
+        Self {
+            role: "tool".to_string(),
+            content: content.into(),
+            tool_calls: Vec::new(),
+            tool_call_id: Some(tool_call_id.into()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatRequest {
+    pub system: String,
+    pub messages: Vec<ChatTurnMessage>,
+    pub tools: Vec<ToolSpec>,
+    pub max_output_tokens: u32,
+    pub stream: bool,
+}
+
+pub type ChatToolSpec = ToolSpec;
+pub type ModelToolCall = ToolCall;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatCompletionOut {
+    pub text: String,
+    pub tool_calls: Vec<ToolCall>,
+    pub prompt_tokens: u32,
+    pub completion_tokens: u32,
+    pub finish_reason: Option<String>,
+}
+
 #[async_trait]
 pub trait InferenceGateway: Send + Sync {
     fn model(&self) -> &str;
@@ -56,6 +130,19 @@ pub trait InferenceGateway: Send + Sync {
     ) -> Result<ChatCompletionResponse, AiError> {
         Err(AiError::Unsupported(
             "tool completion is not implemented for this gateway".to_string(),
+        ))
+    }
+
+    /// Agentic chat completion with native tool messages and optional SSE token streaming.
+    /// `on_delta` is invoked for each streamed text fragment as it arrives (never for tool JSON args).
+    async fn chat_completion(
+        &self,
+        _req: ChatRequest,
+        _on_delta: &(dyn Fn(String) + Send + Sync),
+        _cancel: &CancellationToken,
+    ) -> Result<ChatCompletionOut, AiError> {
+        Err(AiError::Unsupported(
+            "chat_completion is not implemented for this gateway".to_string(),
         ))
     }
 }

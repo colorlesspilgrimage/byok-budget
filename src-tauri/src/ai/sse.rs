@@ -1,5 +1,11 @@
 //! Incremental Server-Sent Events (SSE) parser for provider streaming endpoints.
 
+use futures::StreamExt;
+use tokio_util::sync::CancellationToken;
+
+use super::gateway::{endpoint_request_url, ProviderRuntime};
+use super::AiError;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SseEvent {
     pub event: Option<String>,
@@ -39,9 +45,92 @@ impl SseDecoder {
             self.buffer.clear();
             return Vec::new();
         }
-        let mut b = self.buffer.clone();
-        b.extend_from_slice(b"\n\n");
-        self.push(&b)
+        let mut rest = std::mem::take(&mut self.buffer);
+        rest.extend_from_slice(b"\n\n");
+        self.push(&rest)
+    }
+}
+
+/// Sends a streaming SSE POST request and feeds decoded events to `on_event`.
+/// Returning `false` from `on_event` stops reading immediately (e.g. `[DONE]`).
+/// Every network read and error-body read selects on `cancel`.
+pub(crate) async fn stream_sse_events<F>(
+    runtime: &ProviderRuntime,
+    body: &serde_json::Value,
+    cancel: &CancellationToken,
+    mut on_event: F,
+) -> Result<(), AiError>
+where
+    F: FnMut(SseEvent) -> bool,
+{
+    let url = endpoint_request_url(&runtime.kind, &runtime.base_url);
+    let req = runtime.apply_auth(
+        runtime
+            .client
+            .post(&url)
+            .json(body)
+            .header("accept", "text/event-stream"),
+    );
+    let resp = runtime.send(req, cancel.clone()).await?;
+    let status = resp.status().as_u16();
+    if (300..400).contains(&status) {
+        return Err(AiError::Http {
+            status,
+            detail: "redirect responses are refused for LLM endpoints".to_string(),
+        });
+    }
+    if !(200..300).contains(&status) {
+        let bytes = tokio::select! {
+            _ = cancel.cancelled() => return Err(AiError::Cancelled),
+            res = resp.bytes() => res.map_err(|e| map_stream_reqwest_err(runtime, e))?,
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        let detail = runtime.sanitize_error_text(&text, 500);
+        if status == 401 || status == 403 {
+            return Err(AiError::Auth(format!("HTTP {status}: {detail}")));
+        }
+        return Err(AiError::Http { status, detail });
+    }
+
+    let mut stream = resp.bytes_stream();
+    let mut dec = SseDecoder::new();
+    loop {
+        let next = tokio::select! {
+            _ = cancel.cancelled() => return Err(AiError::Cancelled),
+            next = stream.next() => next,
+        };
+        match next {
+            Some(Ok(bytes)) => {
+                for ev in dec.push(&bytes) {
+                    if !on_event(ev) {
+                        return Ok(());
+                    }
+                }
+            }
+            Some(Err(e)) => {
+                if cancel.is_cancelled() {
+                    return Err(AiError::Cancelled);
+                }
+                return Err(map_stream_reqwest_err(runtime, e));
+            }
+            None => break,
+        }
+    }
+
+    for ev in dec.finish() {
+        if !on_event(ev) {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn map_stream_reqwest_err(runtime: &ProviderRuntime, e: reqwest::Error) -> AiError {
+    if e.is_timeout() {
+        AiError::Timeout
+    } else {
+        let clean = e.without_url().to_string();
+        AiError::Network(runtime.sanitize_error_text(&clean, 300))
     }
 }
 
@@ -113,6 +202,16 @@ mod tests {
         assert_eq!(got[1].data, "[DONE]");
         assert!(parse_openai_sse_data(&got[1].data).is_none());
         assert!(parse_openai_sse_data("{\"choices\":[]}").is_some());
+    }
+
+    #[test]
+    fn finish_flushes_trailing_block_once_without_duplication() {
+        let mut dec = SseDecoder::new();
+        let events = dec.push(b"data: {\"a\":1}\n\ndata: {\"b\":2}");
+        assert_eq!(events.len(), 1);
+        let tail = dec.finish();
+        assert_eq!(tail.len(), 1);
+        assert_eq!(tail[0].data, "{\"b\":2}");
     }
 
     #[tokio::test]

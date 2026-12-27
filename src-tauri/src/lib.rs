@@ -43,6 +43,7 @@ pub fn run() {
                     secrets,
                     jobs,
                     version: handle.package_info().version.to_string(),
+                    chat_cancels: Default::default(),
                 })
             })
             .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
@@ -149,6 +150,20 @@ pub fn run() {
             commands::ai::ai_usage_summary,
             commands::ai::ai_list_model_prices,
             commands::ai::ai_set_model_price,
+            commands::ai_chat::ai_generate_budget_plan,
+            commands::ai_chat::ai_fit_budget_plan_proposal,
+            commands::ai_chat::ai_list_proposals,
+            commands::ai_chat::ai_get_proposal,
+            commands::ai_chat::ai_apply_proposal,
+            commands::ai_chat::ai_reject_proposal,
+            commands::ai_chat::ai_rebase_proposal,
+            commands::ai_chat::ai_create_proposal,
+            commands::ai_chat::ai_chat_send,
+            commands::ai_chat::ai_chat_cancel,
+            commands::ai_chat::ai_chat_list_conversations,
+            commands::ai_chat::ai_chat_get_messages,
+            commands::ai_chat::ai_chat_delete_conversation,
+            commands::ai_chat::ai_chat_rename_conversation,
         ])
         .run(tauri::generate_context!())
         .expect("error while running byok-budget Tauri application");

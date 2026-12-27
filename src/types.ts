@@ -812,6 +812,7 @@ export interface PrivacyScopeView {
   excludedAccountIds: string[];
   includeRealMerchants: boolean;
   includeMemosCategorize: boolean;
+  includeMemosChat: boolean;
   roundAmounts: boolean;
 }
 
@@ -928,4 +929,227 @@ export interface ModelPrice {
   inputPerMillionMicros: number;
   outputPerMillionMicros: number;
   updatedAt: string;
+}
+
+// ---------------------------------------------------------------------------
+// M4: AI budget planner, proposals, and conversational assistant
+// ---------------------------------------------------------------------------
+
+export type AiProposalKind = 'budget_plan' | 'recategorize' | 'allocation' | 'rule';
+export type AiProposalStatus = 'pending' | 'applied' | 'rejected' | 'expired';
+
+export interface AiProposalView {
+  id: string;
+  budgetId: string;
+  kind: string;
+  status: string;
+  title: string;
+  rationale: string;
+  payload: Record<string, unknown>;
+  previewDiff: Record<string, unknown>;
+  baseRevision: number;
+  appliedBatchId: string | null;
+  source: string;
+  expiresAt: string;
+  createdAt: string;
+  resolvedAt: string | null;
+  isStale: boolean;
+  batchUndone: boolean;
+}
+
+export interface AllocationItemInput {
+  categoryId: string;
+  budgetedMinor: number;
+}
+
+export interface BudgetPlanPreviewItem {
+  categoryId: string;
+  categoryName: string;
+  groupName: string;
+  currentBudgetedMinor: number;
+  proposedBudgetedMinor: number;
+  deltaMinor: number;
+  trailingAverageMinor: number;
+  reason: string;
+}
+
+export interface BudgetPlanPreview {
+  proposalId: string;
+  month: string;
+  summary: string;
+  rationale: string;
+  model: string;
+  poolMinor: number;
+  reserveMinor: number;
+  effectiveReserveMinor: number;
+  currentBudgetedTotal: number;
+  proposedTotal: number;
+  resultingRtaMinor: number;
+  monthsOfData: number;
+  sanitizedCount: number;
+  items: BudgetPlanPreviewItem[];
+}
+
+export interface GenerateBudgetPlanInput {
+  budgetId: string;
+  month: string;
+  userNotes?: string | null;
+  reserveMinor?: number | null;
+}
+
+export interface FitBudgetPlanInput {
+  proposalId: string;
+  items: AllocationItemInput[];
+  reserveMinor?: number | null;
+}
+
+export interface CreateProposalInput {
+  budgetId: string;
+  kind: string;
+  title: string;
+  rationale: string;
+  payload: Record<string, unknown>;
+  previewDiff: Record<string, unknown>;
+}
+
+export interface BudgetCardCategory {
+  categoryId: string;
+  name: string;
+  groupName: string;
+  budgetedMinor: number;
+  activityMinor: number;
+  availableMinor: number;
+}
+
+export interface BudgetSummaryCardData {
+  month: string;
+  currencyCode: string;
+  rtaMinor: number;
+  heldMinor: number;
+  incomeMinor: number;
+  budgetedTotalMinor: number;
+  activityTotalMinor: number;
+  availableTotalMinor: number;
+  cashTotalMinor: number;
+  masterIdentityOk: boolean;
+  overspent: BudgetCardCategory[];
+  largestBudgeted: BudgetCardCategory[];
+}
+
+export interface MonthSpendPoint {
+  month: string;
+  spendMinor: number;
+  budgetedMinor: number;
+}
+
+export interface CategorySpendSeriesItem {
+  categoryId: string;
+  categoryName: string;
+  groupName: string;
+  months: MonthSpendPoint[];
+  totalSpendMinor: number;
+  averageMonthlySpendMinor: number;
+}
+
+export interface CategorySpendingCardData {
+  monthFrom: string;
+  monthTo: string;
+  categories: CategorySpendSeriesItem[];
+}
+
+export interface TxCardItem {
+  id: string;
+  date: string;
+  payee: string;
+  memo: string;
+  amountMinor: number;
+  accountName: string;
+  categoryName: string;
+}
+
+export interface TransactionsCardData {
+  query: string;
+  totalCount: number;
+  truncated: boolean;
+  items: TxCardItem[];
+}
+
+export interface BillCardItem {
+  payee: string;
+  typicalAmountMinor: number;
+  cadence: string;
+  lastSeenDate: string;
+  expectedNextDate: string;
+  occurrences: number;
+}
+
+export interface UpcomingBillsCardData {
+  daysAhead: number;
+  bills: BillCardItem[];
+}
+
+export interface SimDeltaItem {
+  categoryId: string;
+  categoryName: string;
+  currentBudgetedMinor: number;
+  proposedBudgetedMinor: number;
+  deltaMinor: number;
+}
+
+export interface SimulationCardData {
+  month: string;
+  currentRtaMinor: number;
+  resultingRtaMinor: number;
+  currentBudgetedTotalMinor: number;
+  resultingBudgetedTotalMinor: number;
+  deltas: SimDeltaItem[];
+}
+
+export type UiCard =
+  | { kind: 'budget_summary'; data: BudgetSummaryCardData }
+  | { kind: 'category_spending'; data: CategorySpendingCardData }
+  | { kind: 'transactions'; data: TransactionsCardData }
+  | { kind: 'upcoming_bills'; data: UpcomingBillsCardData }
+  | { kind: 'simulation'; data: SimulationCardData }
+  | { kind: 'proposal'; proposal: AiProposalView };
+
+export interface ToolTraceEntry {
+  name: string;
+  summary: string;
+  status: string;
+}
+
+export interface ChatMessageView {
+  id: string;
+  conversationId: string;
+  role: string;
+  content: string;
+  cards: UiCard[];
+  toolTrace: ToolTraceEntry[];
+  promptTokens: number | null;
+  completionTokens: number | null;
+  createdAt: string;
+}
+
+export interface ChatConversationView {
+  id: string;
+  budgetId: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ChatEvent =
+  | { type: 'token'; requestId: string; delta: string }
+  | { type: 'toolStart'; requestId: string; toolCallId: string; name: string; label: string }
+  | { type: 'toolResult'; requestId: string; toolCallId: string; name: string; summary: string; card: UiCard | null }
+  | { type: 'proposal'; requestId: string; proposal: AiProposalView }
+  | { type: 'done'; requestId: string; messageId: string; promptTokens: number; completionTokens: number; estimatedCostMicros: number }
+  | { type: 'error'; requestId: string; message: string };
+
+export interface SendChatInput {
+  budgetId: string;
+  conversationId?: string | null;
+  message: string;
+  requestId: string;
 }

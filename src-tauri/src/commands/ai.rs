@@ -504,6 +504,8 @@ pub struct PrivacyScopeView {
     pub excluded_account_ids: Vec<String>,
     pub include_real_merchants: bool,
     pub include_memos_categorize: bool,
+    #[serde(default)]
+    pub include_memos_chat: bool,
     pub round_amounts: bool,
 }
 
@@ -521,6 +523,7 @@ fn scope_to_view(provider_id: &str, scope: &PrivacyScope) -> PrivacyScopeView {
         excluded_account_ids: scope.excluded_account_ids.clone(),
         include_real_merchants: scope.include_real_merchants,
         include_memos_categorize: scope.include_memos_categorize,
+        include_memos_chat: scope.include_memos_chat,
         round_amounts: scope.round_amounts,
     }
 }
@@ -538,16 +541,18 @@ pub async fn ai_set_privacy_scopes_inner(
     let ex_json =
         serde_json::to_string(&scope.excluded_account_ids).unwrap_or_else(|_| "[]".into());
     sqlx::query(
-        "INSERT INTO ai_privacy_scopes (provider_id, excluded_account_ids_json, include_real_merchants, include_memos_categorize, round_amounts) \
-         VALUES (?1, ?2, ?3, ?4, ?5) \
+        "INSERT INTO ai_privacy_scopes (provider_id, excluded_account_ids_json, include_real_merchants, include_memos_categorize, include_memos_chat, round_amounts) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
          ON CONFLICT(provider_id) DO UPDATE SET excluded_account_ids_json = excluded.excluded_account_ids_json, \
          include_real_merchants = excluded.include_real_merchants, include_memos_categorize = excluded.include_memos_categorize, \
+         include_memos_chat = excluded.include_memos_chat, \
          round_amounts = excluded.round_amounts",
     )
     .bind(&scope.provider_id)
     .bind(ex_json)
     .bind(i64::from(scope.include_real_merchants))
     .bind(i64::from(scope.include_memos_categorize))
+    .bind(i64::from(scope.include_memos_chat))
     .bind(i64::from(scope.round_amounts))
     .execute(state.db.pool())
     .await?;

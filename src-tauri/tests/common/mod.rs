@@ -30,6 +30,7 @@ impl Harness {
             secrets,
             jobs,
             version: "0.1.0-test".to_string(),
+            chat_cancels: Default::default(),
         };
         if policy != "subtract-from-next-month-to-budget" {
             // Set base policy directly so ALL months (including epoch) use it for golden scenario tests.

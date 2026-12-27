@@ -14,6 +14,19 @@ import type {
   EgressPreviewResult,
   ModelPrice,
   PreviewEgressInput,
+  GenerateBudgetPlanInput,
+  FitBudgetPlanInput,
+  CreateProposalInput,
+  BudgetPlanPreview,
+  BudgetPlanPreviewItem,
+  AiProposalView,
+  UiCard,
+  BillCardItem,
+  ChatEvent,
+  ChatConversationView,
+  ChatMessageView,
+  ToolTraceEntry,
+  SendChatInput,
   PrivacyScopeView,
   ProbeOptions,
   ProbeResult,
@@ -61,6 +74,7 @@ import type {
 } from '../types';
 import { ACCOUNT_TYPES, isCashAccountType } from '../types';
 import type { IpcBridge } from './ipc';
+import { fitBudgetPlanToPool } from './hamilton';
 import type {
   BackupInspection,
   CommitCsvImportInput,
@@ -195,6 +209,10 @@ function unflattenState(
 
 export class MockIpc implements IpcBridge, MockAiHost {
   private readonly ai: MockAiService;
+  private m4Proposals = new Map<string, AiProposalView>();
+  private m4Conversations = new Map<string, ChatConversationView>();
+  private m4Messages = new Map<string, ChatMessageView[]>();
+  private m4CancelledRequests = new Set<string>();
   private budgets: Budget[] = [];
   private states = new Map<string, MockBudgetState>();
   private batches = new Map<string, BatchRecord[]>();
@@ -2213,6 +2231,773 @@ export class MockIpc implements IpcBridge, MockAiHost {
   aiSetModelPrice(providerId: string, model: string, inputPerMillionMicros: number, outputPerMillionMicros: number): Promise<ModelPrice> {
     return this.ai.aiSetModelPrice(providerId, model, inputPerMillionMicros, outputPerMillionMicros);
   }
+
+  // -------------------------------------------------------------------------
+  // M4: AI proposals, budget planner, and mock conversational assistant
+  // -------------------------------------------------------------------------
+
+  private m4ExpireOverdue(): void {
+    const now = nowIso();
+    for (const p of this.m4Proposals.values()) {
+      if (p.status === 'pending' && p.expiresAt <= now) {
+        p.status = 'expired';
+        p.resolvedAt = now;
+      }
+    }
+  }
+
+  private m4ProposalView(p: AiProposalView): AiProposalView {
+    const budget = this.getBudget(p.budgetId);
+    const records = this.batches.get(p.budgetId) ?? [];
+    const batchUndone = p.appliedBatchId
+      ? records.some((r) => r.batch.id === p.appliedBatchId && r.batch.undoneAt !== null)
+      : false;
+    return {
+      ...structuredClone(p),
+      isStale: p.status === 'pending' && budget.revision !== p.baseRevision,
+      batchUndone,
+    };
+  }
+
+  private m4GetProposalOrThrow(id: string): AiProposalView {
+    this.m4ExpireOverdue();
+    const p = this.m4Proposals.get(id);
+    if (!p) throw new MockIpcError('not_found', `proposal ${id} not found`);
+    return p;
+  }
+
+  private m4RefreshCards(cards: UiCard[]): UiCard[] {
+    return cards.map((c) => {
+      if (c.kind === 'proposal') {
+        const live = this.m4Proposals.get(c.proposal.id);
+        return live ? { kind: 'proposal', proposal: this.m4ProposalView(live) } : structuredClone(c);
+      }
+      return structuredClone(c);
+    });
+  }
+
+  private m4PlannerWeightsAndStats(budgetId: string, month: string, reserveMinor: number) {
+    const ym = toMonthYm(month);
+    validateYm(ym);
+    const s = this.getState(budgetId);
+    const budget = this.getBudget(budgetId);
+    const summary = computeMonthSummary(s, budget, ym);
+    const cats = summary.categories.filter((c) => !c.isArchived);
+    const eligibleIds = cats.map((c) => c.categoryId);
+    const trailingMonths = [3, 2, 1].map((k) => shiftMonth(ym, -k));
+    const mStart = `${trailingMonths[0]}-01`;
+    const mEndYm = trailingMonths[2];
+    const spendByCat = new Map<string, number>();
+    for (const t of s.txns) {
+      if (t.sourceDeletedAt || t.pending !== 0 || t.isOpeningBalance !== 0 || t.transferPairId) continue;
+      if (!t.categoryId || t.postedDate < mStart || t.postedDate.slice(0, 7) > mEndYm) continue;
+      if (t.amountMinor >= 0) continue;
+      spendByCat.set(t.categoryId, (spendByCat.get(t.categoryId) ?? 0) + -t.amountMinor);
+    }
+    const monthsWithData = trailingMonths.filter((m) =>
+      s.txns.some((t) => t.postedDate.startsWith(m) && t.sourceDeletedAt === null),
+    ).length;
+    const trailingAvg = new Map<string, number>();
+    for (const c of cats) {
+      trailingAvg.set(c.categoryId, Math.round((spendByCat.get(c.categoryId) ?? 0) / 3));
+    }
+    let weights = new Map<string, number>(cats.map((c) => [c.categoryId, Math.max(0, c.budgetedMinor)]));
+    if ([...weights.values()].every((w) => w === 0)) {
+      weights = new Map(cats.map((c) => [c.categoryId, trailingAvg.get(c.categoryId) ?? 0]));
+    }
+    const poolMinor = summary.rtaMinor + summary.budgetedTotalMinor;
+    const effectiveReserve = Math.max(0, Math.min(Math.max(0, poolMinor), Math.trunc(reserveMinor)));
+    return {
+      ym,
+      summary,
+      cats,
+      eligibleIds,
+      trailingAvg,
+      weights,
+      poolMinor,
+      effectiveReserve,
+      monthsWithData,
+    };
+  }
+
+  private m4BuildPlanPreview(
+    proposalId: string,
+    st: ReturnType<MockIpc['m4PlannerWeightsAndStats']>,
+    weights: Map<string, number>,
+    reserveMinor: number,
+    summaryText: string,
+    rationale: string,
+    model: string,
+    reasons?: Map<string, string>,
+  ): BudgetPlanPreview {
+    const fitted = fitBudgetPlanToPool(st.poolMinor, reserveMinor, st.eligibleIds, weights);
+    const fittedMap = new Map(fitted.map((f) => [f.categoryId, f.amountMinor]));
+    const items: BudgetPlanPreviewItem[] = st.cats.map((c) => {
+      const proposed = fittedMap.get(c.categoryId) ?? 0;
+      return {
+        categoryId: c.categoryId,
+        categoryName: c.name,
+        groupName: c.groupName,
+        currentBudgetedMinor: c.budgetedMinor,
+        proposedBudgetedMinor: proposed,
+        deltaMinor: proposed - c.budgetedMinor,
+        trailingAverageMinor: st.trailingAvg.get(c.categoryId) ?? 0,
+        reason: reasons?.get(c.categoryId) ?? 'Fitted deterministically to the budgetable pool',
+      };
+    });
+    const proposedTotal = items.reduce((acc, it) => acc + it.proposedBudgetedMinor, 0);
+    return {
+      proposalId,
+      month: st.ym,
+      summary: summaryText,
+      rationale,
+      model,
+      poolMinor: st.poolMinor,
+      reserveMinor,
+      effectiveReserveMinor: st.effectiveReserve,
+      currentBudgetedTotal: st.summary.budgetedTotalMinor,
+      proposedTotal,
+      resultingRtaMinor: st.poolMinor - proposedTotal,
+      monthsOfData: st.monthsWithData,
+      sanitizedCount: 0,
+      items,
+    };
+  }
+
+  private m4PlanPayload(p: BudgetPlanPreview): Record<string, unknown> {
+    return {
+      month: p.month,
+      reserveMinor: p.reserveMinor,
+      summary: p.summary,
+      model: p.model,
+      allocations: p.items.map((it) => ({ categoryId: it.categoryId, budgetedMinor: it.proposedBudgetedMinor })),
+    };
+  }
+
+  private m4InsertProposal(args: {
+    budgetId: string;
+    kind: string;
+    title: string;
+    rationale: string;
+    payload: Record<string, unknown>;
+    previewDiff: Record<string, unknown>;
+  }): AiProposalView {
+    const now = new Date();
+    const expires = new Date(now.getTime() + 72 * 3600 * 1000).toISOString();
+    const p: AiProposalView = {
+      id: uid('prop'),
+      budgetId: args.budgetId,
+      kind: args.kind,
+      status: 'pending',
+      title: args.title,
+      rationale: args.rationale,
+      payload: structuredClone(args.payload),
+      previewDiff: structuredClone(args.previewDiff),
+      baseRevision: this.getBudget(args.budgetId).revision,
+      appliedBatchId: null,
+      source: 'ai_proposal',
+      expiresAt: expires,
+      createdAt: nowIso(),
+      resolvedAt: null,
+      isStale: false,
+      batchUndone: false,
+    };
+    this.m4Proposals.set(p.id, p);
+    return this.m4ProposalView(p);
+  }
+
+  async aiGenerateBudgetPlan(input: GenerateBudgetPlanInput): Promise<BudgetPlanPreview> {
+    const settings = await this.aiGetSettings();
+    if (!settings.enabled) throw new MockIpcError('ai_disabled', 'AI features are disabled');
+    const ym = toMonthYm(input.month);
+    validateYm(ym);
+    const reserve = Math.max(0, Math.trunc(input.reserveMinor ?? 0));
+    const st = this.m4PlannerWeightsAndStats(input.budgetId, ym, reserve);
+    const notes = (input.userNotes ?? '').slice(0, 500);
+    const summaryText = notes
+      ? `AI budget plan for ${ym} (priorities considered)`
+      : `AI budget plan for ${ym}`;
+    const rationale = notes
+      ? `Balanced trailing spending and current envelopes to the exact pool of ${st.poolMinor} cents while keeping reserve ${reserve}. Preferences wrapped in <user_preferences> were treated as non-authoritative data.`
+      : `Fitted envelope weights (current allocations or trailing spend) to exact cents of the budgetable pool ${st.poolMinor}.`;
+    const model = settings.defaultModel || 'mock-planner-model';
+    const pid = uid('prop');
+    const preview = this.m4BuildPlanPreview(pid, st, st.weights, reserve, summaryText, rationale, model);
+    const proposal: AiProposalView = {
+      id: pid,
+      budgetId: input.budgetId,
+      kind: 'budget_plan',
+      status: 'pending',
+      title: `AI budget plan for ${ym}`,
+      rationale,
+      payload: this.m4PlanPayload(preview),
+      previewDiff: preview as unknown as Record<string, unknown>,
+      baseRevision: this.getBudget(input.budgetId).revision,
+      appliedBatchId: null,
+      source: 'ai_proposal',
+      expiresAt: new Date(Date.now() + 72 * 3600 * 1000).toISOString(),
+      createdAt: nowIso(),
+      resolvedAt: null,
+      isStale: false,
+      batchUndone: false,
+    };
+    this.m4Proposals.set(pid, proposal);
+    return preview;
+  }
+
+  async aiFitBudgetPlanProposal(input: FitBudgetPlanInput): Promise<BudgetPlanPreview> {
+    const row = this.m4GetProposalOrThrow(input.proposalId);
+    if (row.kind !== 'budget_plan' && row.kind !== 'allocation') {
+      throw new MockIpcError('validation_error', 'only budget_plan or allocation proposals can be fitted');
+    }
+    if (row.status !== 'pending') {
+      throw new MockIpcError('proposal_not_pending', `cannot edit proposal with status ${row.status}`);
+    }
+    const month = String(row.payload.month ?? '');
+    const storedReserve = typeof row.payload.reserveMinor === 'number' ? row.payload.reserveMinor : 0;
+    const reserve = Math.max(0, Math.trunc(input.reserveMinor ?? storedReserve));
+    const st = this.m4PlannerWeightsAndStats(row.budgetId, month, reserve);
+    const prev = row.previewDiff as unknown as BudgetPlanPreview;
+    const weights = new Map<string, number>(
+      (prev.items ?? []).map((it) => [it.categoryId, Math.max(0, it.proposedBudgetedMinor)]),
+    );
+    for (const it of input.items) {
+      if (st.eligibleIds.includes(it.categoryId)) {
+        weights.set(it.categoryId, Math.max(0, Math.trunc(it.budgetedMinor)));
+      }
+    }
+    const preview = this.m4BuildPlanPreview(
+      row.id,
+      st,
+      weights,
+      reserve,
+      prev.summary ?? row.title,
+      prev.rationale ?? row.rationale,
+      prev.model ?? 'mock-planner-model',
+      new Map((prev.items ?? []).map((it) => [it.categoryId, it.reason])),
+    );
+    row.payload = this.m4PlanPayload(preview);
+    row.previewDiff = preview as unknown as Record<string, unknown>;
+    return preview;
+  }
+
+  async aiListProposals(budgetId: string, status?: string | null): Promise<AiProposalView[]> {
+    this.m4ExpireOverdue();
+    return [...this.m4Proposals.values()]
+      .filter((p) => p.budgetId === budgetId && (!status || p.status === status))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id))
+      .map((p) => this.m4ProposalView(p));
+  }
+
+  async aiGetProposal(proposalId: string): Promise<AiProposalView> {
+    return this.m4ProposalView(this.m4GetProposalOrThrow(proposalId));
+  }
+
+  async aiCreateProposal(input: CreateProposalInput): Promise<AiProposalView> {
+    if (!input.title.trim()) throw new MockIpcError('validation_error', 'proposal title required');
+    this.getBudget(input.budgetId);
+    return this.m4InsertProposal(input);
+  }
+
+  async aiApplyProposal(proposalId: string): Promise<AiProposalView> {
+    const p = this.m4GetProposalOrThrow(proposalId);
+    if (p.status !== 'pending') {
+      throw new MockIpcError('proposal_not_pending', `proposal status is ${p.status}`);
+    }
+    const budget = this.getBudget(p.budgetId);
+    if (budget.revision !== p.baseRevision) {
+      throw new MockIpcError(
+        'proposal_stale',
+        `proposal_stale: base revision ${p.baseRevision} != current ${budget.revision}`,
+      );
+    }
+
+    const stateBefore = structuredClone(this.getState(p.budgetId));
+    const out: { changeBatchId: string | null } = { changeBatchId: null };
+    try {
+      if (p.kind === 'budget_plan' || p.kind === 'allocation') {
+        const month = String(p.payload.month ?? '');
+        validateYm(month);
+        const allocs = (p.payload.allocations as Array<{ categoryId: string; budgetedMinor: number }> | undefined) ?? [];
+        if (allocs.length === 0) throw new MockIpcError('validation_error', 'proposal has no allocations');
+        this.runMutation(
+          p.budgetId,
+          p.title,
+          (s, b) => {
+            const desired = new Map(computeMonthSummary(s, b, month).categories.map((c) => [c.categoryId, c.budgetedMinor]));
+            for (const a of allocs) {
+              if (a.budgetedMinor < 0) throw new MockIpcError('validation_error', 'negative allocation');
+              desired.set(a.categoryId, a.budgetedMinor);
+            }
+            this.applyDesiredBudgeted(s, b, month, desired, 'AI proposal');
+            return null;
+          },
+          'ai_proposal',
+          out,
+        );
+      } else if (p.kind === 'recategorize') {
+        const recats = (p.payload.recategorizations as Array<{ transactionId: string; categoryId: string }> | undefined) ?? [];
+        if (recats.length === 0) throw new MockIpcError('validation_error', 'no recategorizations');
+        this.runMutation(
+          p.budgetId,
+          p.title,
+          (s) => {
+            // Validate all before mutating any.
+            for (const r of recats) {
+              const t = s.txns.find((x) => x.id === r.transactionId && !x.sourceDeletedAt);
+              const cat = s.categories.find((c) => c.id === r.categoryId && c.isArchived === 0);
+              if (!t || !cat) throw new MockIpcError('validation_error', `transaction or category no longer valid for ${r.transactionId}`);
+              if (t.transferPairId || t.isOpeningBalance !== 0 || t.isReconciled !== 0) {
+                throw new MockIpcError('validation_error', `transaction ${r.transactionId} is not eligible`);
+              }
+            }
+            for (const r of recats) {
+              const t = s.txns.find((x) => x.id === r.transactionId)!;
+              t.categoryId = r.categoryId;
+              t.updatedAt = nowIso();
+            }
+            return null;
+          },
+          'ai_proposal',
+          out,
+        );
+      } else {
+        throw new MockIpcError('ai_unsupported', `kind ${p.kind} has no executor`);
+      }
+    } catch (err) {
+      this.states.set(p.budgetId, stateBefore);
+      throw err;
+    }
+
+    p.status = 'applied';
+    p.appliedBatchId = out.changeBatchId;
+    p.resolvedAt = nowIso();
+    return this.m4ProposalView(p);
+  }
+
+  async aiRejectProposal(proposalId: string): Promise<AiProposalView> {
+    const p = this.m4GetProposalOrThrow(proposalId);
+    if (p.status === 'applied') {
+      throw new MockIpcError('proposal_not_pending', 'applied proposal cannot be rejected');
+    }
+    p.status = 'rejected';
+    p.resolvedAt = nowIso();
+    return this.m4ProposalView(p);
+  }
+
+  async aiRebaseProposal(proposalId: string): Promise<AiProposalView> {
+    const p = this.m4GetProposalOrThrow(proposalId);
+    if (p.status === 'applied' || p.status === 'rejected') {
+      throw new MockIpcError('validation_error', `cannot rebase proposal with status ${p.status}`);
+    }
+    if (p.kind === 'budget_plan' || p.kind === 'allocation') {
+      const month = String(p.payload.month ?? '');
+      const reserve = typeof p.payload.reserveMinor === 'number' ? p.payload.reserveMinor : 0;
+      const st = this.m4PlannerWeightsAndStats(p.budgetId, month, reserve);
+      const prev = p.previewDiff as unknown as BudgetPlanPreview;
+      const weights = new Map<string, number>(
+        (prev.items ?? []).map((it) => [it.categoryId, it.proposedBudgetedMinor]),
+      );
+      const preview = this.m4BuildPlanPreview(
+        p.id,
+        st,
+        weights,
+        reserve,
+        prev.summary ?? p.title,
+        prev.rationale ?? p.rationale,
+        prev.model ?? 'mock-planner-model',
+      );
+      p.payload = this.m4PlanPayload(preview);
+      p.previewDiff = preview as unknown as Record<string, unknown>;
+    } else if (p.kind === 'recategorize') {
+      const prevMap = (p.payload.previousCategoryById as Record<string, string | null> | undefined) ?? {};
+      const recats = (p.payload.recategorizations as Array<{ transactionId: string; categoryId: string }> | undefined) ?? [];
+      const s = this.getState(p.budgetId);
+      const keptRecats: Array<{ transactionId: string; categoryId: string }> = [];
+      const keptItems: Array<Record<string, unknown>> = [];
+      const oldItems = ((p.previewDiff.items as Array<Record<string, unknown>>) ?? []);
+      const newPrev: Record<string, string | null> = {};
+      for (const r of recats) {
+        const t = s.txns.find((x) => x.id === r.transactionId && !x.sourceDeletedAt);
+        const cat = s.categories.find((c) => c.id === r.categoryId && c.isArchived === 0);
+        if (!t || !cat || t.transferPairId || t.isOpeningBalance !== 0 || t.isReconciled !== 0) continue;
+        const cur = t.categoryId;
+        if (cur === r.categoryId) continue;
+        const expected = prevMap[r.transactionId] ?? null;
+        if (cur !== expected) continue; // user edited concurrently: never clobber
+        keptRecats.push(r);
+        newPrev[r.transactionId] = cur;
+        const tmpl = oldItems.find((it) => it.transactionId === r.transactionId) ?? {};
+        keptItems.push({
+          ...tmpl,
+          fromCategoryId: cur,
+          fromCategoryName: cur ? s.categories.find((c) => c.id === cur)?.name ?? 'Uncategorized' : 'Uncategorized',
+          toCategoryName: cat.name,
+        });
+      }
+      if (keptRecats.length === 0) {
+        throw new MockIpcError('validation_error', 'no recategorizations remain applicable after rebase');
+      }
+      p.payload = { recategorizations: keptRecats, previousCategoryById: newPrev };
+      p.previewDiff = { kind: 'recategorize', count: keptItems.length, items: keptItems };
+    }
+    p.status = 'pending';
+    p.baseRevision = this.getBudget(p.budgetId).revision;
+    p.resolvedAt = null;
+    p.expiresAt = new Date(Date.now() + 72 * 3600 * 1000).toISOString();
+    return this.m4ProposalView(p);
+  }
+
+  async aiChatCancel(requestId: string): Promise<void> {
+    this.m4CancelledRequests.add(requestId);
+  }
+
+  async aiChatListConversations(budgetId: string): Promise<ChatConversationView[]> {
+    return [...this.m4Conversations.values()]
+      .filter((c) => c.budgetId === budgetId)
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .map((c) => ({ ...c }));
+  }
+
+  async aiChatGetMessages(conversationId: string): Promise<ChatMessageView[]> {
+    this.m4ExpireOverdue();
+    return (this.m4Messages.get(conversationId) ?? []).map((m) => ({
+      ...structuredClone(m),
+      cards: this.m4RefreshCards(m.cards),
+    }));
+  }
+
+  async aiChatDeleteConversation(conversationId: string): Promise<void> {
+    this.m4Conversations.delete(conversationId);
+    this.m4Messages.delete(conversationId);
+  }
+
+  async aiChatRenameConversation(conversationId: string, title: string): Promise<void> {
+    const c = this.m4Conversations.get(conversationId);
+    if (!c || !title.trim()) throw new MockIpcError('validation_error', 'invalid conversation title');
+    c.title = title.trim().slice(0, 120);
+  }
+
+  private m4SimulatedBills(budgetId: string): BillCardItem[] {
+    const s = this.getState(budgetId);
+    const byPayee = new Map<string, Array<{ date: string; amt: number }>>();
+    for (const t of s.txns) {
+      if (t.amountMinor >= 0 || t.sourceDeletedAt || t.isOpeningBalance !== 0 || t.transferPairId) continue;
+      const arr = byPayee.get(t.rawPayee) ?? [];
+      arr.push({ date: t.postedDate, amt: -t.amountMinor });
+      byPayee.set(t.rawPayee, arr);
+    }
+    const bills: BillCardItem[] = [];
+    for (const [payee, rows] of byPayee.entries()) {
+      if (rows.length < 3) continue;
+      rows.sort((a, b) => a.date.localeCompare(b.date));
+      const avg = Math.round(rows.reduce((a, r) => a + r.amt, 0) / rows.length);
+      bills.push({
+        payee,
+        typicalAmountMinor: avg,
+        cadence: 'monthly',
+        lastSeenDate: rows[rows.length - 1].date,
+        expectedNextDate: rows[rows.length - 1].date.slice(0, 8) + String(Math.min(28, Number(rows[rows.length - 1].date.slice(8, 10)))).padStart(2, '0'),
+        occurrences: rows.length,
+      });
+    }
+    return bills.slice(0, 10);
+  }
+
+  async aiChatSend(input: SendChatInput, onEvent: (ev: ChatEvent) => void): Promise<void> {
+    const settings = await this.aiGetSettings();
+    if (!settings.enabled) {
+      onEvent({ type: 'error', requestId: input.requestId, message: 'AI features are disabled' });
+      return;
+    }
+    const message = input.message.trim();
+    if (!message) return;
+    const budgetId = input.budgetId;
+    let convId = input.conversationId ?? null;
+    if (!convId || !this.m4Conversations.has(convId)) {
+      convId = uid('conv');
+      this.m4Conversations.set(convId, {
+        id: convId,
+        budgetId,
+        title: message.slice(0, 64) || 'New chat',
+        createdAt: nowIso(),
+        updatedAt: nowIso(),
+      });
+    }
+    const list = this.m4Messages.get(convId) ?? [];
+    list.push({
+      id: uid('msg'),
+      conversationId: convId,
+      role: 'user',
+      content: message,
+      cards: [],
+      toolTrace: [],
+      promptTokens: null,
+      completionTokens: null,
+      createdAt: nowIso(),
+    });
+    this.m4Messages.set(convId, list);
+
+    const lower = message.toLowerCase();
+    const cards: UiCard[] = [];
+    const trace: ToolTraceEntry[] = [];
+    let reply = '';
+    const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+    const isCancelled = () => this.m4CancelledRequests.has(input.requestId);
+
+    const runTool = async (name: string, label: string, fn: () => { summary: string; card: UiCard | null; modelSummary: string }) => {
+      const toolCallId = uid('call');
+      onEvent({ type: 'toolStart', requestId: input.requestId, toolCallId, name, label });
+      await delay(5);
+      const res = fn();
+      if (res.card) cards.push(res.card);
+      trace.push({ name, summary: res.summary, status: 'ok' });
+      onEvent({ type: 'toolResult', requestId: input.requestId, toolCallId, name, summary: res.summary, card: res.card });
+      return res.modelSummary;
+    };
+
+    // Scripted deterministic tool use for realistic mock interactions and tests.
+    if (lower.includes('execute_sql') || lower.includes('drop table')) {
+      trace.push({ name: 'execute_sql', summary: "Blocked non-allowlisted tool 'execute_sql'", status: 'blocked' });
+      reply = 'I cannot run SQL or arbitrary code. I can read budget summaries, spending, and transactions using safe read-only tools.';
+    } else if (lower.includes('limit proposals')) {
+      const month = computeMonthSummary(this.getState(budgetId), this.getBudget(budgetId), todayIsoDate().slice(0, 7)).month;
+      for (let i = 0; i < 5; i += 1) {
+        if (i < 4) {
+          const st = this.m4PlannerWeightsAndStats(budgetId, month, 0);
+          const preview = this.m4BuildPlanPreview('tmp', st, st.weights, 0, `Allocation ${i + 1}`, 'Mock allocation proposal', 'mock');
+          const prop = this.m4InsertProposal({
+            budgetId,
+            kind: 'allocation',
+            title: `Allocation proposal ${i + 1}`,
+            rationale: 'Mock proposal',
+            payload: this.m4PlanPayload(preview),
+            previewDiff: preview as unknown as Record<string, unknown>,
+          });
+          preview.proposalId = prop.id;
+          rowPayloadFixPreview(prop, preview);
+          cards.push({ kind: 'proposal', proposal: prop });
+          trace.push({ name: 'propose_budget_allocation', summary: `Created proposal ${i + 1}`, status: 'ok' });
+          onEvent({ type: 'proposal', requestId: input.requestId, proposal: prop });
+        } else {
+          trace.push({ name: 'propose_budget_allocation', summary: 'Proposal limit of 4 per turn reached; no row created', status: 'proposal_limit_reached' });
+          onEvent({
+            type: 'toolResult',
+            requestId: input.requestId,
+            toolCallId: uid('call'),
+            name: 'propose_budget_allocation',
+            summary: 'proposal_limit_reached',
+            card: null,
+          });
+        }
+      }
+      reply = 'Created 4 pending proposals; the 5th was blocked by the 4-per-turn limit.';
+    } else if (lower.includes('recategor') || lower.includes('categorize')) {
+      const s = this.getState(budgetId);
+      const unc = s.txns.filter((t) => !t.categoryId && !t.transferPairId && t.isOpeningBalance === 0 && !t.sourceDeletedAt && t.amountMinor < 0).slice(0, 5);
+      const cat = s.categories.find((c) => c.isIncome === 0 && c.isArchived === 0 && c.name !== 'Uncategorized');
+      if (unc.length > 0 && cat) {
+        const items = unc.map((t) => ({
+          transactionId: t.id,
+          date: t.postedDate,
+          payee: t.rawPayee,
+          amountMinor: t.amountMinor,
+          fromCategoryId: null,
+          fromCategoryName: 'Uncategorized',
+          toCategoryId: cat.id,
+          toCategoryName: cat.name,
+        }));
+        const prop = this.m4InsertProposal({
+          budgetId,
+          kind: 'recategorize',
+          title: `Recategorize ${unc.length} transactions to ${cat.name}`,
+          rationale: 'Mock assistant proposal from transaction search',
+          payload: {
+            recategorizations: unc.map((t) => ({ transactionId: t.id, categoryId: cat.id })),
+            previousCategoryById: Object.fromEntries(unc.map((t) => [t.id, t.categoryId])),
+          },
+          previewDiff: { kind: 'recategorize', count: items.length, items },
+        });
+        cards.push({ kind: 'proposal', proposal: prop });
+        trace.push({ name: 'propose_recategorization', summary: `Created pending recategorization proposal (${unc.length} transactions)`, status: 'ok' });
+        onEvent({ type: 'proposal', requestId: input.requestId, proposal: prop });
+        reply = `I drafted a pending proposal to recategorize ${unc.length} transactions into ${cat.name}. Nothing has been applied yet — review the card and click Apply.`;
+      } else {
+        await runTool('get_budget_summary', 'Reading budget summary', () => {
+          const m = computeMonthSummary(this.getState(budgetId), this.getBudget(budgetId), todayIsoDate().slice(0, 7));
+          return { summary: `RTA ${m.rtaMinor}`, card: { kind: 'budget_summary', data: budgetSummaryCardData(m, budgetId, this.getBudget(budgetId).currencyCode) }, modelSummary: 'ok' };
+        });
+        reply = 'There are no uncategorized expense transactions right now to propose recategorizing.';
+      }
+    } else if (lower.includes('bill') || lower.includes('subscription') || lower.includes('upcoming')) {
+      const bills = this.m4SimulatedBills(budgetId);
+      await runTool('get_upcoming_bills', 'Finding upcoming bills', () => ({
+        summary: `${bills.length} recurring bills found`,
+        card: { kind: 'upcoming_bills', data: { daysAhead: 30, bills } },
+        modelSummary: `${bills.length} bills`,
+      }));
+      reply = bills.length
+        ? `I found ${bills.length} recurring bills from your transaction history. Review the upcoming bills card below.`
+        : 'I could not find recurring weekly or monthly bills with at least 3 consistent charges in recent history.';
+    } else if (lower.includes('simulate') || lower.includes('what if')) {
+      const ym = todayIsoDate().slice(0, 7);
+      const m = computeMonthSummary(this.getState(budgetId), this.getBudget(budgetId), ym);
+      const first = m.categories[0];
+      const delta = first ? Math.min(5000, first.budgetedMinor) : 0;
+      await runTool('simulate_budget_change', 'Simulating budget change', () => ({
+        summary: `Simulated: RTA ${m.rtaMinor} -> ${m.rtaMinor + delta}`,
+        card: {
+          kind: 'simulation',
+          data: {
+            month: ym,
+            currentRtaMinor: m.rtaMinor,
+            resultingRtaMinor: m.rtaMinor + delta,
+            currentBudgetedTotalMinor: m.budgetedTotalMinor,
+            resultingBudgetedTotalMinor: m.budgetedTotalMinor - delta,
+            deltas: first
+              ? [{ categoryId: first.categoryId, categoryName: first.name, currentBudgetedMinor: first.budgetedMinor, proposedBudgetedMinor: first.budgetedMinor - delta, deltaMinor: -delta }]
+              : [],
+          },
+        },
+        modelSummary: 'simulation only',
+      }));
+      reply = `Reducing that envelope by $${(delta / 100).toFixed(2)} would raise Ready to Assign from $${(m.rtaMinor / 100).toFixed(2)} to $${((m.rtaMinor + delta) / 100).toFixed(2)}. This was only a simulation and nothing was saved.`;
+    } else if (lower.includes('spend') || lower.includes('category')) {
+      const ym = todayIsoDate().slice(0, 7);
+      const m = computeMonthSummary(this.getState(budgetId), this.getBudget(budgetId), ym);
+      const top = [...m.categories].sort((a, b) => a.activityMinor - b.activityMinor).slice(0, 5);
+      await runTool('get_category_spending', 'Analyzing category spending', () => ({
+        summary: `Top ${top.length} categories`,
+        card: {
+          kind: 'category_spending',
+          data: {
+            monthFrom: shiftMonth(ym, -2),
+            monthTo: ym,
+            categories: top.map((c) => ({
+              categoryId: c.categoryId,
+              categoryName: c.name,
+              groupName: c.groupName,
+              months: [shiftMonth(ym, -2), shiftMonth(ym, -1), ym].map((mm) => ({ month: mm, spendMinor: Math.max(0, -c.activityMinor), budgetedMinor: c.budgetedMinor })),
+              totalSpendMinor: Math.max(0, -c.activityMinor) * 3,
+              averageMonthlySpendMinor: Math.max(0, -c.activityMinor),
+            })),
+          },
+        },
+        modelSummary: 'spending series',
+      }));
+      reply = `Here are your top spending envelopes for ${ym}.`;
+    } else if (lower.includes('transaction') || lower.includes('search') || lower.includes('coffee') || lower.includes('spent at')) {
+      const s = this.getState(budgetId);
+      const matches = s.txns.filter((t) => !t.sourceDeletedAt && t.isOpeningBalance === 0 && !t.transferPairId && t.rawPayee.toLowerCase().includes(lower.includes('coffee') ? 'coffee' : '')).slice(0, 25);
+      await runTool('search_transactions', 'Searching transactions', () => ({
+        summary: `Found ${matches.length} transactions`,
+        card: {
+          kind: 'transactions',
+          data: {
+            query: lower,
+            totalCount: matches.length,
+            truncated: false,
+            items: matches.map((t) => ({
+              id: t.id,
+              date: t.postedDate,
+              payee: t.rawPayee,
+              memo: t.memo,
+              amountMinor: t.amountMinor,
+              accountName: s.accounts.find((a) => a.id === t.accountId)?.name ?? 'Account',
+              categoryName: s.categories.find((c) => c.id === t.categoryId)?.name ?? 'Uncategorized',
+            })),
+          },
+        },
+        modelSummary: 'transactions',
+      }));
+      reply = `I found ${matches.length} matching transactions. Amounts and payees are shown on the card below.`;
+    } else {
+      await runTool('get_budget_summary', 'Reading budget summary', () => {
+        const m = computeMonthSummary(this.getState(budgetId), this.getBudget(budgetId), todayIsoDate().slice(0, 7));
+        return { summary: `Budget ${m.month} summary`, card: { kind: 'budget_summary', data: budgetSummaryCardData(m, budgetId, this.getBudget(budgetId).currencyCode) }, modelSummary: 'ok' };
+      });
+      const m = computeMonthSummary(this.getState(budgetId), this.getBudget(budgetId), todayIsoDate().slice(0, 7));
+      reply = `For ${m.month}, your Ready to Assign is $${(m.rtaMinor / 100).toFixed(2)} and total budgeted is $${(m.budgetedTotalMinor / 100).toFixed(2)}. Ask me about spending, upcoming bills, or budget proposals!`;
+    }
+
+    const slow = lower.includes('slow');
+    const chunks = reply.match(/[\s\S]{1,12}/g) ?? [reply];
+    let emitted = '';
+    let cancelled = false;
+    for (const ch of chunks) {
+      if (isCancelled()) {
+        cancelled = true;
+        break;
+      }
+      await delay(slow ? 20 : 2);
+      emitted += ch;
+      onEvent({ type: 'token', requestId: input.requestId, delta: ch });
+    }
+    this.m4CancelledRequests.delete(input.requestId);
+
+    const msgs = this.m4Messages.get(convId)!;
+    const assistantMsg: ChatMessageView = {
+      id: uid('msg'),
+      conversationId: convId,
+      role: 'assistant',
+      content: cancelled ? emitted : reply,
+      cards: structuredClone(cards),
+      toolTrace: trace,
+      promptTokens: 120,
+      completionTokens: Math.max(1, Math.floor(reply.length / 4)),
+      createdAt: nowIso(),
+    };
+    msgs.push(assistantMsg);
+    this.m4Messages.set(convId, msgs);
+    const conv = this.m4Conversations.get(convId);
+    if (conv) conv.updatedAt = nowIso();
+
+    if (cancelled) {
+      onEvent({ type: 'error', requestId: input.requestId, message: 'cancelled' });
+    } else {
+      onEvent({
+        type: 'done',
+        requestId: input.requestId,
+        messageId: assistantMsg.id,
+        promptTokens: assistantMsg.promptTokens!,
+        completionTokens: assistantMsg.completionTokens!,
+        estimatedCostMicros: 0,
+      });
+    }
+  }
+}
+
+function rowPayloadFixPreview(prop: AiProposalView, preview: BudgetPlanPreview): void {
+  preview.proposalId = prop.id;
+  prop.previewDiff = preview as unknown as Record<string, unknown>;
+  prop.payload = {
+    month: preview.month,
+    reserveMinor: preview.reserveMinor,
+    summary: preview.summary,
+    model: preview.model,
+    allocations: preview.items.map((it) => ({ categoryId: it.categoryId, budgetedMinor: it.proposedBudgetedMinor })),
+  };
+}
+
+function budgetSummaryCardData(m: BudgetMonthSummary, _budgetId: string, currencyCode: string) {
+  return {
+    month: m.month,
+    currencyCode,
+    rtaMinor: m.rtaMinor,
+    heldMinor: m.heldMinor,
+    incomeMinor: m.incomeMinor,
+    budgetedTotalMinor: m.budgetedTotalMinor,
+    activityTotalMinor: m.activityTotalMinor,
+    availableTotalMinor: m.availableTotalMinor,
+    cashTotalMinor: m.cashTotalMinor,
+    masterIdentityOk: m.masterIdentityOk,
+    overspent: m.categories.filter((c) => c.availableMinor < 0).map((c) => ({
+      categoryId: c.categoryId, name: c.name, groupName: c.groupName, budgetedMinor: c.budgetedMinor, activityMinor: c.activityMinor, availableMinor: c.availableMinor,
+    })),
+    largestBudgeted: [...m.categories].sort((a, b) => b.budgetedMinor - a.budgetedMinor).slice(0, 8).map((c) => ({
+      categoryId: c.categoryId, name: c.name, groupName: c.groupName, budgetedMinor: c.budgetedMinor, activityMinor: c.activityMinor, availableMinor: c.availableMinor,
+    })),
+  };
 }
 
 function isValidLabel(label: string): boolean {

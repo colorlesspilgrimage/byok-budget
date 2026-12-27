@@ -4,6 +4,7 @@ import {
   BrainCircuit,
   FileSpreadsheet,
   Landmark,
+  MessageSquare,
   ListChecks,
   Settings,
   Sparkles,
@@ -20,6 +21,7 @@ export type TabId =
   | 'rules'
   | 'reports'
   | 'ai-review'
+  | 'ai-chat'
   | 'ai-settings'
   | 'settings';
 
@@ -37,6 +39,7 @@ export const NAV_ITEMS: NavItem[] = [
   { id: 'rules', label: 'Rules', icon: ListChecks },
   { id: 'reports', label: 'Reports', icon: BarChart3 },
   { id: 'ai-review', label: 'AI Review', icon: Sparkles },
+  { id: 'ai-chat', label: 'AI Chat', icon: MessageSquare },
   { id: 'ai-settings', label: 'AI Settings', icon: BrainCircuit },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
@@ -85,7 +88,7 @@ export function Sidebar({
         })}
       </nav>
       <div className="mt-auto px-4 py-4 text-[11px] leading-relaxed text-slate-400 dark:text-slate-500">
-        Secrets never leave the Rust core. Envelope budget engine · Milestone M3.
+        Secrets never leave the Rust core. Envelope budget engine · Milestone M4.
       </div>
     </aside>
   );

@@ -1,21 +1,30 @@
 pub mod anthropic;
+pub mod budget_plan;
+pub mod call;
 pub mod categorize;
+pub mod chat;
 pub mod gateway;
 pub mod openai;
 pub mod openai_compat;
 pub mod pricing;
 pub mod privacy;
 pub mod probe;
+pub mod proposals;
+pub mod recurring;
 pub mod schema;
 pub mod sse;
 pub mod ssrf;
 pub mod store;
+pub mod tools;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
-pub use gateway::{ChatCompletionRequest, ChatCompletionResponse, InferenceGateway};
+pub use gateway::{
+    ChatCompletionOut, ChatCompletionRequest, ChatCompletionResponse, ChatRequest, ChatToolSpec,
+    ChatTurnMessage, InferenceGateway, ModelToolCall,
+};
 
 pub fn api_key_secret_name(provider_id: &str) -> String {
     format!("ai:{provider_id}:api_key")
@@ -128,7 +137,7 @@ pub struct ToolSpec {
     pub parameters: Value,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolCall {
     pub id: String,
