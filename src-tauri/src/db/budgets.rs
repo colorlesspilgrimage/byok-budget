@@ -10,6 +10,8 @@ pub struct Budget {
     pub currency_code: String,
     pub created_at: String,
     pub settings_json: String,
+    pub revision: i64,
+    pub epoch_month: Option<String>,
 }
 
 #[derive(Debug, Error)]
@@ -18,15 +20,19 @@ pub enum BudgetError {
     InvalidName,
     #[error("currency code must be a 3-letter ISO code (e.g. USD)")]
     InvalidCurrency,
+    #[error("ledger error: {0}")]
+    Ledger(#[from] crate::ledger::LedgerError),
     #[error("database error: {0}")]
     Sqlx(#[from] sqlx::Error),
 }
 
+const BUDGET_COLS: &str =
+    "id, name, currency_code, created_at, settings_json, revision, epoch_month";
+
 pub async fn list_budgets(pool: &SqlitePool) -> Result<Vec<Budget>, BudgetError> {
-    let rows = sqlx::query_as::<_, Budget>(
-        "SELECT id, name, currency_code, created_at, settings_json \
-         FROM budgets ORDER BY created_at ASC, id ASC",
-    )
+    let rows = sqlx::query_as::<_, Budget>(&format!(
+        "SELECT {BUDGET_COLS} FROM budgets ORDER BY created_at ASC, id ASC"
+    ))
     .fetch_all(pool)
     .await?;
     Ok(rows)
@@ -49,23 +55,28 @@ pub async fn create_budget(
     let id = uuid::Uuid::new_v4().to_string();
     let now = chrono::Utc::now().to_rfc3339();
 
-    let row = sqlx::query_as::<_, Budget>(
-        "INSERT INTO budgets (id, name, currency_code, created_at, settings_json) \
-         VALUES (?1, ?2, ?3, ?4, '{}') \
-         RETURNING id, name, currency_code, created_at, settings_json",
-    )
+    let mut tx = pool.begin().await?;
+    let row = sqlx::query_as::<_, Budget>(&format!(
+        "INSERT INTO budgets (id, name, currency_code, created_at, settings_json, revision) \
+         VALUES (?1, ?2, ?3, ?4, ?5, 0) RETURNING {BUDGET_COLS}"
+    ))
     .bind(&id)
     .bind(trimmed)
     .bind(&currency)
     .bind(&now)
-    .fetch_one(pool)
+    .bind("{\"overspendingPolicy\":\"subtract-from-next-month-to-budget\"}")
+    .fetch_one(&mut *tx)
     .await?;
+
+    crate::ledger::categories::seed_default_categories_tx(&mut tx, &row.id).await?;
+    tx.commit().await?;
     Ok(row)
 }
 
 pub async fn ensure_default_budget(pool: &SqlitePool) -> Result<Budget, BudgetError> {
     let budgets = list_budgets(pool).await?;
     if let Some(first) = budgets.into_iter().next() {
+        crate::ledger::categories::ensure_seed_for_budget(pool, &first.id).await?;
         return Ok(first);
     }
     create_budget(pool, "Personal", "USD").await
@@ -86,6 +97,7 @@ mod tests {
         assert_eq!(b.name, "Household");
         assert_eq!(b.currency_code, "USD");
         assert!(!b.id.is_empty());
+        assert_eq!(b.revision, 0);
 
         let all = list_budgets(db.pool()).await?;
         assert_eq!(all.len(), 1);

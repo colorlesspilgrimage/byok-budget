@@ -1,0 +1,1684 @@
+import type {
+  Account,
+  AccountWithBalance,
+  AllocationAmountInput,
+  AppHealth,
+  AssignStrategy,
+  Budget,
+  BudgetMonthSummary,
+  CashFlowMonthPoint,
+  Category,
+  CategoryGroup,
+  CategoryGroupPatch,
+  CategoryPatch,
+  CategorySpendingRow,
+  CategoryTree,
+  ChangeBatch,
+  CreateAccountInput,
+  CreateCategoryGroupInput,
+  CreateCategoryInput,
+  CreateTransactionInput,
+  CreateTransferInput,
+  OverspendingPolicy,
+  OverspendingPolicyInfo,
+  Payee,
+  QuickFillMode,
+  ReconcileOutcome,
+  ReconcilePreview,
+  SecretPutStatus,
+  SplitInput,
+  TransactionFilter,
+  TransactionPage,
+  TransactionRow,
+  TransactionSplit,
+  TransferPairResult,
+  UndoResult,
+  UpdateAccountInput,
+  UpdateTransactionInput,
+} from '../types';
+import { ACCOUNT_TYPES, isCashAccountType } from '../types';
+import type { IpcBridge } from './ipc';
+import {
+  emptyBudgetState,
+  computeCashFlowReport,
+  computeMonthSummary,
+  computeSpendingByCategory,
+  parsePolicyInfo,
+  toTransactionView,
+  type MockBudgetState,
+} from './mockEngine';
+import {
+  isValidIsoDate,
+  isValidYm,
+  MockIpcError,
+  normalizePayeeName,
+  parseMoneyToMinor,
+  shiftMonth,
+  toMonthYm,
+  todayIsoDate,
+  validateYm,
+} from './money';
+
+interface BatchRecord {
+  batch: ChangeBatch;
+  changes: { key: string; before: string | null; after: string | null }[];
+}
+
+function uid(prefix: string): string {
+  const cryptoObj = globalThis.crypto;
+  if (cryptoObj && 'randomUUID' in cryptoObj) return `${prefix}-${cryptoObj.randomUUID()}`;
+  return `${prefix}-${Math.random().toString(36).slice(2)}-${Date.now().toString(36)}`;
+}
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+function flattenState(s: MockBudgetState, settingsJson: string): Map<string, string> {
+  const m = new Map<string, string>();
+  const put = (k: string, v: unknown) => m.set(k, JSON.stringify(v));
+  for (const a of s.accounts) put(`a:${a.id}`, a);
+  for (const g of s.groups) put(`g:${g.id}`, g);
+  for (const c of s.categories) put(`c:${c.id}`, c);
+  for (const p of s.payees) put(`p:${p.id}`, p);
+  for (const t of s.txns) put(`t:${t.id}`, t);
+  for (const sp of s.splits) put(`sp:${sp.id}`, sp);
+  for (const bm of s.months) put(`bm:${bm.month}`, bm);
+  for (const al of s.allocs) put(`al:${al.month}:${al.categoryId}`, al);
+  put('settings', { settingsJson });
+  return m;
+}
+
+function unflattenState(
+  base: MockBudgetState,
+  entries: Map<string, string>,
+): { state: MockBudgetState; settingsJson: string } {
+  const state: MockBudgetState = emptyBudgetState();
+  let settingsJson = '{"overspendingPolicy":"subtract-from-next-month-to-budget"}';
+  for (const [k, raw] of entries) {
+    const val: unknown = JSON.parse(raw);
+    if (k.startsWith('a:')) state.accounts.push(val as Account);
+    else if (k.startsWith('g:')) state.groups.push(val as CategoryGroup);
+    else if (k.startsWith('c:')) state.categories.push(val as Category);
+    else if (k.startsWith('p:')) state.payees.push(val as Payee);
+    else if (k.startsWith('t:')) state.txns.push(val as TransactionRow);
+    else if (k.startsWith('sp:')) state.splits.push(val as TransactionSplit);
+    else if (k.startsWith('bm:')) state.months.push(val as MockBudgetState['months'][number]);
+    else if (k.startsWith('al:')) state.allocs.push(val as MockBudgetState['allocs'][number]);
+    else if (k === 'settings') settingsJson = (val as { settingsJson: string }).settingsJson;
+  }
+  state.accounts.sort((a, b) => a.sortOrder - b.sortOrder);
+  state.groups.sort((a, b) => a.sortOrder - b.sortOrder);
+  state.categories.sort((a, b) => a.sortOrder - b.sortOrder);
+  void base;
+  return { state, settingsJson };
+}
+
+export class MockIpc implements IpcBridge {
+  private budgets: Budget[] = [];
+  private states = new Map<string, MockBudgetState>();
+  private batches = new Map<string, BatchRecord[]>();
+  private storedLabels = new Set<string>();
+  private vaultLocked = false;
+  private nextId = 1;
+
+  constructor() {
+    this.seedDefaultBudget('Personal');
+  }
+
+  private seedDefaultBudget(name: string): Budget {
+    const id = 'mock-budget-personal';
+    const b: Budget = {
+      id,
+      name,
+      currencyCode: 'USD',
+      createdAt: nowIso(),
+      settingsJson: '{"overspendingPolicy":"subtract-from-next-month-to-budget"}',
+      revision: 0,
+      epochMonth: null,
+    };
+    const s = emptyBudgetState();
+    const mkGroup = (gname: string, sortOrder: number): CategoryGroup => ({
+      id: uid('grp'),
+      budgetId: id,
+      name: gname,
+      sortOrder,
+      isArchived: 0,
+    });
+    const incomeG = mkGroup('Income', 0);
+    const essentials = mkGroup('Essentials', 10);
+    const lifestyle = mkGroup('Lifestyle', 20);
+    const system = mkGroup('System', 90);
+    s.groups.push(incomeG, essentials, lifestyle, system);
+    const mkCat = (
+      group: CategoryGroup,
+      cname: string,
+      sortOrder: number,
+      isIncome = 0,
+      isCcp = 0,
+      accountId: string | null = null,
+    ): Category => ({
+      id: uid('cat'),
+      budgetId: id,
+      groupId: group.id,
+      name: cname,
+      isIncome,
+      isCreditCardPayment: isCcp,
+      accountId,
+      sortOrder,
+      isArchived: 0,
+    });
+    s.categories.push(
+      mkCat(incomeG, 'Ready to Assign', 0, 1),
+      mkCat(essentials, 'Groceries', 10),
+      mkCat(essentials, 'Transportation', 20),
+      mkCat(essentials, 'Housing', 30),
+      mkCat(essentials, 'Utilities', 40),
+      mkCat(essentials, 'Health', 50),
+      mkCat(lifestyle, 'Dining Out', 100),
+      mkCat(lifestyle, 'Entertainment', 110),
+      mkCat(lifestyle, 'Subscriptions', 120),
+      mkCat(lifestyle, 'Personal', 130),
+      mkCat(lifestyle, 'Travel', 140),
+      mkCat(system, 'Uncategorized', 999),
+    );
+    this.budgets.push(b);
+    this.states.set(id, s);
+    this.batches.set(id, []);
+    return b;
+  }
+
+  private getBudget(budgetId: string): Budget {
+    const b = this.budgets.find((x) => x.id === budgetId);
+    if (!b) throw new MockIpcError('not_found', `budget ${budgetId} not found`);
+    return b;
+  }
+
+  private getState(budgetId: string): MockBudgetState {
+    this.getBudget(budgetId);
+    const s = this.states.get(budgetId);
+    if (!s) throw new MockIpcError('not_found', `budget state ${budgetId} not found`);
+    return s;
+  }
+
+  private findUncategorized(s: MockBudgetState): Category {
+    const found = s.categories.find((c) => c.name === 'Uncategorized' && c.isIncome === 0);
+    if (found) return found;
+    const gid = s.groups.find((g) => g.name === 'System')?.id ?? s.groups[0]?.id ?? uid('grp');
+    const cat: Category = {
+      id: uid('cat'),
+      budgetId: s.categories[0]?.budgetId ?? s.groups[0]?.budgetId ?? '',
+      groupId: gid,
+      name: 'Uncategorized',
+      isIncome: 0,
+      isCreditCardPayment: 0,
+      accountId: null,
+      sortOrder: 999,
+      isArchived: 0,
+    };
+    s.categories.push(cat);
+    return cat;
+  }
+
+  private findDefaultIncome(s: MockBudgetState): Category {
+    const found = s.categories.find((c) => c.isIncome === 1);
+    if (!found) throw new MockIpcError('validation_error', 'default income category missing');
+    return found;
+  }
+
+  private upsertPayee(s: MockBudgetState, rawName: string): { id: string; display: string; normalized: string } {
+    const trimmed = rawName.trim();
+    const norm = normalizePayeeName(trimmed);
+    const existing = s.payees.find((p) => p.normalizedName === norm);
+    if (existing) return { id: existing.id, display: existing.displayName, normalized: norm };
+    const p: Payee = {
+      id: uid('payee'),
+      budgetId: s.categories[0]?.budgetId ?? s.groups[0]?.budgetId ?? '',
+      displayName: trimmed,
+      normalizedName: norm,
+      defaultCategoryId: null,
+    };
+    s.payees.push(p);
+    return { id: p.id, display: p.displayName, normalized: norm };
+  }
+
+  private runMutation<T>(
+    budgetId: string,
+    description: string,
+    fn: (s: MockBudgetState, budget: Budget) => T,
+  ): T {
+    const budget = this.getBudget(budgetId);
+    const curState = this.getState(budgetId);
+    const beforeState = structuredClone(curState);
+    const beforeSettings = budget.settingsJson;
+    const beforeMap = flattenState(beforeState, beforeSettings);
+
+    const result = fn(curState, budget);
+
+    // Epoch month update mirrors Rust account creation/update epoch tracking.
+    const firstDate = curState.accounts
+      .filter((a) => a.includeInBudget === 1)
+      .map((a) => a.startingBalanceDate)
+      .sort()[0];
+    budget.epochMonth = firstDate ? firstDate.slice(0, 7) : null;
+
+    const afterMap = flattenState(curState, budget.settingsJson);
+    const changes: { key: string; before: string | null; after: string | null }[] = [];
+    const allKeys = new Set([...beforeMap.keys(), ...afterMap.keys()]);
+    for (const key of allKeys) {
+      const b = beforeMap.get(key) ?? null;
+      const a = afterMap.get(key) ?? null;
+      if (b !== a) changes.push({ key, before: b, after: a });
+    }
+
+    if (changes.length > 0) {
+      const list = this.batches.get(budgetId) ?? [];
+      const appliedRevision = budget.revision + 1;
+      const batch: ChangeBatch = {
+        id: uid('batch'),
+        budgetId,
+        description,
+        source: 'user',
+        inverseJson: JSON.stringify(changes.map((c) => c.key)),
+        appliedAt: nowIso(),
+        undoneAt: null,
+        baseRevision: budget.revision,
+        appliedRevision,
+      };
+      list.push({ batch, changes });
+      this.batches.set(budgetId, list);
+      budget.revision = appliedRevision;
+    }
+
+    return structuredClone(result);
+  }
+
+  // -------------------------------------------------------------------------
+  // Core & secrets
+  // -------------------------------------------------------------------------
+
+  async getAppHealth(): Promise<AppHealth> {
+    return {
+      version: '0.1.0 (browser mock)',
+      dbPath: '/mock/app-data/byok-budget/budget.db',
+      dbReady: true,
+      secretBackend: 'keyring',
+      migrationCount: 2,
+      secretVaultLocked: this.vaultLocked,
+    };
+  }
+
+  async listBudgets(): Promise<Budget[]> {
+    return structuredClone(this.budgets);
+  }
+
+  async createBudget(name: string, currencyCode: string): Promise<Budget> {
+    const trimmed = name.trim();
+    const currency = currencyCode.trim().toUpperCase();
+    if (!trimmed || trimmed.length > 100) {
+      throw new MockIpcError('validation_error', 'Budget name must be between 1 and 100 characters');
+    }
+    if (!/^[A-Z]{3}$/.test(currency)) {
+      throw new MockIpcError('validation_error', 'Currency must be a 3-letter ISO code');
+    }
+    const b: Budget = {
+      id: `mock-budget-${this.nextId++}`,
+      name: trimmed,
+      currencyCode: currency,
+      createdAt: nowIso(),
+      settingsJson: '{"overspendingPolicy":"subtract-from-next-month-to-budget"}',
+      revision: 0,
+      epochMonth: null,
+    };
+    // Seed starter categories for every new budget (like Rust create_budget).
+    const s = emptyBudgetState();
+    const mkG = (n: string, so: number): CategoryGroup => ({
+      id: uid('grp'),
+      budgetId: b.id,
+      name: n,
+      sortOrder: so,
+      isArchived: 0,
+    });
+    const ig = mkG('Income', 0);
+    const eg = mkG('Essentials', 10);
+    const lg = mkG('Lifestyle', 20);
+    const sg = mkG('System', 90);
+    s.groups.push(ig, eg, lg, sg);
+    let so = 0;
+    const addC = (g: CategoryGroup, n: string, inc = 0) => {
+      s.categories.push({
+        id: uid('cat'),
+        budgetId: b.id,
+        groupId: g.id,
+        name: n,
+        isIncome: inc,
+        isCreditCardPayment: 0,
+        accountId: null,
+        sortOrder: so++,
+        isArchived: 0,
+      });
+    };
+    addC(ig, 'Ready to Assign', 1);
+    for (const n of ['Groceries', 'Transportation', 'Housing', 'Utilities', 'Health']) addC(eg, n);
+    for (const n of ['Dining Out', 'Entertainment', 'Subscriptions', 'Personal', 'Travel']) addC(lg, n);
+    addC(sg, 'Uncategorized');
+    this.budgets.push(b);
+    this.states.set(b.id, s);
+    this.batches.set(b.id, []);
+    return structuredClone(b);
+  }
+
+  async secretPutStatus(label: string, secret: string): Promise<SecretPutStatus> {
+    if (!isValidLabel(label)) {
+      throw new MockIpcError('validation_error', "Label must be 1-64 characters using letters, digits, '_', '-', '.'");
+    }
+    if (!secret) throw new MockIpcError('validation_error', 'Secret value must not be empty');
+    const chars = [...secret];
+    this.storedLabels.add(label.trim());
+    return { stored: true, last4: chars.slice(-4).join('') };
+  }
+
+  async secretHas(label: string): Promise<boolean> {
+    if (!isValidLabel(label)) return false;
+    return this.storedLabels.has(label.trim());
+  }
+
+  async secretDelete(label: string): Promise<void> {
+    this.storedLabels.delete(label.trim());
+  }
+
+  async unlockVault(passphrase: string): Promise<void> {
+    if (passphrase.length < 8) {
+      throw new MockIpcError('validation_error', 'Passphrase must be at least 8 characters');
+    }
+    this.vaultLocked = false;
+  }
+
+  // -------------------------------------------------------------------------
+  // Accounts
+  // -------------------------------------------------------------------------
+
+  async listAccounts(budgetId: string): Promise<AccountWithBalance[]> {
+    const s = this.getState(budgetId);
+    return s.accounts
+      .slice()
+      .sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name))
+      .map((a) => {
+        const balanceMinor = s.txns
+          .filter((t) => t.accountId === a.id && t.sourceDeletedAt === null && t.pending === 0)
+          .reduce((sum, t) => sum + t.amountMinor, 0);
+        return { ...structuredClone(a), balanceMinor };
+      });
+  }
+
+  async createAccount(input: CreateAccountInput): Promise<Account> {
+    const b = this.getBudget(input.budgetId);
+    const name = input.name.trim();
+    if (!name) throw new MockIpcError('validation_error', 'account name must not be empty');
+    if (!ACCOUNT_TYPES.includes(input.type)) {
+      throw new MockIpcError('validation_error', `invalid account type '${input.type}'`);
+    }
+    const starting = input.startingBalanceMinor ?? 0;
+    const date = input.startingBalanceDate ?? todayIsoDate();
+    if (!isValidIsoDate(date)) throw new MockIpcError('validation_error', `invalid date '${date}'`);
+    const includeInBudget = input.includeInBudget ?? input.type !== 'loan';
+
+    return this.runMutation(input.budgetId, `Create account ${name}`, (s) => {
+      const maxSort = s.accounts.reduce((m, a) => Math.max(m, a.sortOrder), 0);
+      const now = nowIso();
+      const acct: Account = {
+        id: uid('acct'),
+        budgetId: b.id,
+        type: input.type,
+        name,
+        mask: input.mask ?? null,
+        currencyCode: b.currencyCode,
+        startingBalanceMinor: starting,
+        startingBalanceDate: date,
+        isClosed: 0,
+        includeInBudget: includeInBudget ? 1 : 0,
+        plaidAccountId: null,
+        plaidItemId: null,
+        plaidBalanceCurrentMinor: null,
+        plaidBalanceUpdatedAt: null,
+        sortOrder: input.sortOrder ?? maxSort + 10,
+        createdAt: now,
+        updatedAt: now,
+      };
+      s.accounts.push(acct);
+
+      let openingCat: string | null = null;
+      if (includeInBudget && isCashAccountType(input.type)) {
+        openingCat =
+          starting >= 0
+            ? this.findDefaultIncome(s).id
+            : this.findUncategorized(s).id;
+      }
+      s.txns.push({
+        id: uid('txn'),
+        budgetId: b.id,
+        accountId: acct.id,
+        postedDate: date,
+        amountMinor: starting,
+        payeeId: null,
+        rawPayee: 'Opening Balance',
+        normalizedPayee: null,
+        memo: 'Opening Balance',
+        isCleared: 1,
+        isReconciled: 0,
+        pending: 0,
+        source: 'manual',
+        isOpeningBalance: 1,
+        externalId: null,
+        pendingTransactionId: null,
+        importHash: null,
+        transferPairId: null,
+        categoryId: openingCat,
+        plaidPfcPrimary: null,
+        plaidPfcDetailed: null,
+        userEditedFieldsJson: '{}',
+        sourceDeletedAt: null,
+        reviewStatus: 'ok',
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      if (input.type === 'credit_card' && includeInBudget) {
+        this.ensureCcPaymentCategory(s, b.id, acct);
+      }
+      return acct;
+    });
+  }
+
+  private ensureCcPaymentCategory(s: MockBudgetState, budgetId: string, acct: Account): void {
+    if (s.categories.some((c) => c.isCreditCardPayment === 1 && c.accountId === acct.id)) return;
+    let group = s.groups.find((g) => g.name === 'Credit Cards');
+    if (!group) {
+      group = {
+        id: uid('grp'),
+        budgetId,
+        name: 'Credit Cards',
+        sortOrder: 50,
+        isArchived: 0,
+      };
+      s.groups.push(group);
+    }
+    s.categories.push({
+      id: uid('cat'),
+      budgetId,
+      groupId: group.id,
+      name: `${acct.name} Payment`,
+      isIncome: 0,
+      isCreditCardPayment: 1,
+      accountId: acct.id,
+      sortOrder: s.categories.length * 10,
+      isArchived: 0,
+    });
+  }
+
+  async updateAccount(accountId: string, input: UpdateAccountInput): Promise<Account> {
+    const acct0 = this.getState(this.findAccountBudgetId(accountId)).accounts.find(
+      (a) => a.id === accountId,
+    );
+    if (!acct0) throw new MockIpcError('not_found', `account ${accountId} not found`);
+    const bid = acct0.budgetId;
+    return this.runMutation(bid, `Update account ${acct0.name}`, (s) => {
+      const acct = s.accounts.find((a) => a.id === accountId);
+      if (!acct) throw new MockIpcError('not_found', `account ${accountId}`);
+      if (input.name !== undefined && input.name !== null) {
+        if (!input.name.trim()) throw new MockIpcError('validation_error', 'account name must not be empty');
+        acct.name = input.name.trim();
+      }
+      if (input.mask !== undefined && input.mask !== null) acct.mask = input.mask;
+      if (input.isClosed !== undefined && input.isClosed !== null) acct.isClosed = input.isClosed ? 1 : 0;
+      if (input.includeInBudget !== undefined && input.includeInBudget !== null) {
+        acct.includeInBudget = input.includeInBudget ? 1 : 0;
+      }
+      if (input.sortOrder !== undefined && input.sortOrder !== null) acct.sortOrder = input.sortOrder;
+      if (input.startingBalanceDate !== undefined && input.startingBalanceDate !== null) {
+        if (!isValidIsoDate(input.startingBalanceDate)) {
+          throw new MockIpcError('validation_error', 'invalid starting balance date');
+        }
+        acct.startingBalanceDate = input.startingBalanceDate;
+      }
+      if (input.startingBalanceMinor !== undefined && input.startingBalanceMinor !== null) {
+        acct.startingBalanceMinor = input.startingBalanceMinor;
+      }
+      acct.updatedAt = nowIso();
+
+      const opening = s.txns.find((t) => t.accountId === acct.id && t.isOpeningBalance === 1);
+      if (opening && opening.isReconciled !== 1) {
+        opening.amountMinor = acct.startingBalanceMinor;
+        opening.postedDate = acct.startingBalanceDate;
+        opening.updatedAt = nowIso();
+      }
+      if (acct.type === 'credit_card' && acct.includeInBudget === 1) {
+        this.ensureCcPaymentCategory(s, bid, acct);
+      }
+      return acct;
+    });
+  }
+
+  private findAccountBudgetId(accountId: string): string {
+    for (const [bid, s] of this.states) {
+      if (s.accounts.some((a) => a.id === accountId)) return bid;
+    }
+    throw new MockIpcError('not_found', `account ${accountId} not found`);
+  }
+
+  async setAccountClosed(accountId: string, isClosed: boolean): Promise<Account> {
+    return this.updateAccount(accountId, { isClosed });
+  }
+
+  async deleteAccount(accountId: string): Promise<void> {
+    const bid = this.findAccountBudgetId(accountId);
+    this.runMutation(bid, 'Delete account', (s) => {
+      const acct = s.accounts.find((a) => a.id === accountId);
+      if (!acct) throw new MockIpcError('not_found', `account ${accountId}`);
+      if (s.txns.some((t) => t.accountId === accountId && t.isReconciled === 1)) {
+        throw new MockIpcError('reconciled_locked', 'cannot delete an account with reconciled transactions');
+      }
+      const removedTxnIds = new Set(s.txns.filter((t) => t.accountId === accountId).map((t) => t.id));
+      // Remove partner legs of transfers to/from deleted account as well (ON DELETE CASCADE on pair is handled explicitly).
+      const pairIds = new Set(
+        s.txns.filter((t) => removedTxnIds.has(t.id) && t.transferPairId).map((t) => t.transferPairId as string),
+      );
+      const allDeletedIds = new Set(
+        s.txns
+          .filter((t) => removedTxnIds.has(t.id) || (t.transferPairId && pairIds.has(t.transferPairId)))
+          .map((t) => t.id),
+      );
+      s.txns = s.txns.filter((t) => !allDeletedIds.has(t.id));
+      s.splits = s.splits.filter((sp) => !allDeletedIds.has(sp.transactionId));
+      s.categories = s.categories.filter((c) => c.accountId !== accountId);
+      s.accounts = s.accounts.filter((a) => a.id !== accountId);
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Categories & payees
+  // -------------------------------------------------------------------------
+
+  async listCategoryTree(budgetId: string): Promise<CategoryTree> {
+    const s = this.getState(budgetId);
+    return {
+      groups: structuredClone(s.groups.slice().sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name))),
+      categories: structuredClone(s.categories.slice().sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name))),
+    };
+  }
+
+  async createCategoryGroup(input: CreateCategoryGroupInput): Promise<CategoryGroup> {
+    const name = input.name.trim();
+    if (!name) throw new MockIpcError('validation_error', 'group name must not be empty');
+    return this.runMutation(input.budgetId, `Create category group ${name}`, (s) => {
+      const maxSort = s.groups.reduce((m, g) => Math.max(m, g.sortOrder), 0);
+      const g: CategoryGroup = {
+        id: uid('grp'),
+        budgetId: input.budgetId,
+        name,
+        sortOrder: input.sortOrder ?? maxSort + 10,
+        isArchived: 0,
+      };
+      s.groups.push(g);
+      return g;
+    });
+  }
+
+  async updateCategoryGroup(groupId: string, patch: CategoryGroupPatch): Promise<CategoryGroup> {
+    const bid = this.findGroupBudgetId(groupId);
+    return this.runMutation(bid, 'Update category group', (s) => {
+      const g = s.groups.find((x) => x.id === groupId);
+      if (!g) throw new MockIpcError('not_found', `group ${groupId}`);
+      if (patch.name !== undefined && patch.name !== null) {
+        if (!patch.name.trim()) throw new MockIpcError('validation_error', 'group name must not be empty');
+        g.name = patch.name.trim();
+      }
+      if (patch.sortOrder !== undefined && patch.sortOrder !== null) g.sortOrder = patch.sortOrder;
+      if (patch.isArchived !== undefined && patch.isArchived !== null) g.isArchived = patch.isArchived ? 1 : 0;
+      return g;
+    });
+  }
+
+  private findGroupBudgetId(groupId: string): string {
+    for (const [bid, s] of this.states) {
+      if (s.groups.some((g) => g.id === groupId)) return bid;
+    }
+    throw new MockIpcError('not_found', `group ${groupId} not found`);
+  }
+
+  async createCategory(input: CreateCategoryInput): Promise<Category> {
+    const s0 = this.getState(input.budgetId);
+    if (!s0.groups.some((g) => g.id === input.groupId)) {
+      throw new MockIpcError('validation_error', `group ${input.groupId} not found`);
+    }
+    const name = input.name.trim();
+    if (!name) throw new MockIpcError('validation_error', 'category name must not be empty');
+    return this.runMutation(input.budgetId, `Create category ${name}`, (s) => {
+      if (s.categories.some((c) => c.groupId === input.groupId && c.name.toLowerCase() === name.toLowerCase())) {
+        throw new MockIpcError('validation_error', `category '${name}' already exists in group`);
+      }
+      const c: Category = {
+        id: uid('cat'),
+        budgetId: input.budgetId,
+        groupId: input.groupId,
+        name,
+        isIncome: input.isIncome ? 1 : 0,
+        isCreditCardPayment: 0,
+        accountId: null,
+        sortOrder: input.sortOrder ?? s.categories.length * 10,
+        isArchived: 0,
+      };
+      s.categories.push(c);
+      return c;
+    });
+  }
+
+  async updateCategory(categoryId: string, patch: CategoryPatch): Promise<Category> {
+    let bid = '';
+    for (const [b, s] of this.states) {
+      if (s.categories.some((c) => c.id === categoryId)) bid = b;
+    }
+    if (!bid) throw new MockIpcError('not_found', `category ${categoryId} not found`);
+    return this.runMutation(bid, 'Update category', (s) => {
+      const c = s.categories.find((x) => x.id === categoryId);
+      if (!c) throw new MockIpcError('not_found', `category ${categoryId}`);
+      if (patch.name !== undefined && patch.name !== null) {
+        if (!patch.name.trim()) throw new MockIpcError('validation_error', 'category name must not be empty');
+        c.name = patch.name.trim();
+      }
+      if (patch.groupId !== undefined && patch.groupId !== null) {
+        if (!s.groups.some((g) => g.id === patch.groupId)) {
+          throw new MockIpcError('validation_error', 'target group not found');
+        }
+        c.groupId = patch.groupId;
+      }
+      if (patch.sortOrder !== undefined && patch.sortOrder !== null) c.sortOrder = patch.sortOrder;
+      if (patch.isArchived !== undefined && patch.isArchived !== null) c.isArchived = patch.isArchived ? 1 : 0;
+      return c;
+    });
+  }
+
+  async deleteCategory(categoryId: string): Promise<void> {
+    let bid = '';
+    for (const [b, s] of this.states) {
+      if (s.categories.some((c) => c.id === categoryId)) bid = b;
+    }
+    if (!bid) throw new MockIpcError('not_found', `category ${categoryId} not found`);
+    this.runMutation(bid, 'Delete category', (s) => {
+      const cat = s.categories.find((c) => c.id === categoryId);
+      if (!cat) throw new MockIpcError('not_found', 'category not found');
+      if (cat.isIncome === 1 && cat.name === 'Ready to Assign') {
+        throw new MockIpcError('validation_error', 'cannot delete default income category');
+      }
+      if (cat.name === 'Uncategorized') {
+        throw new MockIpcError('validation_error', 'cannot delete Uncategorized category');
+      }
+      const uncat = this.findUncategorized(s);
+      for (const t of s.txns) {
+        if (t.categoryId === categoryId) t.categoryId = uncat.id;
+      }
+      for (const sp of s.splits) {
+        if (sp.categoryId === categoryId) sp.categoryId = uncat.id;
+      }
+      s.allocs = s.allocs.filter((a) => a.categoryId !== categoryId);
+      s.categories = s.categories.filter((c) => c.id !== categoryId);
+    });
+  }
+
+  async listPayees(budgetId: string): Promise<Payee[]> {
+    return structuredClone(
+      this.getState(budgetId).payees.slice().sort((a, b) => a.displayName.localeCompare(b.displayName)),
+    );
+  }
+
+  async deletePayee(payeeId: string): Promise<void> {
+    let bid = '';
+    for (const [b, s] of this.states) {
+      if (s.payees.some((p) => p.id === payeeId)) bid = b;
+    }
+    if (!bid) throw new MockIpcError('not_found', 'payee not found');
+    this.runMutation(bid, 'Delete payee', (s) => {
+      for (const t of s.txns) {
+        if (t.payeeId === payeeId) t.payeeId = null;
+      }
+      s.payees = s.payees.filter((p) => p.id !== payeeId);
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Transactions & transfers
+  // -------------------------------------------------------------------------
+
+  private validateCategorization(
+    s: MockBudgetState,
+    account: Account,
+    amountMinor: number,
+    categoryId: string | null | undefined,
+    splits: SplitInput[] | null | undefined,
+  ): { categoryId: string | null; splits: { categoryId: string; amountMinor: number; memo: string }[] } {
+    const cashType = isCashAccountType(account.type);
+    if (splits && splits.length > 0) {
+      const sum = splits.reduce((a, x) => a + x.amountMinor, 0);
+      if (sum !== amountMinor) {
+        throw new MockIpcError('validation_error', `split sum ${sum} does not equal transaction amount ${amountMinor}`);
+      }
+      const uncat = this.findUncategorized(s);
+      const norm = splits.map((sp) => {
+        const cid = sp.categoryId ?? uncat.id;
+        const cat = s.categories.find((c) => c.id === cid);
+        if (!cat) throw new MockIpcError('validation_error', `split category ${cid} not found`);
+        if (cat.isCreditCardPayment === 1) {
+          throw new MockIpcError('validation_error', 'credit-card payment categories cannot be assigned to splits');
+        }
+        if (cat.isIncome === 1 && !cashType) {
+          throw new MockIpcError('validation_error', 'income categories are only permitted on cash account splits');
+        }
+        return { categoryId: cat.id, amountMinor: sp.amountMinor, memo: sp.memo ?? '' };
+      });
+      return { categoryId: null, splits: norm };
+    }
+    if (categoryId) {
+      const cat = s.categories.find((c) => c.id === categoryId);
+      if (!cat) throw new MockIpcError('validation_error', `category ${categoryId} not found`);
+      if (cat.isCreditCardPayment === 1) {
+        throw new MockIpcError('validation_error', 'credit-card payment categories cannot be assigned directly to transactions');
+      }
+      if (cat.isIncome === 1 && !cashType) {
+        throw new MockIpcError('validation_error', 'income categories are only permitted on cash account transactions');
+      }
+      return { categoryId: cat.id, splits: [] };
+    }
+    if (account.includeInBudget === 1) {
+      return { categoryId: this.findUncategorized(s).id, splits: [] };
+    }
+    return { categoryId: null, splits: [] };
+  }
+
+  private makeTxnRow(
+    bid: string,
+    acctId: string,
+    fields: Partial<TransactionRow> & { postedDate: string; amountMinor: number },
+  ): TransactionRow {
+    const now = nowIso();
+    return {
+      id: uid('txn'),
+      budgetId: bid,
+      accountId: acctId,
+      postedDate: fields.postedDate,
+      amountMinor: fields.amountMinor,
+      payeeId: fields.payeeId ?? null,
+      rawPayee: fields.rawPayee ?? '',
+      normalizedPayee: fields.normalizedPayee ?? null,
+      memo: fields.memo ?? '',
+      isCleared: fields.isCleared ?? 0,
+      isReconciled: fields.isReconciled ?? 0,
+      pending: fields.pending ?? 0,
+      source: fields.source ?? 'manual',
+      isOpeningBalance: fields.isOpeningBalance ?? 0,
+      externalId: null,
+      pendingTransactionId: null,
+      importHash: null,
+      transferPairId: fields.transferPairId ?? null,
+      categoryId: fields.categoryId ?? null,
+      plaidPfcPrimary: null,
+      plaidPfcDetailed: null,
+      userEditedFieldsJson: fields.userEditedFieldsJson ?? '{}',
+      sourceDeletedAt: null,
+      reviewStatus: fields.reviewStatus ?? 'ok',
+      createdAt: now,
+      updatedAt: now,
+    };
+  }
+
+  async listTransactions(
+    budgetId: string,
+    filter: TransactionFilter = {},
+  ): Promise<TransactionPage> {
+    const s = this.getState(budgetId);
+    let rows = s.txns.filter((t) => t.sourceDeletedAt === null && t.budgetId === budgetId);
+    if (filter.includeOpening === false) rows = rows.filter((t) => t.isOpeningBalance === 0);
+    if (filter.accountId) rows = rows.filter((t) => t.accountId === filter.accountId);
+    if (filter.categoryId) {
+      const cid = filter.categoryId;
+      const withSplit = new Set(
+        s.splits.filter((sp) => sp.categoryId === cid).map((sp) => sp.transactionId),
+      );
+      rows = rows.filter((t) => t.categoryId === cid || withSplit.has(t.id));
+    }
+    if (filter.uncategorizedOnly === true) {
+      const uncatIds = new Set(
+        s.categories.filter((c) => c.name === 'Uncategorized' && c.isCreditCardPayment === 0).map((c) => c.id),
+      );
+      const acctOb = new Map(s.accounts.map((a) => [a.id, a.includeInBudget === 1]));
+      rows = rows.filter(
+        (t) =>
+          !t.transferPairId &&
+          t.isOpeningBalance === 0 &&
+          acctOb.get(t.accountId) === true &&
+          (t.categoryId === null || uncatIds.has(t.categoryId)),
+      );
+    }
+    if (filter.reviewStatus) rows = rows.filter((t) => t.reviewStatus === filter.reviewStatus);
+    if (filter.search && filter.search.trim()) {
+      const q = filter.search.trim().toLowerCase();
+      rows = rows.filter(
+        (t) => t.rawPayee.toLowerCase().includes(q) || t.memo.toLowerCase().includes(q),
+      );
+    }
+    if (filter.month) {
+      validateYm(filter.month);
+      const first = `${filter.month}-01`;
+      const last = `${filter.month}-31`;
+      rows = rows.filter((t) => t.postedDate >= first && t.postedDate <= last);
+    }
+    if (filter.fromDate) rows = rows.filter((t) => t.postedDate >= (filter.fromDate as string));
+    if (filter.toDate) rows = rows.filter((t) => t.postedDate <= (filter.toDate as string));
+    if (filter.isCleared !== undefined && filter.isCleared !== null) {
+      rows = rows.filter((t) => t.isCleared === (filter.isCleared ? 1 : 0));
+    }
+    const totalCount = rows.length;
+    rows.sort((a, b) => b.postedDate.localeCompare(a.postedDate) || b.id.localeCompare(a.id));
+    const limit = Math.min(1000, Math.max(1, filter.limit ?? 100));
+    const offset = Math.max(0, filter.offset ?? 0);
+    const pageRows = rows.slice(offset, offset + limit);
+    return {
+      items: structuredClone(pageRows.map((t) => toTransactionView(s, t))),
+      totalCount,
+    };
+  }
+
+  async createTransaction(input: CreateTransactionInput): Promise<TransactionRow> {
+    const s0 = this.getState(input.budgetId);
+    const account = s0.accounts.find((a) => a.id === input.accountId);
+    if (!account) throw new MockIpcError('validation_error', `account ${input.accountId} not found in budget`);
+    if (!isValidIsoDate(input.postedDate)) {
+      throw new MockIpcError('validation_error', `invalid posted_date '${input.postedDate}'`);
+    }
+    if (!Number.isSafeInteger(input.amountMinor)) {
+      throw new MockIpcError('validation_error', 'amount_minor must be integer cents');
+    }
+    return this.runMutation(input.budgetId, `Create transaction ${input.payeeName ?? ''}`.trim(), (s) => {
+      const acct = s.accounts.find((a) => a.id === input.accountId) as Account;
+      const validated = this.validateCategorization(s, acct, input.amountMinor, input.categoryId, input.splits);
+      const hasPayeeName = input.payeeName && input.payeeName.trim().length > 0;
+      const payeeInfo = hasPayeeName
+        ? this.upsertPayee(s, input.payeeName as string)
+        : input.payeeId
+          ? (() => {
+              const p = s.payees.find((x) => x.id === input.payeeId);
+              return p ? { id: p.id, display: p.displayName, normalized: p.normalizedName } : null;
+            })()
+          : null;
+      const row = this.makeTxnRow(input.budgetId, acct.id, {
+        postedDate: input.postedDate,
+        amountMinor: input.amountMinor,
+        payeeId: payeeInfo?.id ?? null,
+        rawPayee: payeeInfo?.display ?? '',
+        normalizedPayee: payeeInfo?.normalized ?? null,
+        memo: input.memo ?? '',
+        categoryId: validated.categoryId,
+        isCleared: input.isCleared ? 1 : 0,
+        source: input.source ?? 'manual',
+        reviewStatus: input.reviewStatus ?? 'ok',
+      });
+      s.txns.push(row);
+      validated.splits.forEach((sp, i) => {
+        s.splits.push({
+          id: uid('sp'),
+          transactionId: row.id,
+          categoryId: sp.categoryId,
+          amountMinor: sp.amountMinor,
+          memo: sp.memo,
+          sortOrder: i,
+        });
+      });
+      return row;
+    });
+  }
+
+  async updateTransaction(transactionId: string, input: UpdateTransactionInput): Promise<TransactionRow> {
+    const bid = this.findTxnBudgetId(transactionId);
+    return this.runMutation(bid, 'Update transaction', (s) => {
+      const t = s.txns.find((x) => x.id === transactionId);
+      if (!t) throw new MockIpcError('not_found', `transaction ${transactionId}`);
+      const acct = s.accounts.find((a) => a.id === t.accountId) as Account;
+      const siblings = t.transferPairId
+        ? s.txns.filter((x) => x.transferPairId === t.transferPairId && x.id !== t.id)
+        : [];
+      const allLegs = [t, ...siblings];
+      if (
+        (input.amountMinor !== undefined && input.amountMinor !== null) ||
+        (input.postedDate !== undefined && input.postedDate !== null) ||
+        input.splits !== undefined
+      ) {
+        if (allLegs.some((l) => l.isReconciled === 1)) {
+          throw new MockIpcError('reconciled_locked', 'cannot edit amount/date/splits of a reconciled transaction');
+        }
+      }
+
+      if (t.transferPairId && (input.categoryId !== undefined || input.clearCategory)) {
+        throw new MockIpcError('validation_error', 'transfer legs cannot be re-categorized via update_transaction');
+      }
+
+      if (input.postedDate !== undefined && input.postedDate !== null) {
+        if (!isValidIsoDate(input.postedDate)) throw new MockIpcError('validation_error', 'invalid posted_date');
+        for (const l of allLegs) l.postedDate = input.postedDate;
+      }
+
+      const nextAmount = input.amountMinor ?? t.amountMinor;
+      if (t.transferPairId) {
+        if (nextAmount === 0) throw new MockIpcError('validation_error', 'transfer amount must be non-zero');
+        for (const l of allLegs) {
+          const sign = l.id === t.id ? Math.sign(t.amountMinor) : -Math.sign(t.amountMinor);
+          l.amountMinor = Math.abs(nextAmount) * sign;
+        }
+      } else {
+        if (input.amountMinor !== undefined && input.amountMinor !== null) t.amountMinor = input.amountMinor;
+        if (input.splits !== undefined && input.splits !== null && input.splits.length > 0) {
+          const val = this.validateCategorization(s, acct, t.amountMinor, null, input.splits);
+          s.splits = s.splits.filter((sp) => sp.transactionId !== t.id);
+          val.splits.forEach((sp, i) => {
+            s.splits.push({
+              id: uid('sp'),
+              transactionId: t.id,
+              categoryId: sp.categoryId,
+              amountMinor: sp.amountMinor,
+              memo: sp.memo,
+              sortOrder: i,
+            });
+          });
+          t.categoryId = null;
+        } else if (input.clearSplits) {
+          s.splits = s.splits.filter((sp) => sp.transactionId !== t.id);
+          t.categoryId = this.findUncategorized(s).id;
+        } else if (input.clearCategory) {
+          s.splits = s.splits.filter((sp) => sp.transactionId !== t.id);
+          t.categoryId = acct.includeInBudget === 1 ? this.findUncategorized(s).id : null;
+        } else if (input.categoryId !== undefined && input.categoryId !== null) {
+          s.splits = s.splits.filter((sp) => sp.transactionId !== t.id);
+          const val = this.validateCategorization(s, acct, t.amountMinor, input.categoryId, null);
+          t.categoryId = val.categoryId;
+        } else if (input.amountMinor !== undefined) {
+          this.validateCategorization(s, acct, t.amountMinor, t.categoryId, null);
+        }
+      }
+
+      if (input.memo !== undefined && input.memo !== null) {
+        for (const l of allLegs) l.memo = input.memo as string;
+      }
+      if (input.payeeName !== undefined || input.payeeId !== undefined) {
+        const pn = input.payeeName?.trim() ?? '';
+        if (pn) {
+          const p = this.upsertPayee(s, pn);
+          t.payeeId = p.id;
+          t.rawPayee = p.display;
+          t.normalizedPayee = p.normalized;
+        } else if (input.payeeId) {
+          const p = s.payees.find((x) => x.id === input.payeeId);
+          if (p) {
+            t.payeeId = p.id;
+            t.rawPayee = p.displayName;
+            t.normalizedPayee = p.normalizedName;
+          }
+        } else if (input.payeeName === '') {
+          t.payeeId = null;
+          t.rawPayee = '';
+          t.normalizedPayee = null;
+        }
+      }
+      if (input.isCleared !== undefined && input.isCleared !== null) {
+        if (t.isReconciled === 1 && !input.isCleared) {
+          throw new MockIpcError('reconciled_locked', 'cannot un-clear a reconciled transaction');
+        }
+        t.isCleared = input.isCleared ? 1 : 0;
+      }
+      if (input.reviewStatus !== undefined && input.reviewStatus !== null) t.reviewStatus = input.reviewStatus;
+      for (const l of allLegs) l.updatedAt = nowIso();
+      return t;
+    });
+  }
+
+  private findTxnBudgetId(txnId: string): string {
+    for (const [bid, s] of this.states) {
+      if (s.txns.some((t) => t.id === txnId)) return bid;
+    }
+    throw new MockIpcError('not_found', `transaction ${txnId} not found`);
+  }
+
+  async deleteTransaction(transactionId: string): Promise<string[]> {
+    const bid = this.findTxnBudgetId(transactionId);
+    return this.runMutation(bid, 'Delete transaction', (s) => {
+      const t = s.txns.find((x) => x.id === transactionId);
+      if (!t) throw new MockIpcError('not_found', 'transaction not found');
+      const legs = t.transferPairId
+        ? s.txns.filter((x) => x.transferPairId === t.transferPairId)
+        : [t];
+      if (legs.some((l) => l.isReconciled === 1)) {
+        throw new MockIpcError('reconciled_locked', 'cannot delete a reconciled transaction; unreconcile first');
+      }
+      const ids = legs.map((l) => l.id);
+      const idSet = new Set(ids);
+      s.splits = s.splits.filter((sp) => !idSet.has(sp.transactionId));
+      s.txns = s.txns.filter((x) => !idSet.has(x.id));
+      return ids;
+    });
+  }
+
+  async setTransactionCleared(transactionId: string, isCleared: boolean): Promise<void> {
+    const bid = this.findTxnBudgetId(transactionId);
+    this.runMutation(bid, 'Set cleared flag', (s) => {
+      const t = s.txns.find((x) => x.id === transactionId);
+      if (!t) throw new MockIpcError('not_found', 'transaction not found');
+      if (t.isReconciled === 1 && !isCleared) {
+        throw new MockIpcError('reconciled_locked', 'cannot un-clear a reconciled transaction');
+      }
+      t.isCleared = isCleared ? 1 : 0;
+      t.updatedAt = nowIso();
+    });
+  }
+
+  async createTransfer(input: CreateTransferInput): Promise<TransferPairResult> {
+    const s0 = this.getState(input.budgetId);
+    const from = s0.accounts.find((a) => a.id === input.fromAccountId);
+    const to = s0.accounts.find((a) => a.id === input.toAccountId);
+    if (!from || !to) throw new MockIpcError('validation_error', 'account not found in budget');
+    if (input.amountMinor <= 0) throw new MockIpcError('validation_error', 'transfer amount must be positive');
+    if (from.id === to.id) throw new MockIpcError('validation_error', 'cannot transfer between the same account');
+    if (!isValidIsoDate(input.postedDate)) throw new MockIpcError('validation_error', 'invalid transfer date');
+
+    const fromObCash = from.includeInBudget === 1 && isCashAccountType(from.type);
+    const toObCash = to.includeInBudget === 1 && isCashAccountType(to.type);
+    const toCc = to.type === 'credit_card';
+    if (from.type === 'credit_card') {
+      throw new MockIpcError('validation_error', 'transfers out of a credit card (CC -> any) are not supported in v1');
+    }
+
+    let fromCat: string | null = null;
+    let toCat: string | null = null;
+    if (toCc) {
+      if (!fromObCash) throw new MockIpcError('validation_error', 'credit-card payments must come from an on-budget cash account');
+      if (input.categoryId) throw new MockIpcError('validation_error', 'credit-card payment transfers do not take a category');
+    } else if (fromObCash && toObCash) {
+      if (input.categoryId) throw new MockIpcError('validation_error', 'transfers between on-budget cash accounts cannot be categorized');
+    } else if ((fromObCash && to.includeInBudget === 0) || (toObCash && from.includeInBudget === 0)) {
+      if (!input.categoryId) throw new MockIpcError('validation_error', 'transfers involving an off-budget account require a category on the on-budget cash leg');
+      const cat = s0.categories.find((c) => c.id === input.categoryId);
+      if (!cat) throw new MockIpcError('validation_error', 'off-budget transfer category not found');
+      if (cat.isCreditCardPayment === 1) throw new MockIpcError('validation_error', 'off-budget transfer category cannot be a credit-card payment category');
+      const cashAcct = fromObCash ? from : to;
+      if (cat.isIncome === 1 && !isCashAccountType(cashAcct.type)) {
+        throw new MockIpcError('validation_error', 'income category only allowed on cash accounts');
+      }
+      if (fromObCash) fromCat = cat.id;
+      else toCat = cat.id;
+    }
+
+    return this.runMutation(input.budgetId, `Transfer ${from.name} → ${to.name}`, (s) => {
+      const pairId = uid('pair');
+      const memo = input.memo ?? '';
+      const cleared = input.isCleared ? 1 : 0;
+      const f = this.makeTxnRow(input.budgetId, from.id, {
+        postedDate: input.postedDate,
+        amountMinor: -input.amountMinor,
+        rawPayee: `Transfer to ${to.name}`,
+        normalizedPayee: normalizePayeeName(`transfer to ${to.name}`),
+        memo,
+        isCleared: cleared,
+        transferPairId: pairId,
+        categoryId: fromCat,
+      });
+      const t = this.makeTxnRow(input.budgetId, to.id, {
+        postedDate: input.postedDate,
+        amountMinor: input.amountMinor,
+        rawPayee: `Transfer from ${from.name}`,
+        normalizedPayee: normalizePayeeName(`transfer from ${from.name}`),
+        memo,
+        isCleared: cleared,
+        transferPairId: pairId,
+        categoryId: toCat,
+      });
+      s.txns.push(f, t);
+      return { fromLeg: f, toLeg: t };
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Reconciliation (ACCOUNTING.md §9)
+  // -------------------------------------------------------------------------
+
+  private reconcileRows(s: MockBudgetState, accountId: string, statementDate: string) {
+    return s.txns
+      .filter(
+        (t) =>
+          t.accountId === accountId &&
+          t.postedDate <= statementDate &&
+          t.sourceDeletedAt === null &&
+          t.pending === 0,
+      )
+      .sort((a, b) => a.postedDate.localeCompare(b.postedDate) || a.id.localeCompare(b.id));
+  }
+
+  async getReconcilePreview(
+    accountId: string,
+    statementDate: string,
+    statementBalanceMinor: number,
+  ): Promise<ReconcilePreview> {
+    const bid = this.findAccountBudgetId(accountId);
+    const s = this.getState(bid);
+    if (!isValidIsoDate(statementDate)) throw new MockIpcError('validation_error', 'invalid statement_date');
+    const rows = this.reconcileRows(s, accountId, statementDate);
+    const cleared = rows.filter((t) => t.isCleared === 1).reduce((sum, t) => sum + t.amountMinor, 0);
+    const working = rows.reduce((sum, t) => sum + t.amountMinor, 0);
+    return {
+      accountId,
+      statementDate,
+      statementBalanceMinor,
+      clearedBalanceMinor: cleared,
+      workingBalanceMinor: working,
+      differenceMinor: statementBalanceMinor - cleared,
+      unclearedTransactions: structuredClone(rows.filter((t) => t.isCleared === 0)),
+    };
+  }
+
+  async reconcileAccount(
+    accountId: string,
+    statementDate: string,
+    statementBalanceMinor: number,
+    createAdjustment: boolean,
+  ): Promise<ReconcileOutcome> {
+    const bid = this.findAccountBudgetId(accountId);
+    return this.runMutation(bid, `Reconcile account as of ${statementDate}`, (s) => {
+      const acct = s.accounts.find((a) => a.id === accountId) as Account;
+      const rows = this.reconcileRows(s, accountId, statementDate);
+      const cleared = rows.filter((t) => t.isCleared === 1).reduce((sum, t) => sum + t.amountMinor, 0);
+      const delta = statementBalanceMinor - cleared;
+      if (delta !== 0 && !createAdjustment) {
+        return {
+          completed: false,
+          accountId,
+          statementDate,
+          statementBalanceMinor,
+          clearedBalanceMinor: cleared,
+          differenceMinor: delta,
+          reconciledCount: 0,
+          adjustmentTransactionId: null,
+        };
+      }
+      let adjId: string | null = null;
+      if (delta !== 0) {
+        const catId =
+          delta < 0 || acct.type === 'credit_card'
+            ? this.findUncategorized(s).id
+            : this.findDefaultIncome(s).id;
+        const payee = this.upsertPayee(s, 'Reconciliation Adjustment');
+        const adj = this.makeTxnRow(bid, accountId, {
+          postedDate: statementDate,
+          amountMinor: delta,
+          payeeId: payee.id,
+          rawPayee: 'Reconciliation Adjustment',
+          normalizedPayee: 'reconciliation adjustment',
+          memo: `Reconciliation adjustment for statement dated ${statementDate}`,
+          categoryId: catId,
+          isCleared: 1,
+          isReconciled: 1,
+        });
+        s.txns.push(adj);
+        adjId = adj.id;
+      }
+      let count = 0;
+      for (const t of s.txns) {
+        if (
+          t.accountId === accountId &&
+          t.postedDate <= statementDate &&
+          t.sourceDeletedAt === null &&
+          t.pending === 0 &&
+          (t.isReconciled === 0 || t.isCleared === 0)
+        ) {
+          t.isCleared = 1;
+          t.isReconciled = 1;
+          t.updatedAt = nowIso();
+          count++;
+        }
+      }
+      return {
+        completed: true,
+        accountId,
+        statementDate,
+        statementBalanceMinor,
+        clearedBalanceMinor: statementBalanceMinor,
+        differenceMinor: 0,
+        reconciledCount: count,
+        adjustmentTransactionId: adjId,
+      };
+    });
+  }
+
+  async unreconcileAccount(accountId: string, fromDate?: string | null): Promise<number> {
+    const bid = this.findAccountBudgetId(accountId);
+    return this.runMutation(bid, 'Unreconcile account', (s) => {
+      let count = 0;
+      for (const t of s.txns) {
+        if (t.accountId !== accountId || t.isReconciled !== 1) continue;
+        if (fromDate && t.postedDate < fromDate) continue;
+        t.isReconciled = 0;
+        t.updatedAt = nowIso();
+        count++;
+      }
+      return count;
+    });
+  }
+
+  async unreconcileTransaction(transactionId: string): Promise<void> {
+    const bid = this.findTxnBudgetId(transactionId);
+    this.runMutation(bid, 'Unreconcile transaction', (s) => {
+      const t = s.txns.find((x) => x.id === transactionId);
+      if (!t) throw new MockIpcError('not_found', 'transaction not found');
+      t.isReconciled = 0;
+      t.updatedAt = nowIso();
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Budget engine
+  // -------------------------------------------------------------------------
+
+  async getBudgetMonth(budgetId: string, month: string): Promise<BudgetMonthSummary> {
+    const ym = toMonthYm(month);
+    if (!isValidYm(ym)) throw new MockIpcError('validation_error', `invalid month '${month}'`);
+    return computeMonthSummary(this.getState(budgetId), this.getBudget(budgetId), ym);
+  }
+
+  private ensureMonthRow(s: MockBudgetState, ym: string): MockBudgetState['months'][number] {
+    let row = s.months.find((m) => m.month === ym);
+    if (!row) {
+      row = { id: uid('bmonth'), month: ym, incomeHeldMinor: null, notes: '' };
+      s.months.push(row);
+    }
+    return row;
+  }
+
+  private upsertAlloc(s: MockBudgetState, ym: string, categoryId: string, budgetedMinor: number): void {
+    const existing = s.allocs.find((a) => a.month === ym && a.categoryId === categoryId);
+    if (existing) {
+      if (budgetedMinor === 0) s.allocs = s.allocs.filter((a) => a !== existing);
+      else existing.budgetedMinor = budgetedMinor;
+    } else if (budgetedMinor !== 0) {
+      const bm = this.ensureMonthRow(s, ym);
+      s.allocs.push({ budgetMonthId: bm.id, month: ym, categoryId, budgetedMinor });
+    } else {
+      // Touch materialized month row to match Rust behavior (creates budget_months row).
+      this.ensureMonthRow(s, ym);
+    }
+  }
+
+  private checkFloors(
+    before: BudgetMonthSummary,
+    desired: Map<string, number>,
+    context: string,
+  ): void {
+    let totalBudAfter = 0;
+    const afterAvail = new Map<string, number>();
+    for (const c of before.categories) {
+      const b = desired.get(c.categoryId) ?? c.budgetedMinor;
+      totalBudAfter += b;
+      afterAvail.set(c.categoryId, c.availableMinor + (b - c.budgetedMinor));
+    }
+    for (const c of before.categories) {
+      const aAv = afterAvail.get(c.categoryId) ?? 0;
+      const minAllowed = Math.min(0, c.availableMinor);
+      if (aAv < minAllowed) {
+        throw new MockIpcError(
+          'validation_error',
+          `${context}: category '${c.name}' Available would drop to ${aAv} (minimum allowed ${minAllowed})`,
+        );
+      }
+    }
+    const totalBudDelta = totalBudAfter - before.budgetedTotalMinor;
+    const rtaAfter = before.rtaMinor - totalBudDelta;
+    const minRta = Math.min(0, before.rtaMinor);
+    if (rtaAfter < minRta) {
+      throw new MockIpcError(
+        'validation_error',
+        `${context}: Ready to Assign would become ${rtaAfter} (minimum allowed ${minRta}; available RTA is ${before.rtaMinor})`,
+      );
+    }
+  }
+
+  private applyDesiredBudgeted(
+    s: MockBudgetState,
+    budget: Budget,
+    ym: string,
+    desired: Map<string, number>,
+    context: string,
+  ): void {
+    const before = computeMonthSummary(s, budget, ym);
+    this.checkFloors(before, desired, context);
+    for (const c of before.categories) {
+      const b = desired.get(c.categoryId);
+      if (b !== undefined && b !== c.budgetedMinor) {
+        this.upsertAlloc(s, ym, c.categoryId, b);
+      }
+    }
+    // Ensure month materialized if any allocation was written or explicit 0 set.
+    this.ensureMonthRow(s, ym);
+  }
+
+  async setAllocation(
+    budgetId: string,
+    month: string,
+    categoryId: string,
+    budgetedMinor: number,
+  ): Promise<BudgetMonthSummary> {
+    const ym = toMonthYm(month);
+    validateYm(ym);
+    if (!Number.isSafeInteger(budgetedMinor)) throw new MockIpcError('validation_error', 'budgeted amount must be integer cents');
+    return this.runMutation(budgetId, `Set budgeted amount in ${ym}`, (s, b) => {
+      const cat = s.categories.find((c) => c.id === categoryId && c.isIncome === 0);
+      if (!cat) throw new MockIpcError('validation_error', 'income categories cannot receive budget allocations');
+      const before = computeMonthSummary(s, b, ym);
+      const desired = new Map(before.categories.map((c) => [c.categoryId, c.budgetedMinor]));
+      desired.set(categoryId, budgetedMinor);
+      this.applyDesiredBudgeted(s, b, ym, desired, 'Set allocation');
+      return computeMonthSummary(s, b, ym);
+    });
+  }
+
+  async moveBudgetMoney(
+    budgetId: string,
+    month: string,
+    fromCategoryId: string | null,
+    toCategoryId: string | null,
+    amountMinor: number,
+  ): Promise<BudgetMonthSummary> {
+    const ym = toMonthYm(month);
+    validateYm(ym);
+    if (amountMinor <= 0) throw new MockIpcError('validation_error', 'move money amount must be positive cents');
+    if (!fromCategoryId && !toCategoryId) {
+      throw new MockIpcError('validation_error', 'either source or destination must be a category');
+    }
+    if (fromCategoryId && fromCategoryId === toCategoryId) {
+      throw new MockIpcError('validation_error', 'source and target categories are the same');
+    }
+    return this.runMutation(budgetId, `Move money in ${ym}`, (s, b) => {
+      const before = computeMonthSummary(s, b, ym);
+      const desired = new Map(before.categories.map((c) => [c.categoryId, c.budgetedMinor]));
+      if (fromCategoryId) {
+        if (!before.categories.some((c) => c.categoryId === fromCategoryId)) {
+          throw new MockIpcError('validation_error', 'source category not found');
+        }
+        desired.set(fromCategoryId, (desired.get(fromCategoryId) ?? 0) - amountMinor);
+      }
+      if (toCategoryId) {
+        if (!before.categories.some((c) => c.categoryId === toCategoryId)) {
+          throw new MockIpcError('validation_error', 'target category not found');
+        }
+        desired.set(toCategoryId, (desired.get(toCategoryId) ?? 0) + amountMinor);
+      }
+      this.applyDesiredBudgeted(s, b, ym, desired, 'Move money');
+      return computeMonthSummary(s, b, ym);
+    });
+  }
+
+  async assignReadyToAssign(
+    budgetId: string,
+    month: string,
+    strategy: AssignStrategy,
+    categoryIds?: string[] | null,
+    amounts?: AllocationAmountInput[] | null,
+  ): Promise<BudgetMonthSummary> {
+    const ym = toMonthYm(month);
+    validateYm(ym);
+    return this.runMutation(budgetId, `Auto-assign RTA in ${ym}`, (s, b) => {
+      const before = computeMonthSummary(s, b, ym);
+      const desired = new Map(before.categories.map((c) => [c.categoryId, c.budgetedMinor]));
+      if (strategy === 'underfunded') {
+        const targets = before.categories
+          .filter((c) => c.availableMinor < 0 && !c.isCreditCardPayment)
+          .filter((c) => !categoryIds || categoryIds.includes(c.categoryId))
+          .sort((a, x) => a.availableMinor - x.availableMinor || a.categoryId.localeCompare(x.categoryId));
+        let rtaLeft = Math.max(0, before.rtaMinor);
+        for (const t of targets) {
+          if (rtaLeft === 0) break;
+          const give = Math.min(-t.availableMinor, rtaLeft);
+          if (give > 0) {
+            desired.set(t.categoryId, t.budgetedMinor + give);
+            rtaLeft -= give;
+          }
+        }
+      } else if (strategy === 'equal_split') {
+        if (before.rtaMinor <= 0) throw new MockIpcError('validation_error', 'no positive Ready to Assign to distribute');
+        const targets = before.categories
+          .filter((c) => !c.isArchived && !c.isCreditCardPayment)
+          .filter((c) => !categoryIds || categoryIds.includes(c.categoryId))
+          .sort((a, x) => a.categoryId.localeCompare(x.categoryId));
+        if (targets.length === 0) throw new MockIpcError('validation_error', 'no eligible expense categories');
+        const base = Math.trunc(before.rtaMinor / targets.length);
+        const rem = before.rtaMinor % targets.length;
+        targets.forEach((t, i) => {
+          desired.set(t.categoryId, t.budgetedMinor + base + (i < rem ? 1 : 0));
+        });
+      } else if (strategy === 'explicit') {
+        if (!amounts) throw new MockIpcError('validation_error', 'explicit strategy requires amounts');
+        for (const item of amounts) {
+          if (item.amountMinor < 0) throw new MockIpcError('validation_error', 'assign amounts must be non-negative');
+          const cur = before.categories.find((c) => c.categoryId === item.categoryId);
+          if (!cur) throw new MockIpcError('validation_error', `category ${item.categoryId} is not a budget envelope`);
+          desired.set(item.categoryId, (desired.get(item.categoryId) ?? cur.budgetedMinor) + item.amountMinor);
+        }
+      } else {
+        throw new MockIpcError('validation_error', `unknown auto-assign strategy '${strategy}'`);
+      }
+      this.applyDesiredBudgeted(s, b, ym, desired, 'Auto-assign');
+      return computeMonthSummary(s, b, ym);
+    });
+  }
+
+  async holdForNextMonth(
+    budgetId: string,
+    month: string,
+    amountMinor: number,
+  ): Promise<BudgetMonthSummary> {
+    const ym = toMonthYm(month);
+    validateYm(ym);
+    return this.runMutation(budgetId, `Hold/release in ${ym}`, (s, b) => {
+      const before = computeMonthSummary(s, b, ym);
+      const newHeld = before.heldMinor + amountMinor;
+      if (newHeld < 0) {
+        throw new MockIpcError('validation_error', `hold reserve cannot go below 0 (current held ${before.heldMinor})`);
+      }
+      const rtaAfter = before.rtaMinor + (before.heldMinor - newHeld);
+      if (rtaAfter < 0) {
+        throw new MockIpcError('validation_error', `hold/release would drive Ready to Assign negative (${rtaAfter})`);
+      }
+      this.ensureMonthRow(s, ym).incomeHeldMinor = newHeld;
+      return computeMonthSummary(s, b, ym);
+    });
+  }
+
+  async setHold(budgetId: string, month: string, heldMinor: number): Promise<BudgetMonthSummary> {
+    const ym = toMonthYm(month);
+    validateYm(ym);
+    if (!Number.isSafeInteger(heldMinor) || heldMinor < 0) {
+      throw new MockIpcError('validation_error', 'held reserve must be non-negative integer cents');
+    }
+    return this.runMutation(budgetId, `Set hold reserve in ${ym}`, (s, b) => {
+      const before = computeMonthSummary(s, b, ym);
+      const rtaAfter = before.rtaMinor + (before.heldMinor - heldMinor);
+      if (rtaAfter < 0) {
+        throw new MockIpcError('validation_error', `hold/release would drive Ready to Assign negative (${rtaAfter})`);
+      }
+      this.ensureMonthRow(s, ym).incomeHeldMinor = heldMinor;
+      return computeMonthSummary(s, b, ym);
+    });
+  }
+
+  async copyLastMonth(budgetId: string, month: string): Promise<BudgetMonthSummary> {
+    const ym = toMonthYm(month);
+    validateYm(ym);
+    const prevYm = shiftMonth(ym, -1);
+    return this.runMutation(budgetId, `Copy last month's budget in ${ym}`, (s, b) => {
+      const prev = computeMonthSummary(s, b, prevYm);
+      const desired = new Map<string, number>();
+      for (const c of prev.categories) {
+        if (c.isCreditCardPayment) continue;
+        desired.set(c.categoryId, c.budgetedMinor);
+      }
+      this.applyDesiredBudgeted(s, b, ym, desired, 'Copy last month');
+      return computeMonthSummary(s, b, ym);
+    });
+  }
+
+  async quickFill(
+    budgetId: string,
+    month: string,
+    mode: QuickFillMode,
+    categoryIds?: string[] | null,
+  ): Promise<BudgetMonthSummary> {
+    if (mode === 'prior_month_budgeted') return this.copyLastMonth(budgetId, month);
+    if (mode === 'underfunded') return this.assignReadyToAssign(budgetId, month, 'underfunded', categoryIds);
+    if (mode === 'trailing_3_month_average') {
+      const ym = toMonthYm(month);
+      validateYm(ym);
+      return this.runMutation(budgetId, `Quick-fill budget in ${ym}`, (s, b) => {
+        const before = computeMonthSummary(s, b, ym);
+        const desired = new Map<string, number>();
+        for (const c of before.categories) {
+          if (c.isCreditCardPayment || c.isArchived) continue;
+          if (categoryIds && !categoryIds.includes(c.categoryId)) continue;
+          let spendSum = 0;
+          for (let i = 1; i <= 3; i++) {
+            const sm = computeMonthSummary(s, b, shiftMonth(ym, -i));
+            const cs = sm.categories.find((x) => x.categoryId === c.categoryId);
+            if (cs) spendSum += Math.max(0, -cs.activityMinor);
+          }
+          desired.set(c.categoryId, Math.floor((spendSum + 1) / 3));
+        }
+        this.applyDesiredBudgeted(s, b, ym, desired, 'Trailing 3-month average fill');
+        return computeMonthSummary(s, b, ym);
+      });
+    }
+    throw new MockIpcError('validation_error', `unknown quick-fill mode '${mode}'`);
+  }
+
+  async setOverspendingPolicy(
+    budgetId: string,
+    policy: OverspendingPolicy,
+    currentMonth?: string | null,
+  ): Promise<OverspendingPolicyInfo> {
+    if (policy !== 'subtract-from-next-month-to-budget' && policy !== 'rollover-negative') {
+      throw new MockIpcError('validation_error', `unknown overspending policy '${policy}'`);
+    }
+    const cur = currentMonth ? toMonthYm(currentMonth) : todayIsoDate().slice(0, 7);
+    validateYm(cur);
+    const effective = shiftMonth(cur, 1);
+    this.runMutation(budgetId, `Change overspending policy to ${policy}`, (_s, b) => {
+      const info = parsePolicyInfo(b.settingsJson);
+      const changes = info.policyChanges.filter((c) => c.month !== effective);
+      changes.push({ month: effective, policy });
+      changes.sort((a, x) => a.month.localeCompare(x.month));
+      const settings: Record<string, unknown> = {
+        overspendingPolicy: info.overspendingPolicy || 'subtract-from-next-month-to-budget',
+        policyChanges: changes,
+        pendingOverspendingPolicy: policy,
+        pendingOverspendingPolicyEffectiveMonth: effective,
+      };
+      b.settingsJson = JSON.stringify(settings);
+    });
+    return this.getOverspendingPolicy(budgetId);
+  }
+
+  async getOverspendingPolicy(budgetId: string): Promise<OverspendingPolicyInfo> {
+    return structuredClone(parsePolicyInfo(this.getBudget(budgetId).settingsJson));
+  }
+
+  // -------------------------------------------------------------------------
+  // Reports & Undo
+  // -------------------------------------------------------------------------
+
+  async getCashFlowReport(
+    budgetId: string,
+    endMonth: string,
+    months: number,
+  ): Promise<CashFlowMonthPoint[]> {
+    return structuredClone(computeCashFlowReport(this.getState(budgetId), endMonth, months));
+  }
+
+  async getSpendingByCategory(budgetId: string, month: string): Promise<CategorySpendingRow[]> {
+    return structuredClone(computeSpendingByCategory(this.getState(budgetId), toMonthYm(month)));
+  }
+
+  async listChangeBatches(budgetId: string, limit = 50): Promise<ChangeBatch[]> {
+    this.getState(budgetId);
+    const list = (this.batches.get(budgetId) ?? []).map((r) => r.batch);
+    const clamped = Math.min(500, Math.max(1, Math.trunc(limit)));
+    return structuredClone(
+      list
+        .slice()
+        .sort((a, b) => b.appliedRevision - a.appliedRevision || b.appliedAt.localeCompare(a.appliedAt))
+        .slice(0, clamped),
+    );
+  }
+
+  async undoChangeBatch(budgetId: string, batchId?: string | null): Promise<UndoResult> {
+    const budget = this.getBudget(budgetId);
+    const records = this.batches.get(budgetId) ?? [];
+    const target = batchId
+      ? records.find((r) => r.batch.id === batchId)
+      : records
+          .filter((r) => !r.batch.undoneAt)
+          .sort((a, b) => b.batch.appliedRevision - a.batch.appliedRevision)[0];
+    if (!target) throw new MockIpcError('validation_error', 'nothing to undo');
+    if (target.batch.undoneAt) {
+      throw new MockIpcError('validation_error', 'change batch was already undone');
+    }
+
+    const curState = this.getState(budgetId);
+    const curMap = flattenState(curState, budget.settingsJson);
+    for (const ch of target.changes) {
+      const current = curMap.get(ch.key) ?? null;
+      if (current !== ch.after) {
+        throw new MockIpcError(
+          'undo_conflict',
+          `cannot undo "${target.batch.description}": later changes modified the same data`,
+        );
+      }
+    }
+
+    // Apply inverse atomically.
+    const nextMap = new Map(curMap);
+    for (const ch of target.changes) {
+      if (ch.before === null) nextMap.delete(ch.key);
+      else nextMap.set(ch.key, ch.before);
+    }
+    const { state: restored, settingsJson } = unflattenState(curState, nextMap);
+    this.states.set(budgetId, restored);
+    budget.settingsJson = settingsJson;
+    budget.epochMonth = (() => {
+      const d = restored.accounts
+        .filter((a) => a.includeInBudget === 1)
+        .map((a) => a.startingBalanceDate)
+        .sort()[0];
+      return d ? d.slice(0, 7) : null;
+    })();
+    budget.revision += 1;
+    target.batch.undoneAt = nowIso();
+
+    return {
+      undoneBatchId: target.batch.id,
+      budgetId,
+      description: target.batch.description,
+      revision: budget.revision,
+    };
+  }
+
+  async getBudgetRevision(budgetId: string): Promise<number> {
+    return this.getBudget(budgetId).revision;
+  }
+}
+
+function isValidLabel(label: string): boolean {
+  return /^[A-Za-z0-9_.-]{1,64}$/.test(label.trim());
+}
+
+// Re-export parseMoneyToMinor for convenience in consumers/tests.
+export { parseMoneyToMinor };

@@ -14,9 +14,10 @@ describe('App budget selector and shell', () => {
     expect(await screen.findByRole('option', { name: 'Personal' })).toBeInTheDocument();
     expect(screen.getByText('USD', { selector: 'span' })).toBeInTheDocument();
 
-    await user.type(screen.getByLabelText('Budget name'), 'Household');
+    await user.click(screen.getByRole('button', { name: /New budget/i }));
+    await user.type(await screen.findByLabelText('Budget name'), 'Household');
     await user.selectOptions(screen.getByLabelText('Currency'), 'EUR');
-    await user.click(screen.getByRole('button', { name: /Create/i }));
+    await user.click(screen.getByRole('button', { name: /Create budget/i }));
 
     await waitFor(() => {
       expect((screen.getByLabelText('Active budget') as HTMLSelectElement).value).not.toBe(
@@ -37,20 +38,28 @@ describe('App budget selector and shell', () => {
     expect(document.documentElement.classList.contains('dark')).toBe(false);
   });
 
-  it('shows honest milestone placeholders instead of fake charts for non-M0 tabs', async () => {
+  it('navigates across real M1 budget, ledger, and report tabs without placeholders', async () => {
     const user = userEvent.setup();
-    render(<App ipc={new MockIpc()} />);
+    const ipc = new MockIpc();
+    await ipc.createAccount({
+      budgetId: 'mock-budget-personal',
+      type: 'checking',
+      name: 'Checking',
+      startingBalanceMinor: 50000,
+      startingBalanceDate: '2027-01-01',
+    });
+    render(<App ipc={ipc} />);
     await screen.findByLabelText('Active budget');
 
     await user.click(screen.getByRole('button', { name: 'Transactions' }));
-    expect(screen.getByText('Arrives in Milestone M1 & M2')).toBeInTheDocument();
-    expect(screen.queryByRole('img')).not.toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: /New transaction/i })).toBeInTheDocument();
+    expect(screen.queryByText(/Arrives in Milestone/i)).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Accounts' }));
-    expect(screen.getByText('Arrives in Milestone M1')).toBeInTheDocument();
+    expect((await screen.findAllByText('Checking')).length).toBeGreaterThan(0);
 
     await user.click(screen.getByRole('button', { name: 'Reports' }));
-    expect(screen.getByText('Arrives in Milestone M4')).toBeInTheDocument();
+    expect(await screen.findByRole('img', { name: /Cash flow/i })).toBeInTheDocument();
   });
 
   it('vault card saves secret, shows last4 badge only, checks existence and deletes', async () => {

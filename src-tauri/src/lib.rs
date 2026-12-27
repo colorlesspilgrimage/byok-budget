@@ -1,5 +1,7 @@
+pub mod budget;
 pub mod commands;
 pub mod db;
+pub mod ledger;
 pub mod secrets;
 pub mod state;
 
@@ -40,13 +42,51 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            commands::get_app_health,
-            commands::list_budgets,
-            commands::create_budget,
-            commands::secret_put_status,
-            commands::secret_has,
-            commands::secret_delete,
-            commands::unlock_vault,
+            commands::core::get_app_health,
+            commands::core::list_budgets,
+            commands::core::create_budget,
+            commands::core::secret_put_status,
+            commands::core::secret_has,
+            commands::core::secret_delete,
+            commands::core::unlock_vault,
+            commands::ledger::list_accounts,
+            commands::ledger::create_account,
+            commands::ledger::update_account,
+            commands::ledger::set_account_closed,
+            commands::ledger::delete_account,
+            commands::ledger::list_category_tree,
+            commands::ledger::create_category_group,
+            commands::ledger::update_category_group,
+            commands::ledger::create_category,
+            commands::ledger::update_category,
+            commands::ledger::delete_category,
+            commands::ledger::list_payees,
+            commands::ledger::delete_payee,
+            commands::ledger::list_transactions,
+            commands::ledger::create_transaction,
+            commands::ledger::update_transaction,
+            commands::ledger::delete_transaction,
+            commands::ledger::set_transaction_cleared,
+            commands::ledger::create_transfer,
+            commands::ledger::get_reconcile_preview,
+            commands::ledger::reconcile_account,
+            commands::ledger::unreconcile_account,
+            commands::ledger::unreconcile_transaction,
+            commands::ledger::get_budget_month,
+            commands::ledger::set_allocation,
+            commands::ledger::move_budget_money,
+            commands::ledger::assign_ready_to_assign,
+            commands::ledger::hold_for_next_month,
+            commands::ledger::set_hold,
+            commands::ledger::copy_last_month,
+            commands::ledger::quick_fill,
+            commands::ledger::set_overspending_policy,
+            commands::ledger::get_overspending_policy,
+            commands::ledger::get_cash_flow_report,
+            commands::ledger::get_spending_by_category,
+            commands::undo::list_change_batches,
+            commands::undo::undo_change_batch,
+            commands::undo::get_budget_revision,
         ])
         .run(tauri::generate_context!())
         .expect("error while running byok-budget Tauri application");
