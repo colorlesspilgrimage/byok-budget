@@ -1,0 +1,33 @@
+# cargo-audit configuration for byok-budget.
+# Each ignore below is a transitive crate pinned by an upstream dependency where the
+# patched version requires a breaking major upgrade. Reachability justifications
+# are documented in docs/SECURITY_AUDIT.md and reviewed each release.
+
+[advisories]
+ignore = [
+  # RUSTSEC-2026-0459 (libsqlite3-sys 0.30.1 / SQLite CVE-2026-119375):
+  # sqlx 0.8.6 (sqlite feature) depends on libsqlite3-sys ^0.30.1; patched >=0.39.0 requires
+  # sqlx 0.9 (breaking major upgrade, deferred post-v1.0). The advisory concerns uninitialized
+  # memory exposure in specific SQLite WAL/shm recovery paths; byok-budget opens a single
+  # local, owner-only SQLite database file (0600 umask under app_data_dir) via sqlx, never a
+  # maliciously crafted untrusted database file or shared attacker-controlled WAL.
+  "RUSTSEC-2026-0459",
+
+  # RUSTSEC-2023-0071 (rsa 0.9.10 Marvin timing sidechannel):
+  # Only referenced in Cargo.lock via sqlx-mysql (sqlx 'macros' internal unconditional dep).
+  # `cargo tree -i rsa --edges normal,build` returns nothing on Linux/Windows/macOS targets:
+  # byok-budget compiles sqlx with default-features=false and ONLY features ["runtime-tokio-rustls",
+  # "sqlite", "migrate", "macros", "chrono"]. The MySQL backend and RSA crate are NOT compiled
+  # into the binary, and the app never performs RSA private-key operations over the network.
+  "RUSTSEC-2023-0071",
+
+  # RUSTSEC-2026-0724 (zbus 4.4.0 and 5.19.0 unknown D-Bus header field disconnect):
+  # zbus 4.4.0 is pulled by keyring 3.6.3 -> secret-service 4.0.0, and zbus 5.19.0 by
+  # tauri-plugin-opener 2.7.3 / tauri-plugin-notification 2.8.1. Patched >=6.9.0 is a breaking
+  # semver major that upstream plugins/keyring do not yet require (tauri-plugin-notification
+  # already pulls notify-rust -> zbus 6.9.0 for actual notification delivery, while zbus 5.x
+  # is opener's startup D-Bus path). Impact requires a malicious message on the user's own
+  # local session D-Bus bus and causes at worst local D-Bus disconnect (DoS of local IPC),
+  # not code execution, data exfiltration, or budget DB corruption.
+  "RUSTSEC-2026-0724",
+]
