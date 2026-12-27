@@ -16,6 +16,8 @@ import { UndoHistoryPanel } from './components/ledger/UndoHistoryPanel';
 import { ReportsView } from './components/reports/ReportsView';
 import { ImportWizard } from './components/import/ImportWizard';
 import { RulesPage } from './components/rules/RulesPage';
+import { AiReviewPage } from './components/AiReviewPage';
+import { AiSettingsPage } from './components/ai/AiSettingsPage';
 
 const TAB_TITLES: Record<TabId, string> = {
   budget: 'Budget',
@@ -24,6 +26,8 @@ const TAB_TITLES: Record<TabId, string> = {
   import: 'Import',
   rules: 'Rules',
   reports: 'Reports',
+  'ai-review': 'AI Review',
+  'ai-settings': 'AI Settings',
   settings: 'Settings',
 };
 
@@ -268,6 +272,21 @@ export function App({ ipc = getDefaultIpc() }: { ipc?: IpcBridge }) {
 
           {activeTab === 'rules' && activeBudgetId && (
             <RulesPage ipc={ipc} budgetId={activeBudgetId} currencyCode={currencyCode} />
+          )}
+
+          {activeTab === 'ai-review' && (
+            <AiReviewPage
+              ipc={ipc}
+              budgetId={activeBudgetId || null}
+              onDataChanged={() => {
+                setBudgetRefreshKey((k) => k + 1);
+                setLedgerRefreshKey((k) => k + 1);
+              }}
+            />
+          )}
+
+          {activeTab === 'ai-settings' && (
+            <AiSettingsPage ipc={ipc} budgetId={activeBudgetId || null} />
           )}
 
           {activeTab === 'settings' && (

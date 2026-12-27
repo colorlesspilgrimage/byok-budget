@@ -202,6 +202,11 @@ export interface TransactionRow {
   userEditedFieldsJson: string;
   sourceDeletedAt: string | null;
   reviewStatus: string;
+  suggestedCategoryId?: string | null;
+  suggestedPayee?: string | null;
+  aiConfidence?: number | null;
+  aiDismissed?: number;
+  aiSuggestedAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -700,4 +705,227 @@ export function isDemoBudget(budget: Pick<Budget, 'settingsJson'> | null | undef
   } catch {
     return false;
   }
+}
+
+// ---------------------------------------------------------------------------
+// M3: BYOK AI settings, providers, jobs, suggestions, and usage
+// ---------------------------------------------------------------------------
+
+export interface TransactionRowAiFields {
+  suggestedCategoryId: string | null;
+  suggestedPayee: string | null;
+  aiConfidence: number | null;
+  aiDismissed: number;
+  aiSuggestedAt: string | null;
+}
+
+export type AiProviderKind = 'openai' | 'anthropic' | 'openai_compatible';
+
+export interface AiSettings {
+  enabled: boolean;
+  localOnlyMode: boolean;
+  categorizeEnabled: boolean;
+  autoApplyEnabled: boolean;
+  autoApplyThreshold: number;
+  monthlyCostCapMicros: number | null;
+  allowAmountRounding: boolean;
+  defaultMaxConcurrencyCloud: number;
+  defaultMaxConcurrencyLocal: number;
+  defaultProviderId: string | null;
+  defaultModel: string | null;
+}
+
+export interface AiSettingsPatch {
+  enabled?: boolean;
+  localOnlyMode?: boolean;
+  categorizeEnabled?: boolean;
+  autoApplyEnabled?: boolean;
+  autoApplyThreshold?: number;
+  monthlyCostCapMicros?: number | null;
+  allowAmountRounding?: boolean;
+  defaultMaxConcurrencyCloud?: number;
+  defaultMaxConcurrencyLocal?: number;
+  defaultProviderId?: string | null;
+  defaultModel?: string | null;
+}
+
+export interface AiProviderView {
+  id: string;
+  kind: AiProviderKind;
+  name: string;
+  baseUrl: string;
+  allowPrivateNetwork: boolean;
+  contextWindow: number;
+  hasKey: boolean;
+  keyLast4: string | null;
+  capabilities: Record<string, unknown> | null;
+  probedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UpsertProviderInput {
+  id?: string | null;
+  kind: AiProviderKind;
+  name: string;
+  baseUrl?: string | null;
+  allowPrivateNetwork?: boolean | null;
+  contextWindow?: number | null;
+}
+
+export interface ApiKeyStatus {
+  hasKey: boolean;
+  keyLast4: string | null;
+}
+
+export interface ProbeOptions {
+  runInferenceTest?: boolean;
+}
+
+export interface ProbeResult {
+  reachable: boolean;
+  modelsFound: string[];
+  supportsStructuredOutput: boolean;
+  supportsTools: boolean;
+  supportsVision: boolean;
+  latencyMs: number;
+  detail: string;
+}
+
+export type AiRoutingTask = 'categorize' | 'merchant_clean' | 'budget_plan' | 'chat' | 'csv_map';
+
+export interface AiRouteEntry {
+  task: string;
+  providerId: string | null;
+  model: string | null;
+  source: 'override' | 'default' | 'unrouted' | string;
+}
+
+export interface AiRoutingView {
+  defaultProviderId: string | null;
+  defaultModel: string | null;
+  routes: AiRouteEntry[];
+}
+
+export interface PrivacyScopeView {
+  providerId: string;
+  excludedAccountIds: string[];
+  includeRealMerchants: boolean;
+  includeMemosCategorize: boolean;
+  roundAmounts: boolean;
+}
+
+export interface PreviewEgressInput {
+  providerId: string;
+  model?: string | null;
+  budgetId?: string | null;
+  transactionIds?: string[] | null;
+  limit?: number | null;
+}
+
+export interface EgressPreviewResult {
+  endpoint: string;
+  method: string;
+  model: string;
+  bodyJson: string;
+  estimatedPromptTokens: number;
+  estimatedCompletionTokens: number;
+  estimatedCostMicros: number;
+  includedTransactionCount: number;
+  isLocal: boolean;
+}
+
+export interface CategorizeRunOptions {
+  transactionIds?: string[] | null;
+  limit?: number | null;
+  batchSize?: number | null;
+  lane?: 'interactive' | 'background' | null;
+}
+
+export interface AiJobRow {
+  id: string;
+  budgetId: string | null;
+  kind: string;
+  lane: 'interactive' | 'background' | string;
+  status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | string;
+  payloadJson: string;
+  resultJson: string | null;
+  progressDone: number;
+  progressTotal: number;
+  attempts: number;
+  maxAttempts: number;
+  runAfter: string;
+  lastError: string | null;
+  cancelRequested: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AiSuggestionItem {
+  id: string;
+  budgetId: string;
+  accountId: string;
+  accountName: string;
+  accountType: string;
+  postedDate: string;
+  amountMinor: number;
+  rawPayee: string;
+  payeeDisplay: string | null;
+  memo: string;
+  categoryId: string | null;
+  currentCategoryName: string | null;
+  suggestedCategoryId: string | null;
+  suggestedCategoryName: string | null;
+  suggestedPayee: string | null;
+  aiConfidence: number | null;
+  aiSuggestedAt: string | null;
+  reviewStatus: string;
+}
+
+export interface AiReviewCounts {
+  eligibleCount: number;
+  suggestionCount: number;
+  dismissedCount: number;
+}
+
+export interface AcceptSuggestionsInput {
+  budgetId: string;
+  transactionIds: string[];
+  applyCleanedPayee?: boolean | null;
+  categoryOverrides?: Record<string, string> | null;
+}
+
+export interface AcceptSuggestionsResult {
+  acceptedCount: number;
+  skippedCount: number;
+  changeBatchId: string | null;
+}
+
+export interface UsageEventRow {
+  id: string;
+  providerId: string | null;
+  model: string;
+  task: string;
+  promptTokens: number;
+  completionTokens: number;
+  estimatedCostMicros: number;
+  itemCount: number;
+  durationMs: number;
+  status: string;
+  isLocal: number;
+  createdAt: string;
+}
+
+export interface AiUsageSummary {
+  monthSpendMicros: number;
+  monthlyCostCapMicros: number | null;
+  recent: UsageEventRow[];
+}
+
+export interface ModelPrice {
+  providerId: string;
+  model: string;
+  inputPerMillionMicros: number;
+  outputPerMillionMicros: number;
+  updatedAt: string;
 }

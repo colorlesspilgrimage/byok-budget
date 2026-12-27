@@ -1,0 +1,1163 @@
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::ai::categorize::{
+    accept_suggestions_tx, list_suggestions, reject_suggestions_tx, reset_dismissals_tx,
+    review_counts, AcceptSuggestionsInput, AcceptSuggestionsResult, AiReviewCounts,
+    AiSuggestionItem, CategorizeRunOptions,
+};
+use crate::ai::pricing::{list_model_prices, ModelPrice};
+use crate::ai::privacy::{
+    build_categorization_prompt, load_category_prompt_entries, load_privacy_scope, AccountAliasRow,
+    PrivacyScope,
+};
+use crate::ai::ssrf::{
+    is_loopback_host_literal, validate_base_url_syntax, validate_llm_base_url_with_options,
+};
+use crate::ai::store::{
+    build_gateway_with_explicit_key, estimate_batch_cost_micros, get_provider_row,
+    list_provider_rows, load_settings, month_non_local_spend_micros, resolve_route,
+    update_settings, AiProviderRow, AiProviderView, AiSettings, AiSettingsPatch,
+};
+use crate::ai::{api_key_secret_name, AiError, ProbeOptions, ProbeResult};
+use crate::jobs::{get_job, list_jobs, JobRow};
+use crate::ledger::{new_id, now_iso};
+use crate::state::AppState;
+
+use super::core::CommandError;
+
+const ROUTING_TASKS: [&str; 5] = [
+    "categorize",
+    "merchant_clean",
+    "budget_plan",
+    "chat",
+    "csv_map",
+];
+
+fn default_base_url(kind: &str) -> &'static str {
+    match kind {
+        "openai" => "https://api.openai.com/v1",
+        "anthropic" => "https://api.anthropic.com",
+        _ => "http://127.0.0.1:11434/v1",
+    }
+}
+
+fn compute_key_last4(key: &str) -> String {
+    let chars: Vec<char> = key.chars().collect();
+    let start = chars.len().saturating_sub(4);
+    chars[start..].iter().collect()
+}
+
+async fn provider_view(state: &AppState, row: &AiProviderRow) -> Result<AiProviderView, AiError> {
+    let has_key = state
+        .secrets
+        .store()
+        .has_secret(&api_key_secret_name(&row.id))?
+        || row.key_last4.is_some();
+    Ok(AiProviderView::from_row(row, has_key))
+}
+
+// ---------------------------------------------------------------------------
+// Settings
+// ---------------------------------------------------------------------------
+
+pub async fn ai_get_settings_inner(state: &AppState) -> Result<AiSettings, CommandError> {
+    Ok(load_settings(state.db.pool()).await?)
+}
+
+pub async fn ai_update_settings_inner(
+    state: &AppState,
+    patch: AiSettingsPatch,
+) -> Result<AiSettings, CommandError> {
+    let updated = update_settings(state.db.pool(), patch).await?;
+    state.jobs.wake();
+    Ok(updated)
+}
+
+// ---------------------------------------------------------------------------
+// Providers + API keys
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpsertProviderInput {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub kind: String,
+    pub name: String,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    #[serde(default)]
+    pub allow_private_network: Option<bool>,
+    #[serde(default)]
+    pub context_window: Option<i64>,
+}
+
+pub async fn ai_list_providers_inner(
+    state: &AppState,
+) -> Result<Vec<AiProviderView>, CommandError> {
+    let rows = list_provider_rows(state.db.pool()).await?;
+    let mut out = Vec::with_capacity(rows.len());
+    for r in &rows {
+        out.push(provider_view(state, r).await?);
+    }
+    Ok(out)
+}
+
+pub async fn ai_upsert_provider_inner(
+    state: &AppState,
+    input: UpsertProviderInput,
+) -> Result<AiProviderView, CommandError> {
+    if !matches!(
+        input.kind.as_str(),
+        "openai" | "anthropic" | "openai_compatible"
+    ) {
+        return Err(
+            AiError::Config("kind must be openai, anthropic, or openai_compatible".into()).into(),
+        );
+    }
+    let name = input.name.trim().to_string();
+    if name.is_empty() {
+        return Err(AiError::Config("provider name must not be empty".into()).into());
+    }
+    let raw_base = input
+        .base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| default_base_url(&input.kind).to_string());
+    let (_, normalized) = validate_base_url_syntax(&raw_base)?;
+
+    let context_window = input
+        .context_window
+        .unwrap_or(32_768)
+        .clamp(1024, 2_000_000);
+    let allow_private = i64::from(input.allow_private_network.unwrap_or(false));
+    let pool = state.db.pool();
+    let now = now_iso();
+
+    let existing_id: Option<String> = match &input.id {
+        Some(id) => {
+            let found: Option<String> =
+                sqlx::query_scalar("SELECT id FROM ai_providers WHERE id = ?1")
+                    .bind(id)
+                    .fetch_optional(pool)
+                    .await?;
+            found
+        }
+        None => None,
+    };
+
+    let id = existing_id.clone().unwrap_or_else(new_id);
+    if input.id.is_some() && existing_id.is_none() {
+        // Insert with explicit ID (tests or deterministic setup).
+        sqlx::query(
+            "INSERT INTO ai_providers (id, kind, name, base_url, allow_private_network, context_window, created_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+        )
+        .bind(&id)
+        .bind(&input.kind)
+        .bind(&name)
+        .bind(&normalized)
+        .bind(allow_private)
+        .bind(context_window)
+        .bind(&now)
+        .execute(pool)
+        .await?;
+    } else if existing_id.is_some() {
+        sqlx::query(
+            "UPDATE ai_providers SET kind = ?2, name = ?3, base_url = ?4, allow_private_network = ?5, context_window = ?6, updated_at = ?7 WHERE id = ?1",
+        )
+        .bind(&id)
+        .bind(&input.kind)
+        .bind(&name)
+        .bind(&normalized)
+        .bind(allow_private)
+        .bind(context_window)
+        .bind(&now)
+        .execute(pool)
+        .await?;
+    } else {
+        sqlx::query(
+            "INSERT INTO ai_providers (id, kind, name, base_url, allow_private_network, context_window, created_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+        )
+        .bind(&id)
+        .bind(&input.kind)
+        .bind(&name)
+        .bind(&normalized)
+        .bind(allow_private)
+        .bind(context_window)
+        .bind(&now)
+        .execute(pool)
+        .await?;
+    }
+
+    let row = get_provider_row(pool, &id)
+        .await?
+        .expect("provider just written");
+    Ok(provider_view(state, &row).await?)
+}
+
+pub async fn ai_delete_provider_inner(
+    state: &AppState,
+    provider_id: &str,
+) -> Result<(), CommandError> {
+    let _ = state
+        .secrets
+        .store()
+        .delete_secret(&api_key_secret_name(provider_id));
+    let mut tx = state.db.pool().begin().await?;
+    sqlx::query("DELETE FROM ai_routing WHERE provider_id = ?1")
+        .bind(provider_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM ai_privacy_scopes WHERE provider_id = ?1")
+        .bind(provider_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE ai_settings SET default_provider_id = NULL WHERE default_provider_id = ?1")
+        .bind(provider_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM ai_providers WHERE id = ?1")
+        .bind(provider_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApiKeyStatus {
+    pub has_key: bool,
+    pub key_last4: Option<String>,
+}
+
+pub async fn ai_save_api_key_inner(
+    state: &AppState,
+    provider_id: &str,
+    api_key: &str,
+) -> Result<ApiKeyStatus, CommandError> {
+    let pool = state.db.pool();
+    let row = get_provider_row(pool, provider_id)
+        .await?
+        .ok_or_else(|| AiError::Config("provider not found".into()))?;
+    let trimmed = api_key.trim();
+
+    if trimmed.is_empty() {
+        // Empty keys are allowed ONLY for loopback openai_compatible local servers.
+        let (url, _) = validate_base_url_syntax(&row.base_url)?;
+        let loopback = is_loopback_host_literal(url.host_str().unwrap_or(""));
+        if row.kind != "openai_compatible" || !loopback {
+            return Err(AiError::Config(
+                "an API key is required (empty key is only allowed for loopback OpenAI-compatible endpoints)"
+                    .into(),
+            )
+            .into());
+        }
+        state
+            .secrets
+            .store()
+            .delete_secret(&api_key_secret_name(provider_id))?;
+        sqlx::query("UPDATE ai_providers SET key_last4 = NULL, updated_at = ?1 WHERE id = ?2")
+            .bind(now_iso())
+            .bind(provider_id)
+            .execute(pool)
+            .await?;
+        return Ok(ApiKeyStatus {
+            has_key: false,
+            key_last4: None,
+        });
+    }
+
+    if trimmed.len() > 16 * 1024 {
+        return Err(AiError::Config("API key exceeds 16 KiB limit".into()).into());
+    }
+    state
+        .secrets
+        .store()
+        .set_secret(&api_key_secret_name(provider_id), trimmed)?;
+    let last4 = compute_key_last4(trimmed);
+    sqlx::query("UPDATE ai_providers SET key_last4 = ?1, updated_at = ?2 WHERE id = ?3")
+        .bind(&last4)
+        .bind(now_iso())
+        .bind(provider_id)
+        .execute(pool)
+        .await?;
+    Ok(ApiKeyStatus {
+        has_key: true,
+        key_last4: Some(last4),
+    })
+}
+
+pub async fn ai_clear_api_key_inner(
+    state: &AppState,
+    provider_id: &str,
+) -> Result<ApiKeyStatus, CommandError> {
+    state
+        .secrets
+        .store()
+        .delete_secret(&api_key_secret_name(provider_id))?;
+    sqlx::query("UPDATE ai_providers SET key_last4 = NULL, updated_at = ?1 WHERE id = ?2")
+        .bind(now_iso())
+        .bind(provider_id)
+        .execute(state.db.pool())
+        .await?;
+    Ok(ApiKeyStatus {
+        has_key: false,
+        key_last4: None,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Probe (explicit user click allowed even when master switch is OFF)
+// ---------------------------------------------------------------------------
+
+pub async fn ai_probe_provider_inner(
+    state: &AppState,
+    provider_id: &str,
+    model: Option<String>,
+    opts: Option<ProbeOptions>,
+) -> Result<ProbeResult, CommandError> {
+    let pool = state.db.pool();
+    let row = get_provider_row(pool, provider_id)
+        .await?
+        .ok_or_else(|| AiError::Config("provider not found".into()))?;
+    let opts = opts.unwrap_or_default();
+    let probe_model = model
+        .filter(|m| !m.trim().is_empty())
+        .or_else(|| {
+            row.capabilities_json
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                .and_then(|v| {
+                    v.get("probeModel")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
+        })
+        .unwrap_or_else(|| match row.kind.as_str() {
+            "openai" => "gpt-4o-mini".to_string(),
+            "anthropic" => "claude-3-5-haiku-latest".to_string(),
+            _ => "llama3.1".to_string(),
+        });
+
+    let settings = load_settings(pool).await?;
+    let endpoint = validate_llm_base_url_with_options(
+        &row.base_url,
+        row.allow_private_network != 0,
+        settings.local_only_mode,
+    )
+    .await?;
+
+    let stored_key = state
+        .secrets
+        .store()
+        .get_secret(&api_key_secret_name(provider_id))?
+        .filter(|k| !k.is_empty());
+    let api_key = opts
+        .api_key
+        .clone()
+        .filter(|k| !k.is_empty())
+        .or(stored_key);
+
+    // For probe without master switch, construct gateway directly (bypass master switch intentionally).
+    let built =
+        build_gateway_with_explicit_key(&row, &probe_model, endpoint.clone(), api_key, pool)?;
+    let result = built.gateway.probe(opts).await?;
+    let mut caps = row
+        .capabilities_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .filter(|v| v.is_object())
+        .unwrap_or_else(|| json!({}));
+    caps["reachable"] = json!(result.reachable);
+    caps["supportsStructuredOutput"] = json!(result.supports_structured_output);
+    caps["supportsTools"] = json!(result.supports_tools);
+    caps["supportsVision"] = json!(result.supports_vision);
+    caps["probeModel"] = json!(probe_model);
+    caps["modelsFound"] = json!(result.models_found.iter().take(200).collect::<Vec<_>>());
+    sqlx::query("UPDATE ai_providers SET capabilities_json = ?1, probed_at = ?2, updated_at = ?3 WHERE id = ?4")
+        .bind(caps.to_string())
+        .bind(now_iso())
+        .bind(now_iso())
+        .bind(provider_id)
+        .execute(pool)
+        .await?;
+    Ok(result)
+}
+
+// ---------------------------------------------------------------------------
+// Routing
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiRouteEntry {
+    pub task: String,
+    pub provider_id: Option<String>,
+    pub model: Option<String>,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiRoutingView {
+    pub default_provider_id: Option<String>,
+    pub default_model: Option<String>,
+    pub routes: Vec<AiRouteEntry>,
+}
+
+pub async fn ai_get_routing_inner(state: &AppState) -> Result<AiRoutingView, CommandError> {
+    let pool = state.db.pool();
+    let settings = load_settings(pool).await?;
+    let mut routes = Vec::with_capacity(ROUTING_TASKS.len());
+    for task in ROUTING_TASKS {
+        let explicit: Option<(String, String)> =
+            sqlx::query_as("SELECT provider_id, model FROM ai_routing WHERE task = ?1")
+                .bind(task)
+                .fetch_optional(pool)
+                .await?;
+        if let Some((pid, model)) = explicit {
+            routes.push(AiRouteEntry {
+                task: task.to_string(),
+                provider_id: Some(pid),
+                model: Some(model),
+                source: "override".to_string(),
+            });
+        } else if let (Some(pid), Some(model)) =
+            (&settings.default_provider_id, &settings.default_model)
+        {
+            routes.push(AiRouteEntry {
+                task: task.to_string(),
+                provider_id: Some(pid.clone()),
+                model: Some(model.clone()),
+                source: "default".to_string(),
+            });
+        } else {
+            routes.push(AiRouteEntry {
+                task: task.to_string(),
+                provider_id: None,
+                model: None,
+                source: "unrouted".to_string(),
+            });
+        }
+    }
+    Ok(AiRoutingView {
+        default_provider_id: settings.default_provider_id,
+        default_model: settings.default_model,
+        routes,
+    })
+}
+
+pub async fn ai_set_routing_inner(
+    state: &AppState,
+    task: &str,
+    provider_id: Option<String>,
+    model: Option<String>,
+) -> Result<AiRoutingView, CommandError> {
+    if !ROUTING_TASKS.contains(&task) {
+        return Err(AiError::Config(format!("invalid routing task '{task}'")).into());
+    }
+    let pool = state.db.pool();
+    match provider_id {
+        Some(pid) => {
+            if get_provider_row(pool, &pid).await?.is_none() {
+                return Err(AiError::Config(format!("provider {pid} not found")).into());
+            }
+            let m = model.unwrap_or_default().trim().to_string();
+            if m.is_empty() {
+                return Err(AiError::Config("route model must not be empty".into()).into());
+            }
+            sqlx::query(
+                "INSERT INTO ai_routing (task, provider_id, model, updated_at) VALUES (?1, ?2, ?3, ?4) \
+                 ON CONFLICT(task) DO UPDATE SET provider_id = excluded.provider_id, model = excluded.model, updated_at = excluded.updated_at",
+            )
+            .bind(task)
+            .bind(pid)
+            .bind(m)
+            .bind(now_iso())
+            .execute(pool)
+            .await?;
+        }
+        None => {
+            sqlx::query("DELETE FROM ai_routing WHERE task = ?1")
+                .bind(task)
+                .execute(pool)
+                .await?;
+        }
+    }
+    ai_get_routing_inner(state).await
+}
+
+// ---------------------------------------------------------------------------
+// Privacy scopes + egress preview
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrivacyScopeView {
+    pub provider_id: String,
+    pub excluded_account_ids: Vec<String>,
+    pub include_real_merchants: bool,
+    pub include_memos_categorize: bool,
+    pub round_amounts: bool,
+}
+
+pub async fn ai_get_privacy_scopes_inner(
+    state: &AppState,
+    provider_id: &str,
+) -> Result<PrivacyScopeView, CommandError> {
+    let scope = load_privacy_scope(state.db.pool(), provider_id).await?;
+    Ok(scope_to_view(provider_id, &scope))
+}
+
+fn scope_to_view(provider_id: &str, scope: &PrivacyScope) -> PrivacyScopeView {
+    PrivacyScopeView {
+        provider_id: provider_id.to_string(),
+        excluded_account_ids: scope.excluded_account_ids.clone(),
+        include_real_merchants: scope.include_real_merchants,
+        include_memos_categorize: scope.include_memos_categorize,
+        round_amounts: scope.round_amounts,
+    }
+}
+
+pub async fn ai_set_privacy_scopes_inner(
+    state: &AppState,
+    scope: PrivacyScopeView,
+) -> Result<PrivacyScopeView, CommandError> {
+    if get_provider_row(state.db.pool(), &scope.provider_id)
+        .await?
+        .is_none()
+    {
+        return Err(AiError::Config("provider not found".into()).into());
+    }
+    let ex_json =
+        serde_json::to_string(&scope.excluded_account_ids).unwrap_or_else(|_| "[]".into());
+    sqlx::query(
+        "INSERT INTO ai_privacy_scopes (provider_id, excluded_account_ids_json, include_real_merchants, include_memos_categorize, round_amounts) \
+         VALUES (?1, ?2, ?3, ?4, ?5) \
+         ON CONFLICT(provider_id) DO UPDATE SET excluded_account_ids_json = excluded.excluded_account_ids_json, \
+         include_real_merchants = excluded.include_real_merchants, include_memos_categorize = excluded.include_memos_categorize, \
+         round_amounts = excluded.round_amounts",
+    )
+    .bind(&scope.provider_id)
+    .bind(ex_json)
+    .bind(i64::from(scope.include_real_merchants))
+    .bind(i64::from(scope.include_memos_categorize))
+    .bind(i64::from(scope.round_amounts))
+    .execute(state.db.pool())
+    .await?;
+    Ok(scope)
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewEgressInput {
+    pub provider_id: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub budget_id: Option<String>,
+    #[serde(default)]
+    pub transaction_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EgressPreviewResult {
+    pub endpoint: String,
+    pub method: String,
+    pub model: String,
+    pub body_json: String,
+    pub estimated_prompt_tokens: u32,
+    pub estimated_completion_tokens: u32,
+    pub estimated_cost_micros: i64,
+    pub included_transaction_count: usize,
+    pub is_local: bool,
+}
+
+pub async fn ai_preview_egress_inner(
+    state: &AppState,
+    input: PreviewEgressInput,
+) -> Result<EgressPreviewResult, CommandError> {
+    let pool = state.db.pool();
+    let row = get_provider_row(pool, &input.provider_id)
+        .await?
+        .ok_or_else(|| AiError::Config("provider not found".into()))?;
+    let settings = load_settings(pool).await?;
+    let route = resolve_route(pool, "categorize").await?;
+    let model = input
+        .model
+        .filter(|m| !m.trim().is_empty())
+        .or_else(|| {
+            route.as_ref().and_then(|r| {
+                if r.provider_id == row.id {
+                    Some(r.model.clone())
+                } else {
+                    None
+                }
+            })
+        })
+        .unwrap_or_else(|| "gpt-4o-mini".to_string());
+
+    // Validate endpoint (no HTTP request is sent).
+    let endpoint = validate_llm_base_url_with_options(
+        &row.base_url,
+        row.allow_private_network != 0,
+        settings.local_only_mode,
+    )
+    .await?;
+
+    let budget_id = match input.budget_id {
+        Some(b) => b,
+        None => sqlx::query_scalar::<_, String>(
+            "SELECT id FROM budgets ORDER BY created_at ASC LIMIT 1",
+        )
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(|| AiError::Config("no budget exists to preview".into()))?,
+    };
+
+    let scope = load_privacy_scope(pool, &row.id).await?;
+    let uncat: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM categories WHERE budget_id = ?1 AND name = 'Uncategorized' AND is_income = 0 AND is_credit_card_payment = 0 LIMIT 1",
+    )
+    .bind(&budget_id)
+    .fetch_optional(pool)
+    .await?;
+
+    let mut qb = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+        "SELECT t.id, t.budget_id, t.account_id, t.posted_date, t.amount_minor, t.payee_id, t.raw_payee, \
+         t.normalized_payee, t.memo, t.category_id, t.user_edited_fields_json, t.updated_at, \
+         a.type AS account_type, a.is_closed AS account_closed \
+         FROM transactions t JOIN accounts a ON a.id = t.account_id \
+         WHERE t.budget_id = ",
+    );
+    qb.push_bind(budget_id.clone());
+    qb.push(" AND t.source_deleted_at IS NULL AND t.transfer_pair_id IS NULL AND a.is_closed = 0");
+    if let Some(ids) = &input.transaction_ids {
+        qb.push(" AND t.id IN (");
+        for (i, id) in ids.iter().enumerate() {
+            if i > 0 {
+                qb.push(", ");
+            }
+            qb.push_bind(id.clone());
+        }
+        qb.push(")");
+    } else {
+        qb.push(" AND (t.category_id IS NULL");
+        if let Some(uc) = &uncat {
+            qb.push(" OR t.category_id = ");
+            qb.push_bind(uc.clone());
+        }
+        qb.push(")");
+    }
+    qb.push(" ORDER BY t.posted_date ASC LIMIT ");
+    qb.push_bind(input.limit.unwrap_or(10).clamp(1, 25));
+    let rows = qb
+        .build_query_as::<crate::ai::privacy::CandidateBatchRow>()
+        .fetch_all(pool)
+        .await?;
+
+    let accounts = sqlx::query_as::<_, AccountAliasRow>(
+        "SELECT id, is_closed FROM accounts WHERE budget_id = ?1 ORDER BY id ASC",
+    )
+    .bind(&budget_id)
+    .fetch_all(pool)
+    .await?;
+    let categories = load_category_prompt_entries(pool, &budget_id).await?;
+    let built = build_categorization_prompt(
+        &rows,
+        &accounts,
+        &categories,
+        &scope,
+        settings.allow_amount_rounding,
+    );
+
+    let (body, full_endpoint) = match row.kind.as_str() {
+        "anthropic" => {
+            let schema = crate::ai::schema::categorization_schema();
+            let tool_name = "structured_categorize";
+            let b = json!({
+                "model": model,
+                "max_tokens": 2048,
+                "system": built.system_prompt,
+                "messages": [{ "role": "user", "content": crate::ai::privacy::untrusted_user_message(&built.untrusted_payload) }],
+                "tools": [{ "name": tool_name, "description": "Return structured categories", "input_schema": schema }],
+                "tool_choice": { "type": "tool", "name": tool_name }
+            });
+            (
+                b,
+                format!(
+                    "{}/messages",
+                    crate::ai::gateway::anthropic_v1_base(&endpoint.normalized_url)
+                ),
+            )
+        }
+        _ => {
+            let strict = row.kind == "openai";
+            let body = crate::ai::gateway::build_structured_body(
+                &row.kind,
+                &model,
+                "categorize",
+                &built.system_prompt,
+                &built.untrusted_payload,
+                2048,
+                if strict { "json_schema" } else { "json_object" },
+                !strict,
+            );
+            (
+                body,
+                format!(
+                    "{}/chat/completions",
+                    endpoint.normalized_url.trim_end_matches('/')
+                ),
+            )
+        }
+    };
+
+    let pretty = serde_json::to_string_pretty(&body).unwrap_or_else(|_| "{}".to_string());
+    // Safety guarantee: egress preview never leaks the stored API key in body/endpoint.
+    if let Some(key) = state
+        .secrets
+        .store()
+        .get_secret(&api_key_secret_name(&row.id))?
+        .filter(|k| !k.is_empty())
+    {
+        if pretty.contains(&key) || full_endpoint.contains(&key) {
+            return Err(AiError::Config(
+                "internal error: API key leaked into egress preview".into(),
+            )
+            .into());
+        }
+    }
+
+    let est_comp = (built.included_row_ids.len() as u32).saturating_mul(80);
+    let est_cost = estimate_batch_cost_micros(
+        pool,
+        &row.id,
+        &row.kind,
+        &model,
+        built.estimated_prompt_tokens,
+        est_comp,
+        endpoint.is_local,
+    )
+    .await?;
+
+    Ok(EgressPreviewResult {
+        endpoint: full_endpoint,
+        method: "POST".to_string(),
+        model,
+        body_json: pretty,
+        estimated_prompt_tokens: built.estimated_prompt_tokens,
+        estimated_completion_tokens: est_comp,
+        estimated_cost_micros: est_cost,
+        included_transaction_count: built.included_row_ids.len(),
+        is_local: endpoint.is_local,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Jobs
+// ---------------------------------------------------------------------------
+
+pub async fn ai_enqueue_categorize_job_inner(
+    state: &AppState,
+    budget_id: &str,
+    options: Option<CategorizeRunOptions>,
+) -> Result<JobRow, CommandError> {
+    let settings = load_settings(state.db.pool()).await?;
+    if !settings.enabled {
+        return Err(AiError::Disabled.into());
+    }
+    let opts = options.unwrap_or_default();
+    let lane = opts
+        .lane
+        .clone()
+        .unwrap_or_else(|| crate::jobs::LANE_INTERACTIVE.to_string());
+    let payload = serde_json::to_value(&opts).unwrap_or_else(|_| json!({}));
+    state
+        .jobs
+        .enqueue(
+            crate::jobs::JOB_KIND_CATEGORIZE,
+            Some(budget_id),
+            &lane,
+            payload,
+        )
+        .await
+        .map_err(CommandError::from)
+}
+
+pub async fn ai_list_jobs_inner(
+    state: &AppState,
+    budget_id: Option<String>,
+    limit: Option<i64>,
+) -> Result<Vec<JobRow>, CommandError> {
+    Ok(list_jobs(state.db.pool(), budget_id.as_deref(), limit.unwrap_or(50)).await?)
+}
+
+pub async fn ai_get_job_inner(state: &AppState, job_id: &str) -> Result<JobRow, CommandError> {
+    Ok(get_job(state.db.pool(), job_id).await?)
+}
+
+pub async fn ai_cancel_job_inner(state: &AppState, job_id: &str) -> Result<JobRow, CommandError> {
+    Ok(state.jobs.cancel(job_id).await?)
+}
+
+// ---------------------------------------------------------------------------
+// Suggestions + accept/reject
+// ---------------------------------------------------------------------------
+
+pub async fn ai_list_suggestions_inner(
+    state: &AppState,
+    budget_id: &str,
+    limit: Option<i64>,
+) -> Result<Vec<AiSuggestionItem>, CommandError> {
+    Ok(list_suggestions(state.db.pool(), budget_id, limit.unwrap_or(200)).await?)
+}
+
+pub async fn ai_review_counts_inner(
+    state: &AppState,
+    budget_id: &str,
+) -> Result<AiReviewCounts, CommandError> {
+    let target = crate::ai::categorize::resolve_categorize_target(state.db.pool()).await?;
+    Ok(review_counts(
+        state.db.pool(),
+        budget_id,
+        target.as_ref().map(|t| t.0.as_str()),
+    )
+    .await?)
+}
+
+pub async fn ai_accept_suggestions_inner(
+    state: &AppState,
+    input: AcceptSuggestionsInput,
+) -> Result<AcceptSuggestionsResult, CommandError> {
+    Ok(accept_suggestions_tx(state.db.pool(), &input).await?)
+}
+
+pub async fn ai_reject_suggestions_inner(
+    state: &AppState,
+    budget_id: &str,
+    transaction_ids: Vec<String>,
+) -> Result<i64, CommandError> {
+    Ok(reject_suggestions_tx(state.db.pool(), budget_id, &transaction_ids).await?)
+}
+
+pub async fn ai_reset_dismissals_inner(
+    state: &AppState,
+    budget_id: &str,
+) -> Result<i64, CommandError> {
+    Ok(reset_dismissals_tx(state.db.pool(), budget_id).await?)
+}
+
+// ---------------------------------------------------------------------------
+// Usage summary + model prices
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageEventRow {
+    pub id: String,
+    pub provider_id: Option<String>,
+    pub model: String,
+    pub task: String,
+    pub prompt_tokens: i64,
+    pub completion_tokens: i64,
+    pub estimated_cost_micros: i64,
+    pub item_count: i64,
+    pub duration_ms: i64,
+    pub status: String,
+    pub is_local: i64,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiUsageSummary {
+    pub month_spend_micros: i64,
+    pub monthly_cost_cap_micros: Option<i64>,
+    pub recent: Vec<UsageEventRow>,
+}
+
+pub async fn ai_usage_summary_inner(state: &AppState) -> Result<AiUsageSummary, CommandError> {
+    let pool = state.db.pool();
+    let settings = load_settings(pool).await?;
+    let recent = sqlx::query_as::<_, UsageEventRow>(
+        "SELECT id, provider_id, model, task, prompt_tokens, completion_tokens, estimated_cost_micros, item_count, duration_ms, status, is_local, created_at \
+         FROM ai_usage_events ORDER BY created_at DESC LIMIT 50",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(AiUsageSummary {
+        month_spend_micros: month_non_local_spend_micros(pool).await?,
+        monthly_cost_cap_micros: settings.monthly_cost_cap_micros,
+        recent,
+    })
+}
+
+pub async fn ai_list_model_prices_inner(
+    state: &AppState,
+    provider_id: Option<String>,
+) -> Result<Vec<ModelPrice>, CommandError> {
+    Ok(list_model_prices(state.db.pool(), provider_id.as_deref()).await?)
+}
+
+pub async fn ai_set_model_price_inner(
+    state: &AppState,
+    provider_id: &str,
+    model: &str,
+    input_per_million_micros: i64,
+    output_per_million_micros: i64,
+) -> Result<ModelPrice, CommandError> {
+    if provider_id.trim().is_empty() || model.trim().is_empty() {
+        return Err(AiError::Config("provider_id and model are required".into()).into());
+    }
+    if input_per_million_micros < 0 || output_per_million_micros < 0 {
+        return Err(AiError::Config("prices must be >= 0".into()).into());
+    }
+    sqlx::query(
+        "INSERT INTO model_prices (provider_id, model, input_per_million_micros, output_per_million_micros, updated_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5) \
+         ON CONFLICT(provider_id, model) DO UPDATE SET input_per_million_micros = excluded.input_per_million_micros, \
+         output_per_million_micros = excluded.output_per_million_micros, updated_at = excluded.updated_at",
+    )
+    .bind(provider_id.trim())
+    .bind(model.trim())
+    .bind(input_per_million_micros)
+    .bind(output_per_million_micros)
+    .bind(now_iso())
+    .execute(state.db.pool())
+    .await?;
+    let row = list_model_prices(state.db.pool(), Some(provider_id.trim()))
+        .await?
+        .into_iter()
+        .find(|r| r.model == model.trim())
+        .expect("price just upserted");
+    Ok(row)
+}
+
+// ---------------------------------------------------------------------------
+// Tauri command handlers (thin wrappers)
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn ai_get_settings(
+    state: tauri::State<'_, AppState>,
+) -> Result<AiSettings, CommandError> {
+    ai_get_settings_inner(&state).await
+}
+
+#[tauri::command]
+pub async fn ai_update_settings(
+    patch: AiSettingsPatch,
+    state: tauri::State<'_, AppState>,
+) -> Result<AiSettings, CommandError> {
+    ai_update_settings_inner(&state, patch).await
+}
+
+#[tauri::command]
+pub async fn ai_list_providers(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<AiProviderView>, CommandError> {
+    ai_list_providers_inner(&state).await
+}
+
+#[tauri::command]
+pub async fn ai_upsert_provider(
+    input: UpsertProviderInput,
+    state: tauri::State<'_, AppState>,
+) -> Result<AiProviderView, CommandError> {
+    ai_upsert_provider_inner(&state, input).await
+}
+
+#[tauri::command]
+pub async fn ai_delete_provider(
+    provider_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), CommandError> {
+    ai_delete_provider_inner(&state, &provider_id).await
+}
+
+#[tauri::command]
+pub async fn ai_save_api_key(
+    provider_id: String,
+    api_key: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<ApiKeyStatus, CommandError> {
+    ai_save_api_key_inner(&state, &provider_id, &api_key).await
+}
+
+#[tauri::command]
+pub async fn ai_clear_api_key(
+    provider_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<ApiKeyStatus, CommandError> {
+    ai_clear_api_key_inner(&state, &provider_id).await
+}
+
+#[tauri::command]
+pub async fn ai_probe_provider(
+    provider_id: String,
+    model: Option<String>,
+    opts: Option<ProbeOptions>,
+    state: tauri::State<'_, AppState>,
+) -> Result<ProbeResult, CommandError> {
+    ai_probe_provider_inner(&state, &provider_id, model, opts).await
+}
+
+#[tauri::command]
+pub async fn ai_get_routing(
+    state: tauri::State<'_, AppState>,
+) -> Result<AiRoutingView, CommandError> {
+    ai_get_routing_inner(&state).await
+}
+
+#[tauri::command]
+pub async fn ai_set_routing(
+    task: String,
+    provider_id: Option<String>,
+    model: Option<String>,
+    state: tauri::State<'_, AppState>,
+) -> Result<AiRoutingView, CommandError> {
+    ai_set_routing_inner(&state, &task, provider_id, model).await
+}
+
+#[tauri::command]
+pub async fn ai_get_privacy_scopes(
+    provider_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<PrivacyScopeView, CommandError> {
+    ai_get_privacy_scopes_inner(&state, &provider_id).await
+}
+
+#[tauri::command]
+pub async fn ai_set_privacy_scopes(
+    scope: PrivacyScopeView,
+    state: tauri::State<'_, AppState>,
+) -> Result<PrivacyScopeView, CommandError> {
+    ai_set_privacy_scopes_inner(&state, scope).await
+}
+
+#[tauri::command]
+pub async fn ai_preview_egress(
+    input: PreviewEgressInput,
+    state: tauri::State<'_, AppState>,
+) -> Result<EgressPreviewResult, CommandError> {
+    ai_preview_egress_inner(&state, input).await
+}
+
+#[tauri::command]
+pub async fn ai_enqueue_categorize_job(
+    budget_id: String,
+    options: Option<CategorizeRunOptions>,
+    state: tauri::State<'_, AppState>,
+) -> Result<JobRow, CommandError> {
+    ai_enqueue_categorize_job_inner(&state, &budget_id, options).await
+}
+
+#[tauri::command]
+pub async fn ai_list_jobs(
+    budget_id: Option<String>,
+    limit: Option<i64>,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<JobRow>, CommandError> {
+    ai_list_jobs_inner(&state, budget_id, limit).await
+}
+
+#[tauri::command]
+pub async fn ai_get_job(
+    job_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<JobRow, CommandError> {
+    ai_get_job_inner(&state, &job_id).await
+}
+
+#[tauri::command]
+pub async fn ai_cancel_job(
+    job_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<JobRow, CommandError> {
+    ai_cancel_job_inner(&state, &job_id).await
+}
+
+#[tauri::command]
+pub async fn ai_list_suggestions(
+    budget_id: String,
+    limit: Option<i64>,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<AiSuggestionItem>, CommandError> {
+    ai_list_suggestions_inner(&state, &budget_id, limit).await
+}
+
+#[tauri::command]
+pub async fn ai_review_counts(
+    budget_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<AiReviewCounts, CommandError> {
+    ai_review_counts_inner(&state, &budget_id).await
+}
+
+#[tauri::command]
+pub async fn ai_accept_suggestions(
+    input: AcceptSuggestionsInput,
+    state: tauri::State<'_, AppState>,
+) -> Result<AcceptSuggestionsResult, CommandError> {
+    ai_accept_suggestions_inner(&state, input).await
+}
+
+#[tauri::command]
+pub async fn ai_reject_suggestions(
+    budget_id: String,
+    transaction_ids: Vec<String>,
+    state: tauri::State<'_, AppState>,
+) -> Result<i64, CommandError> {
+    ai_reject_suggestions_inner(&state, &budget_id, transaction_ids).await
+}
+
+#[tauri::command]
+pub async fn ai_reset_dismissals(
+    budget_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<i64, CommandError> {
+    ai_reset_dismissals_inner(&state, &budget_id).await
+}
+
+#[tauri::command]
+pub async fn ai_usage_summary(
+    state: tauri::State<'_, AppState>,
+) -> Result<AiUsageSummary, CommandError> {
+    ai_usage_summary_inner(&state).await
+}
+
+#[tauri::command]
+pub async fn ai_list_model_prices(
+    provider_id: Option<String>,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<ModelPrice>, CommandError> {
+    ai_list_model_prices_inner(&state, provider_id).await
+}
+
+#[tauri::command]
+pub async fn ai_set_model_price(
+    provider_id: String,
+    model: String,
+    input_per_million_micros: i64,
+    output_per_million_micros: i64,
+    state: tauri::State<'_, AppState>,
+) -> Result<ModelPrice, CommandError> {
+    ai_set_model_price_inner(
+        &state,
+        &provider_id,
+        &model,
+        input_per_million_micros,
+        output_per_million_micros,
+    )
+    .await
+}

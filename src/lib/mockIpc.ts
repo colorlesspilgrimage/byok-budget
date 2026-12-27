@@ -1,4 +1,27 @@
 import type {
+  AcceptSuggestionsInput,
+  AcceptSuggestionsResult,
+  AiJobRow,
+  AiProviderView,
+  AiReviewCounts,
+  AiRoutingView,
+  AiSettings,
+  AiSettingsPatch,
+  AiSuggestionItem,
+  AiUsageSummary,
+  ApiKeyStatus,
+  CategorizeRunOptions,
+  EgressPreviewResult,
+  ModelPrice,
+  PreviewEgressInput,
+  PrivacyScopeView,
+  ProbeOptions,
+  ProbeResult,
+  UpsertProviderInput,
+} from '../types';
+import { MockAiService } from './mockAi';
+import type { MockAiHost } from './mockAi';
+import type {
   Account,
   AccountWithBalance,
   AllocationAmountInput,
@@ -170,7 +193,8 @@ function unflattenState(
   return { state, settingsJson };
 }
 
-export class MockIpc implements IpcBridge {
+export class MockIpc implements IpcBridge, MockAiHost {
+  private readonly ai: MockAiService;
   private budgets: Budget[] = [];
   private states = new Map<string, MockBudgetState>();
   private batches = new Map<string, BatchRecord[]>();
@@ -182,6 +206,7 @@ export class MockIpc implements IpcBridge {
 
   constructor() {
     this.seedDefaultBudget('Personal');
+    this.ai = new MockAiService(this);
   }
 
   private seedDefaultBudget(name: string): Budget {
@@ -252,7 +277,7 @@ export class MockIpc implements IpcBridge {
     return b;
   }
 
-  private getState(budgetId: string): MockBudgetState {
+  getState(budgetId: string): MockBudgetState {
     this.getBudget(budgetId);
     const s = this.states.get(budgetId);
     if (!s) throw new MockIpcError('not_found', `budget state ${budgetId} not found`);
@@ -1840,17 +1865,6 @@ export class MockIpc implements IpcBridge {
     return structuredClone(this.getState(budgetId).importBatches).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
-  async pickCsvFile(): Promise<string | null> {
-    return null;
-  }
-
-  async pickSavePath(defaultName?: string | null, _extension?: string | null, _label?: string | null): Promise<string | null> {
-    return defaultName ? `/mock/exports/${defaultName}` : `/mock/exports/export.csv`;
-  }
-
-  async pickBackupFile(): Promise<string | null> {
-    return null;
-  }
 
   // -------------------------------------------------------------------------
   // M2: Rules engine & merchant memory
@@ -2127,6 +2141,77 @@ export class MockIpc implements IpcBridge {
       removedCount: removed.length,
       removedNames: removed.map((b) => b.name),
     };
+  }
+  ensurePayee(budgetId: string, name: string): string | null {
+    const s = this.getState(budgetId);
+    return this.upsertPayee(s, name).id;
+  }
+
+  recordChangeBatch(
+    budgetId: string,
+    description: string,
+    source: string,
+    before: Map<string, TransactionRow>,
+    after: Map<string, TransactionRow>,
+  ): string {
+    const budget = this.getBudget(budgetId);
+    const changes: { key: string; before: string | null; after: string | null }[] = [];
+    for (const [id, b] of before.entries()) {
+      const a = after.get(id);
+      const bJson = JSON.stringify(b);
+      const aJson = a ? JSON.stringify(a) : null;
+      if (bJson !== aJson) changes.push({ key: `t:${id}`, before: bJson, after: aJson });
+    }
+    const id = uid('batch');
+    if (changes.length > 0) {
+      const list = this.batches.get(budgetId) ?? [];
+      const appliedRevision = budget.revision + 1;
+      list.push({
+        batch: {
+          id,
+          budgetId,
+          description,
+          source,
+          inverseJson: JSON.stringify(changes.map((c) => c.key)),
+          appliedAt: nowIso(),
+          undoneAt: null,
+          baseRevision: budget.revision,
+          appliedRevision,
+        },
+        changes,
+      });
+      this.batches.set(budgetId, list);
+      budget.revision = appliedRevision;
+    }
+    return id;
+  }
+
+  aiGetSettings(): Promise<AiSettings> { return this.ai.aiGetSettings(); }
+  aiUpdateSettings(patch: AiSettingsPatch): Promise<AiSettings> { return this.ai.aiUpdateSettings(patch); }
+  aiListProviders(): Promise<AiProviderView[]> { return this.ai.aiListProviders(); }
+  aiUpsertProvider(input: UpsertProviderInput): Promise<AiProviderView> { return this.ai.aiUpsertProvider(input); }
+  aiDeleteProvider(providerId: string): Promise<void> { return this.ai.aiDeleteProvider(providerId); }
+  aiSaveApiKey(providerId: string, apiKey: string): Promise<ApiKeyStatus> { return this.ai.aiSaveApiKey(providerId, apiKey); }
+  aiClearApiKey(providerId: string): Promise<ApiKeyStatus> { return this.ai.aiClearApiKey(providerId); }
+  aiProbeProvider(providerId: string, model?: string | null, opts?: ProbeOptions): Promise<ProbeResult> { return this.ai.aiProbeProvider(providerId, model, opts); }
+  aiGetRouting(): Promise<AiRoutingView> { return this.ai.aiGetRouting(); }
+  aiSetRouting(task: string, providerId?: string | null, model?: string | null): Promise<AiRoutingView> { return this.ai.aiSetRouting(task, providerId, model); }
+  aiGetPrivacyScopes(providerId: string): Promise<PrivacyScopeView> { return this.ai.aiGetPrivacyScopes(providerId); }
+  aiSetPrivacyScopes(scope: PrivacyScopeView): Promise<PrivacyScopeView> { return this.ai.aiSetPrivacyScopes(scope); }
+  aiPreviewEgress(input: PreviewEgressInput): Promise<EgressPreviewResult> { return this.ai.aiPreviewEgress(input); }
+  aiEnqueueCategorizeJob(budgetId: string, options?: CategorizeRunOptions | null): Promise<AiJobRow> { return this.ai.aiEnqueueCategorizeJob(budgetId, options); }
+  aiListJobs(budgetId?: string | null, limit?: number | null): Promise<AiJobRow[]> { return this.ai.aiListJobs(budgetId, limit); }
+  aiGetJob(jobId: string): Promise<AiJobRow> { return this.ai.aiGetJob(jobId); }
+  aiCancelJob(jobId: string): Promise<AiJobRow> { return this.ai.aiCancelJob(jobId); }
+  aiListSuggestions(budgetId: string, limit?: number | null): Promise<AiSuggestionItem[]> { return this.ai.aiListSuggestions(budgetId, limit); }
+  aiReviewCounts(budgetId: string): Promise<AiReviewCounts> { return this.ai.aiReviewCounts(budgetId); }
+  aiAcceptSuggestions(input: AcceptSuggestionsInput): Promise<AcceptSuggestionsResult> { return this.ai.aiAcceptSuggestions(input); }
+  aiRejectSuggestions(budgetId: string, transactionIds: string[]): Promise<number> { return this.ai.aiRejectSuggestions(budgetId, transactionIds); }
+  aiResetDismissals(budgetId: string): Promise<number> { return this.ai.aiResetDismissals(budgetId); }
+  aiUsageSummary(): Promise<AiUsageSummary> { return this.ai.aiUsageSummary(); }
+  aiListModelPrices(providerId?: string | null): Promise<ModelPrice[]> { return this.ai.aiListModelPrices(providerId); }
+  aiSetModelPrice(providerId: string, model: string, inputPerMillionMicros: number, outputPerMillionMicros: number): Promise<ModelPrice> {
+    return this.ai.aiSetModelPrice(providerId, model, inputPerMillionMicros, outputPerMillionMicros);
   }
 }
 

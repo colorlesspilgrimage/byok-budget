@@ -22,12 +22,13 @@ impl Harness {
         let tmp = tempfile::tempdir()?;
         let db = Db::open_at(&tmp.path().join("budget.db")).await?;
         let budget = create_budget(db.pool(), "Test Budget", "USD").await?;
+        let secrets =
+            SecretsState::with_store(Arc::new(MemorySecretStore::new()), SecretBackend::Keyring);
+        let jobs = byok_budget_lib::jobs::JobRunner::new(db.pool().clone(), secrets.shared_store());
         let state = AppState {
             db,
-            secrets: SecretsState::with_store(
-                Arc::new(MemorySecretStore::new()),
-                SecretBackend::Keyring,
-            ),
+            secrets,
+            jobs,
             version: "0.1.0-test".to_string(),
         };
         if policy != "subtract-from-next-month-to-budget" {

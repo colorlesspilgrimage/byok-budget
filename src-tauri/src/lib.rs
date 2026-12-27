@@ -1,9 +1,11 @@
+pub mod ai;
 pub mod backup;
 pub mod budget;
 pub mod commands;
 pub mod db;
 pub mod demo;
 pub mod importer;
+pub mod jobs;
 pub mod ledger;
 pub mod rules;
 pub mod secrets;
@@ -23,9 +25,9 @@ pub fn run() {
         )
         .try_init();
 
-    // Plugin registration point: external Tauri plugins (updater, opener) are registered here
-    // via `builder = builder.plugin(...)` as later milestones introduce them. Updater is M6.
+    // Plugin registration point: dialog plugin provides native cross-platform open/save pickers.
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let app_data_dir = app.path().app_data_dir()?;
             let handle = app.handle().clone();
@@ -33,10 +35,13 @@ pub fn run() {
             let app_state = tauri::async_runtime::block_on(async move {
                 let db = Db::open_at(&app_data_dir.join("budget.db")).await?;
                 ensure_default_budget(db.pool()).await?;
+                crate::jobs::recover_stale_jobs(db.pool()).await?;
                 let secrets = SecretsState::initialize(&app_data_dir)?;
+                let jobs = crate::jobs::JobRunner::new(db.pool().clone(), secrets.shared_store());
                 Ok::<AppState, anyhow::Error>(AppState {
                     db,
                     secrets,
+                    jobs,
                     version: handle.package_info().version.to_string(),
                 })
             })
@@ -97,9 +102,6 @@ pub fn run() {
             commands::import::commit_csv_import,
             commands::import::rollback_import_batch,
             commands::import::list_import_batches,
-            commands::import::pick_csv_file,
-            commands::import::pick_save_path,
-            commands::import::pick_backup_file,
             commands::rules::list_rules,
             commands::rules::create_rule,
             commands::rules::update_rule,
@@ -122,6 +124,31 @@ pub fn run() {
             commands::data::restore_encrypted_backup,
             commands::data::create_demo_budget,
             commands::data::remove_demo_budgets,
+            commands::ai::ai_get_settings,
+            commands::ai::ai_update_settings,
+            commands::ai::ai_list_providers,
+            commands::ai::ai_upsert_provider,
+            commands::ai::ai_delete_provider,
+            commands::ai::ai_save_api_key,
+            commands::ai::ai_clear_api_key,
+            commands::ai::ai_probe_provider,
+            commands::ai::ai_get_routing,
+            commands::ai::ai_set_routing,
+            commands::ai::ai_get_privacy_scopes,
+            commands::ai::ai_set_privacy_scopes,
+            commands::ai::ai_preview_egress,
+            commands::ai::ai_enqueue_categorize_job,
+            commands::ai::ai_list_jobs,
+            commands::ai::ai_get_job,
+            commands::ai::ai_cancel_job,
+            commands::ai::ai_list_suggestions,
+            commands::ai::ai_review_counts,
+            commands::ai::ai_accept_suggestions,
+            commands::ai::ai_reject_suggestions,
+            commands::ai::ai_reset_dismissals,
+            commands::ai::ai_usage_summary,
+            commands::ai::ai_list_model_prices,
+            commands::ai::ai_set_model_price,
         ])
         .run(tauri::generate_context!())
         .expect("error while running byok-budget Tauri application");
