@@ -11,15 +11,6 @@ use super::service::PlaidService;
 /// - Resumes `waiting` Hosted Link sessions within Plaid's 6h retention window.
 /// - Runs due-item sync every minute based on `sync_interval_minutes` (>= 15m, enforced by settings).
 /// - NEVER calls `/transactions/refresh` (explicit user action only).
-pub fn spawn_plaid_scheduler(
-    db: Db,
-    secrets: Arc<dyn SecretStore>,
-    runtime: super::service::PlaidRuntime,
-    jobs: crate::jobs::JobRunner,
-) -> tauri::async_runtime::JoinHandle<()> {
-    spawn_plaid_scheduler_with_timing(db, secrets, runtime, Some(jobs), 3_000, 60_000)
-}
-
 pub fn spawn_plaid_scheduler_with_timing(
     db: Db,
     secrets: Arc<dyn SecretStore>,

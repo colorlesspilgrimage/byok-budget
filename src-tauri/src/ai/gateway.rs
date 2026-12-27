@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
 use super::privacy::untrusted_user_message;
-use super::schema::{openai_strict_schema, probe_ping_schema, schema_for_task};
+use super::schema::{openai_strict_schema, schema_for_task};
 use super::{
     AiError, ChatMessage, ProbeOptions, ProbeResult, StructuredResult, ToolCall, ToolSpec,
 };
@@ -94,7 +94,6 @@ pub struct ChatRequest {
     pub stream: bool,
 }
 
-pub type ChatToolSpec = ToolSpec;
 pub type ModelToolCall = ToolCall;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -279,6 +278,39 @@ pub fn build_structured_body(
     }
 }
 
+pub const MAX_JSON_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_ERROR_BODY_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_STREAM_ACCUMULATED_BYTES: usize = 32 * 1024 * 1024;
+
+/// Reads a response body with a hard byte cap, racing network reads against cancellation.
+pub(crate) async fn read_http_body_bounded(
+    resp: reqwest::Response,
+    cap: usize,
+    cancel: &CancellationToken,
+    status: u16,
+) -> Result<Vec<u8>, AiError> {
+    let mut resp = resp;
+    let mut out = Vec::new();
+    loop {
+        let next = tokio::select! {
+            _ = cancel.cancelled() => return Err(AiError::Cancelled),
+            n = resp.chunk() => n.map_err(map_reqwest_err)?,
+        };
+        let Some(chunk) = next else { break };
+        if out.len().saturating_add(chunk.len()) > cap {
+            return Err(AiError::Http {
+                status,
+                detail: format!(
+                    "response body exceeded {} MiB size limit",
+                    cap / (1024 * 1024)
+                ),
+            });
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
 impl ProviderRuntime {
     pub fn apply_auth(&self, req: RequestBuilder) -> RequestBuilder {
         match self.kind.as_str() {
@@ -334,7 +366,7 @@ impl ProviderRuntime {
     ) -> Result<ProviderHttpResponse, AiError> {
         let url = endpoint_request_url(&self.kind, &self.base_url);
         let req = self.apply_auth(self.client.post(&url).json(body));
-        let resp = self.send(req, cancel).await?;
+        let resp = self.send(req, cancel.clone()).await?;
         let status = resp.status().as_u16();
         if (300..400).contains(&status) {
             return Err(AiError::Http {
@@ -342,7 +374,12 @@ impl ProviderRuntime {
                 detail: "redirect responses are refused for LLM endpoints".to_string(),
             });
         }
-        let bytes = resp.bytes().await.map_err(map_reqwest_err)?;
+        let cap = if (200..300).contains(&status) {
+            MAX_JSON_RESPONSE_BYTES
+        } else {
+            MAX_ERROR_BODY_BYTES
+        };
+        let bytes = read_http_body_bounded(resp, cap, &cancel, status).await?;
         let text = String::from_utf8_lossy(&bytes).into_owned();
         if !(200..300).contains(&status) {
             let detail = self.sanitize_error_text(&text, 500);
@@ -368,9 +405,14 @@ impl ProviderRuntime {
         cancel: CancellationToken,
     ) -> Result<(u16, Option<Value>, String), AiError> {
         let req = self.apply_auth(self.client.get(url).header("accept", "application/json"));
-        let resp = self.send(req, cancel).await?;
+        let resp = self.send(req, cancel.clone()).await?;
         let status = resp.status().as_u16();
-        let bytes = resp.bytes().await.map_err(map_reqwest_err)?;
+        let cap = if (200..300).contains(&status) {
+            MAX_JSON_RESPONSE_BYTES
+        } else {
+            MAX_ERROR_BODY_BYTES
+        };
+        let bytes = read_http_body_bounded(resp, cap, &cancel, status).await?;
         let text = String::from_utf8_lossy(&bytes).into_owned();
         if !(200..300).contains(&status) {
             return Ok((status, None, self.sanitize_error_text(&text, 500)));
@@ -457,10 +499,6 @@ pub fn extract_openai_chat(value: &Value) -> Result<OpenAiChatExtract, AiError> 
     })
 }
 
-pub fn default_probe_schema() -> Value {
-    probe_ping_schema()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -499,5 +537,56 @@ mod tests {
         assert!(!rt
             .sanitize_error_text("err super-secret-key-12345 tail", 500)
             .contains("super-secret"));
+    }
+
+    #[tokio::test]
+    async fn post_and_get_json_reject_oversized_bodies() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                vec![b'a'; MAX_JSON_RESPONSE_BYTES + 1024],
+                "application/json",
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v1/err"))
+            .respond_with(
+                ResponseTemplate::new(500)
+                    .set_body_raw(vec![b'b'; MAX_ERROR_BODY_BYTES + 1024], "text/plain"),
+            )
+            .mount(&server)
+            .await;
+        let rt = ProviderRuntime {
+            kind: "openai".into(),
+            base_url: format!("{}/v1", server.uri()),
+            model: "m".into(),
+            api_key: None,
+            client: reqwest::Client::new(),
+            is_local: true,
+        };
+        let err = rt
+            .post_json(&serde_json::json!({}), CancellationToken::new())
+            .await
+            .err()
+            .expect("expected oversized post_json error");
+        assert!(matches!(err, AiError::Http { status: 200, .. }), "{err:?}");
+        assert!(err.to_string().contains("32 MiB"), "{err}");
+
+        let err2 = rt
+            .get_json(
+                &format!("{}/v1/err", server.uri()),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err2, AiError::Http { status: 500, .. }),
+            "{err2:?}"
+        );
+        assert!(err2.to_string().contains("1 MiB"), "{err2}");
     }
 }

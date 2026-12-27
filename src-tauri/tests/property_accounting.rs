@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use byok_budget_lib::budget::allocations::{move_budget_money_tx, set_allocation_tx, set_hold_tx};
-use byok_budget_lib::budget::engine::{get_budget_month_tx, refresh_budget_cache_tx};
+use byok_budget_lib::budget::engine::get_budget_month_tx;
 use byok_budget_lib::db::undo::{insert_change_batch, undo_batch_tx, Recorder};
 use byok_budget_lib::db::MIGRATOR;
 use byok_budget_lib::ledger::models::*;
@@ -755,10 +755,7 @@ async fn run_one_case(
         }
     }
 
-    // Refresh SQL caches once and verify against live computation and independent oracle.
-    refresh_budget_cache_tx(&mut tx, &budget_id)
-        .await
-        .map_err(|e| TestCaseError::fail(e.to_string()))?;
+    // Verify live computation against the independent oracle.
     let expected = oracle.series(policy_a);
 
     for (m, exp_row) in expected.iter().enumerate().take(NUM_MONTHS) {
@@ -794,28 +791,6 @@ async fn run_one_case(
                     s.month, slot_id, c.available_minor, e_avail[*slot_id]
                 )));
             }
-        }
-
-        // Cache parity check on summary table.
-        let cached: (i64, i64, i64, i64) = sqlx::query_as(
-            "SELECT rta_minor, held_minor, prior_overspend_deduction_minor, cash_total_minor FROM budget_month_summary_cache WHERE budget_id = ?1 AND month = ?2",
-        )
-        .bind(&budget_id)
-        .bind(format!("2027-{:02}-01", m + 1))
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(|e| TestCaseError::fail(e.to_string()))?;
-        if cached
-            != (
-                s.rta_minor,
-                s.held_minor,
-                s.prior_overspend_deduction_minor,
-                s.cash_total_minor,
-            )
-        {
-            return Err(TestCaseError::fail(
-                "cache summary parity mismatch".to_string(),
-            ));
         }
     }
 

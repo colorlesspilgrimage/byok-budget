@@ -73,8 +73,8 @@ export function parseRuleConditions(raw: unknown): RuleConditions {
   if (cond.match !== 'all' && cond.match !== 'any') {
     throw new MockIpcError('validation_error', "conditions.match must be 'all' or 'any'");
   }
-  if (!Array.isArray(cond.conditions) || cond.conditions.length < 1 || cond.conditions.length > 20) {
-    throw new MockIpcError('validation_error', 'conditions must contain between 1 and 20 items');
+  if (!Array.isArray(cond.conditions) || cond.conditions.length < 1 || cond.conditions.length > 25) {
+    throw new MockIpcError('validation_error', 'conditions must contain between 1 and 25 items');
   }
   for (const c of cond.conditions) {
     if (!c || typeof c !== 'object') {
@@ -142,7 +142,7 @@ export function parseRuleActions(raw: unknown): RuleActions {
     throw new MockIpcError('validation_error', 'rule actions must be an object');
   }
   const rec = obj as Record<string, unknown>;
-  const allowed = ['category_id', 'payee_name', 'memo', 'add_tag', 'mark_cleared'];
+  const allowed = ['category_id', 'payee_name', 'memo', 'mark_cleared'];
   for (const key of Object.keys(rec)) {
     if (!allowed.includes(key)) {
       throw new MockIpcError('validation_error', `unknown field '${key}' in rule actions`);
@@ -174,17 +174,6 @@ function validateCategoryAction(s: MockBudgetState, categoryId: string | null | 
   }
 }
 
-export function describeRuleSummary(cond: RuleConditions, act: RuleActions, catName: (id?: string | null) => string): string {
-  const condText = cond.conditions
-    .map((c) => `${c.field} ${c.op} ${c.field === 'amount' ? String(Number(c.value) / 100) : strVal(c.value)}`)
-    .join(cond.match === 'all' ? ' AND ' : ' OR ');
-  const actions: string[] = [];
-  if (act.category_id) actions.push(`set category ${catName(act.category_id)}`);
-  if (act.payee_name) actions.push(`rename payee to "${act.payee_name}"`);
-  if (act.memo !== undefined && act.memo !== null) actions.push(`set memo`);
-  if (typeof act.mark_cleared === 'boolean') actions.push(act.mark_cleared ? 'mark cleared' : 'mark uncleared');
-  return `When ${condText} -> ${actions.join(', ')}`;
-}
 
 interface RuleSubject {
   payeeDisplay: string;

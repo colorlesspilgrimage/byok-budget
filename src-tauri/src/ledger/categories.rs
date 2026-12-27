@@ -72,6 +72,19 @@ pub async fn find_default_income_category_tx(
     Err(LedgerError::validation("budget has no income category"))
 }
 
+pub async fn find_uncategorized_category_id(
+    pool: &sqlx::SqlitePool,
+    budget_id: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT id FROM categories WHERE budget_id = ?1 AND name = ?2 AND is_income = 0 AND is_credit_card_payment = 0 LIMIT 1",
+    )
+    .bind(budget_id)
+    .bind(UNCATEGORIZED_NAME)
+    .fetch_optional(pool)
+    .await
+}
+
 pub async fn find_uncategorized_category_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     budget_id: &str,
@@ -461,6 +474,15 @@ pub async fn update_category_tx(
             "credit-card payment categories are system-managed and cannot be renamed, moved, or archived",
         ));
     }
+    if current.name == UNCATEGORIZED_NAME
+        && current.is_income == 0
+        && current.is_credit_card_payment == 0
+        && (name.is_some() || group_id.is_some() || is_archived == Some(true))
+    {
+        return Err(LedgerError::validation(
+            "the built-in Uncategorized category is a system category and cannot be renamed, moved, or archived",
+        ));
+    }
     if let Some(ref gid) = group_id {
         let grp = get_group_tx(tx, gid)
             .await?
@@ -522,12 +544,12 @@ pub async fn delete_category_tx(
     }
     if current.name == UNCATEGORIZED_NAME {
         return Err(LedgerError::validation(
-            "cannot delete the built-in Uncategorized category; archive it instead",
+            "the built-in Uncategorized category is a system category and cannot be deleted, renamed, or archived",
         ));
     }
     let usage: i64 = sqlx::query_scalar(
-        "SELECT (SELECT COUNT(*) FROM transactions WHERE category_id = ?1) + \
-         (SELECT COUNT(*) FROM transaction_splits WHERE category_id = ?1)",
+        "SELECT (SELECT COUNT(*) FROM transactions WHERE category_id = ?1 AND source_deleted_at IS NULL) + \
+         (SELECT COUNT(*) FROM transaction_splits s JOIN transactions t ON t.id = s.transaction_id WHERE s.category_id = ?1 AND t.source_deleted_at IS NULL)",
     )
     .bind(category_id)
     .fetch_one(&mut **tx)
@@ -536,6 +558,59 @@ pub async fn delete_category_tx(
         return Err(LedgerError::validation(
             "category is used by transactions; archive it instead of deleting",
         ));
+    }
+    // Remaining category references belong only to soft-deleted (tombstoned) transactions/splits.
+    // Detach them (with undo records) so the NO ACTION foreign keys allow deleting the category.
+    let ref_txn_ids: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM transactions WHERE category_id = ?1 AND source_deleted_at IS NOT NULL",
+    )
+    .bind(category_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    for tid in &ref_txn_ids {
+        if let Some(before) =
+            fetch_row_by_pk(tx, TableName::Transactions, &serde_json::json!({"id": tid})).await?
+        {
+            sqlx::query("UPDATE transactions SET category_id = NULL WHERE id = ?1")
+                .bind(tid)
+                .execute(&mut **tx)
+                .await?;
+            if let Some(after) =
+                fetch_row_by_pk(tx, TableName::Transactions, &serde_json::json!({"id": tid}))
+                    .await?
+            {
+                recorder.record_update(TableName::Transactions, before, after);
+            }
+        }
+    }
+    let ref_split_ids: Vec<String> = sqlx::query_scalar(
+        "SELECT s.id FROM transaction_splits s JOIN transactions t ON t.id = s.transaction_id WHERE s.category_id = ?1 AND t.source_deleted_at IS NOT NULL",
+    )
+    .bind(category_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    for sid in &ref_split_ids {
+        if let Some(before) = fetch_row_by_pk(
+            tx,
+            TableName::TransactionSplits,
+            &serde_json::json!({"id": sid}),
+        )
+        .await?
+        {
+            sqlx::query("UPDATE transaction_splits SET category_id = NULL WHERE id = ?1")
+                .bind(sid)
+                .execute(&mut **tx)
+                .await?;
+            if let Some(after) = fetch_row_by_pk(
+                tx,
+                TableName::TransactionSplits,
+                &serde_json::json!({"id": sid}),
+            )
+            .await?
+            {
+                recorder.record_update(TableName::TransactionSplits, before, after);
+            }
+        }
     }
     let alloc_rows = crate::db::undo::fetch_allocation_rows_for_category(tx, category_id).await?;
     if !alloc_rows.is_empty() {

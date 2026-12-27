@@ -5,9 +5,11 @@ use std::collections::BTreeMap;
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
-use super::gateway::{build_structured_body, extract_openai_chat, ProviderRuntime};
+use super::gateway::{
+    build_structured_body, extract_openai_chat, ProviderRuntime, MAX_STREAM_ACCUMULATED_BYTES,
+};
 use super::probe::run_models_probe;
-use super::schema::{extract_balanced_json_object, schema_for_task, validate_json_against_schema};
+use super::schema::{extract_balanced_json_object, schema_for_task};
 use super::sse::{parse_openai_sse_data, stream_sse_events};
 use super::{
     AiError, ChatCompletionOut, ChatCompletionRequest, ChatCompletionResponse, ChatRequest,
@@ -21,29 +23,6 @@ pub struct OpenAiGateway {
 impl OpenAiGateway {
     pub fn new(runtime: ProviderRuntime) -> Self {
         Self { runtime }
-    }
-
-    pub fn preview_body(
-        &self,
-        task: &str,
-        system_prompt: &str,
-        payload: &Value,
-        max_tokens: u32,
-    ) -> Value {
-        build_structured_body(
-            "openai",
-            &self.runtime.model,
-            task,
-            system_prompt,
-            payload,
-            max_tokens,
-            "json_schema",
-            false,
-        )
-    }
-
-    pub fn endpoint_url(&self) -> String {
-        super::gateway::endpoint_request_url("openai", &self.runtime.base_url)
     }
 }
 
@@ -95,29 +74,22 @@ impl InferenceGateway for OpenAiGateway {
             .or_else(|| extract_balanced_json_object(&extracted.content));
 
         if truncated {
-            let val = parsed.unwrap_or(Value::Null);
-            return Ok(StructuredResult {
-                value_json: val,
-                prompt_tokens: extracted.prompt_tokens,
-                completion_tokens: extracted.completion_tokens,
-                finish_reason: extracted.finish_reason,
-                truncated: true,
+            return Err(AiError::TruncatedOutput {
+                prompt_tokens: extracted.prompt_tokens.unwrap_or(0),
+                completion_tokens: extracted.completion_tokens.unwrap_or(0),
             });
         }
 
         let value = parsed.ok_or_else(|| AiError::StructuredOutputFailed {
             detail: "OpenAI message content did not contain valid JSON".to_string(),
         })?;
-        if let Err(detail) = validate_json_against_schema(&schema, &value) {
-            return Err(AiError::StructuredOutputFailed { detail });
-        }
-        Ok(StructuredResult {
-            value_json: value,
-            prompt_tokens: extracted.prompt_tokens,
-            completion_tokens: extracted.completion_tokens,
-            finish_reason: extracted.finish_reason,
-            truncated: false,
-        })
+        super::schema::validated_structured_result(
+            value,
+            &schema,
+            extracted.prompt_tokens,
+            extracted.completion_tokens,
+            extracted.finish_reason,
+        )
     }
 
     async fn complete_with_tools(
@@ -404,6 +376,8 @@ pub(crate) async fn openai_style_chat_completion(
     let mut prompt_tokens = 0u32;
     let mut completion_tokens = 0u32;
     let mut finish_reason: Option<String> = None;
+    let mut acc_bytes: usize = 0;
+    let mut overflow = false;
 
     stream_sse_events(runtime, &body, cancel, |ev| {
         if ev.data.trim() == "[DONE]" {
@@ -437,7 +411,9 @@ pub(crate) async fn openai_style_chat_completion(
         let Some(delta) = choice.get("delta") else {
             return true;
         };
+        let before_len = text.len();
         emit_openai_content(delta.get("content"), &mut text, on_delta);
+        acc_bytes = acc_bytes.saturating_add(text.len() - before_len);
         if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
             for (pos, tc) in calls.iter().enumerate() {
                 let index = tc
@@ -458,22 +434,35 @@ pub(crate) async fn openai_style_chat_completion(
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                 {
+                    acc_bytes = acc_bytes.saturating_add(name.len());
                     entry.1.push_str(name);
                 }
                 if let Some(args) = tc.pointer("/function/arguments") {
                     if let Some(s) = args.as_str() {
+                        acc_bytes = acc_bytes.saturating_add(s.len());
                         entry.2.push_str(s);
                     } else if !args.is_null() {
                         if let Ok(s) = serde_json::to_string(args) {
+                            acc_bytes = acc_bytes.saturating_add(s.len());
                             entry.2.push_str(&s);
                         }
                     }
                 }
             }
         }
+        if acc_bytes > MAX_STREAM_ACCUMULATED_BYTES {
+            overflow = true;
+            return false;
+        }
         true
     })
     .await?;
+
+    if overflow {
+        return Err(AiError::StructuredOutputFailed {
+            detail: "streamed response exceeded 32 MiB accumulated output limit".to_string(),
+        });
+    }
 
     let tool_calls = tool_acc
         .into_iter()
@@ -557,5 +546,50 @@ mod chat_tests {
         let body2 = build_openai_chat_body("m", &with_tools);
         assert_eq!(body2["tool_choice"], "auto");
         assert_eq!(body2["tools"].as_array().unwrap().len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod stream_size_tests {
+    use super::*;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn cumulative_stream_text_over_32_mib_is_aborted_with_error() {
+        let server = MockServer::start().await;
+        let piece = "a".repeat(7 * 1024 * 1024);
+        let one = format!(
+            "data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"{piece}\"}}}}]}}\n\n"
+        );
+        let mut body = Vec::with_capacity(one.len() * 5 + 20);
+        for _ in 0..5 {
+            body.extend_from_slice(one.as_bytes());
+        }
+        body.extend_from_slice(b"data: [DONE]\n\n");
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
+            .mount(&server)
+            .await;
+        let rt = ProviderRuntime {
+            kind: "openai".into(),
+            base_url: format!("{}/v1", server.uri()),
+            model: "m".into(),
+            api_key: None,
+            client: reqwest::Client::new(),
+            is_local: true,
+        };
+        let req = ChatRequest {
+            system: "sys".into(),
+            messages: vec![ChatTurnMessage::user("hi")],
+            tools: vec![],
+            max_output_tokens: 100,
+            stream: true,
+        };
+        let err = openai_style_chat_completion(&rt, req, &|_| {}, &CancellationToken::new())
+            .await
+            .expect_err("expected cumulative stream size error");
+        assert!(err.to_string().contains("32 MiB"), "{err}");
     }
 }

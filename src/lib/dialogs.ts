@@ -1,8 +1,8 @@
 import { open, save, type OpenDialogOptions, type SaveDialogOptions } from '@tauri-apps/plugin-dialog';
 
 /**
- * Cross-platform native file dialogs via tauri-plugin-dialog.
- * Supports test-time path injection (and non-Tauri browser preview) without invoking Rust GTK commands.
+ * Cross-platform native file dialogs via tauri-plugin-dialog, with driver and
+ * test-time path injection fallbacks for tests and non-Tauri browser previews.
  */
 export interface DialogDriver {
   open(options?: OpenDialogOptions): Promise<string | string[] | null>;
@@ -24,19 +24,11 @@ function activeDriver(): Partial<DialogDriver> {
   return driverOverride ?? { open, save };
 }
 
-export async function pickCsvFile(): Promise<string | null> {
+async function pickOpenFile(options: OpenDialogOptions): Promise<string | null> {
   const drv = activeDriver();
   if (drv.open) {
     try {
-      const picked = await drv.open({
-        title: 'Choose CSV file to import',
-        multiple: false,
-        directory: false,
-        filters: [
-          { name: 'CSV files', extensions: ['csv'] },
-          { name: 'All files', extensions: ['*'] },
-        ],
-      });
+      const picked = await drv.open(options);
       return typeof picked === 'string' ? picked : null;
     } catch {
       // Fall through to injected path (e.g. non-Tauri browser preview).
@@ -45,25 +37,28 @@ export async function pickCsvFile(): Promise<string | null> {
   return injectedPaths.open ?? null;
 }
 
+export async function pickCsvFile(): Promise<string | null> {
+  return pickOpenFile({
+    title: 'Choose CSV file to import',
+    multiple: false,
+    directory: false,
+    filters: [
+      { name: 'CSV files', extensions: ['csv'] },
+      { name: 'All files', extensions: ['*'] },
+    ],
+  });
+}
+
 export async function pickBackupFile(): Promise<string | null> {
-  const drv = activeDriver();
-  if (drv.open) {
-    try {
-      const picked = await drv.open({
-        title: 'Choose encrypted backup file',
-        multiple: false,
-        directory: false,
-        filters: [
-          { name: 'BYOK Budget encrypted backup', extensions: ['bbkp'] },
-          { name: 'All files', extensions: ['*'] },
-        ],
-      });
-      return typeof picked === 'string' ? picked : null;
-    } catch {
-      // Fall through to injected path.
-    }
-  }
-  return injectedPaths.open ?? null;
+  return pickOpenFile({
+    title: 'Choose encrypted backup file',
+    multiple: false,
+    directory: false,
+    filters: [
+      { name: 'BYOK Budget encrypted backup', extensions: ['bbkp'] },
+      { name: 'All files', extensions: ['*'] },
+    ],
+  });
 }
 
 export async function pickSavePath(
@@ -72,6 +67,8 @@ export async function pickSavePath(
   label?: string | null,
 ): Promise<string | null> {
   const ext = (extension ?? 'csv').replace(/^\./, '');
+  const ensureExt = (p: string): string =>
+    p.toLowerCase().endsWith(`.${ext.toLowerCase()}`) ? p : `${p}.${ext}`;
   const drv = activeDriver();
   if (drv.save) {
     try {
@@ -81,7 +78,7 @@ export async function pickSavePath(
         filters: [{ name: label ?? 'Export file', extensions: [ext] }],
       });
       if (picked) {
-        return picked.toLowerCase().endsWith(`.${ext.toLowerCase()}`) ? picked : `${picked}.${ext}`;
+        return ensureExt(picked);
       }
       return null;
     } catch {
@@ -89,8 +86,7 @@ export async function pickSavePath(
     }
   }
   if (injectedPaths.save) {
-    const p = injectedPaths.save;
-    return p.toLowerCase().endsWith(`.${ext.toLowerCase()}`) ? p : `${p}.${ext}`;
+    return ensureExt(injectedPaths.save);
   }
   return null;
 }

@@ -314,7 +314,7 @@ export function ReportsView({
                   <th scope="col" className="py-2 px-4 text-right font-medium">
                     Spent
                   </th>
-                  <th scope="col" className="py-2 pl-4 text-right font-medium">
+                  <th scope="col" className="py-2 pl-4 text-right font-medium" title="Budgeted minus net spent (refunds reduce net spent)">
                     Remaining
                   </th>
                 </tr>

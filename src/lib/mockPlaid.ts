@@ -620,9 +620,11 @@ export class MockPlaidService {
       const internalMinor = -Math.round(sample.plaidAmount * 100);
       const specific = pfcMap(sample.primary, sample.detailed);
       const fallback = !specific && sample.primary !== 'INCOME' ? this.defaultPfcCategory(s, sample.primary) : null;
-      // Unmapped keeps category_id = NULL unless the user explicitly mapped this PFC — never auto-pick by name.
-      const categoryId: string | null = specific?.categoryId ?? fallback ?? null;
-      const mappedUser = Boolean(specific || fallback);
+      // Unmapped non-income rows land in Uncategorized (needs_review) so category activity stays consistent with cash.
+      const uncatId = s.categories.find((c) => c.name === 'Uncategorized' && c.isIncome === 0 && c.isCreditCardPayment === 0)?.id ?? null;
+      const mappedCategoryId: string | null = specific?.categoryId ?? fallback ?? null;
+      const categoryId: string | null = mappedCategoryId ?? uncatId;
+      const mappedUser = mappedCategoryId !== null;
       s.txns.push({
         id: this.host.nextUid('txn'),
         budgetId: bid,

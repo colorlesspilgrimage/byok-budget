@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { MockIpc } from '../lib/mockIpc';
@@ -376,7 +376,7 @@ describe('Undo', () => {
     await makeAccount(ipc, 'Checking', 100000);
 
     render(<TransactionsView ipc={ipc} budgetId={BID} currencyCode="USD" />);
-    await screen.findByText(/Showing \d+ of \d+ transactions/);
+    await screen.findByText(/Showing .* of \d+ transactions/);
 
     await user.click(screen.getByRole('button', { name: '+ New transaction' }));
     const dialog = await screen.findByRole('dialog', { name: 'New transaction' });
@@ -732,7 +732,7 @@ describe('TransactionsView', () => {
     const monthInput = screen.getByLabelText('Filter by month');
     await user.type(monthInput, '2026-11');
     await waitFor(() => expect(screen.queryByText('Market Two')).not.toBeInTheDocument());
-    expect(screen.getByText('Market One')).toBeInTheDocument();
+    expect(await screen.findByText('Market One')).toBeInTheDocument();
     await user.clear(monthInput);
 
     // Toggle cleared & reconcile badge
@@ -767,5 +767,54 @@ describe('TransactionsView', () => {
       const remaining = await ipc.listTransactions(BID, { accountId: sav.id });
       expect(remaining.items.every((t) => t.id !== savTxn.id)).toBe(true);
     });
+  });
+
+  it('debounces search input by 300ms and paginates 100 rows per page', async () => {
+    const user = userEvent.setup();
+    const ipc = new MockIpc();
+    const chk = await makeAccount(ipc, 'Checking', 1_000_000, { date: '2026-11-01' });
+    for (let i = 0; i < 104; i += 1) {
+      await ipc.createTransaction({
+        budgetId: BID,
+        accountId: chk.id,
+        postedDate: '2026-11-05',
+        amountMinor: -1000 - i,
+        payeeName: i === 103 ? 'UniqueNeedle Payee' : `Merchant ${i}`,
+      });
+    }
+    const spy = vi.spyOn(ipc, 'listTransactions');
+    render(<TransactionsView ipc={ipc} budgetId={BID} currencyCode="USD" />);
+
+    expect(await screen.findByText('Showing 1–100 of 105 transactions')).toBeInTheDocument();
+    expect(spy).toHaveBeenLastCalledWith(
+      BID,
+      expect.objectContaining({ limit: 100, offset: 0 }),
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    expect(await screen.findByText('Showing 101–105 of 105 transactions')).toBeInTheDocument();
+    expect(spy).toHaveBeenLastCalledWith(
+      BID,
+      expect.objectContaining({ limit: 100, offset: 100 }),
+    );
+    expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+
+    await user.click(screen.getByRole('button', { name: 'Previous' }));
+    expect(await screen.findByText('Showing 1–100 of 105 transactions')).toBeInTheDocument();
+
+    spy.mockClear();
+    const input = screen.getByLabelText('Search transactions');
+    fireEvent.change(input, { target: { value: 'UniqueNeedle' } });
+    expect(spy).not.toHaveBeenCalled();
+    await waitFor(
+      () => {
+        expect(spy).toHaveBeenCalledWith(
+          BID,
+          expect.objectContaining({ search: 'UniqueNeedle', offset: 0 }),
+        );
+      },
+      { timeout: 1500 },
+    );
+    expect(await screen.findByText('Showing 1–1 of 1 transactions')).toBeInTheDocument();
   });
 });

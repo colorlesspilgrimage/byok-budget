@@ -168,35 +168,6 @@ async fn twelve_month_multi_bank_cc_simulation_matches_caches_and_balances() -> 
             let sm = h.month(month_m).await;
             assert_master_identity(&sm);
         }
-
-        // Verify SQL caches match live computed summary numbers.
-        let cached: Option<(i64, i64, i64, i64)> = sqlx::query_as(
-            "SELECT rta_minor, cash_in_minor, held_minor, cash_total_minor FROM budget_month_summary_cache \
-             WHERE budget_id = ?1 AND month = ?2",
-        )
-        .bind(&h.budget.id)
-        .bind(format!("{ym}-01"))
-        .fetch_optional(h.state.db.pool())
-        .await?;
-        let c = cached.expect("summary cache row exists for simulated month");
-        assert_eq!(
-            c,
-            (
-                s.rta_minor,
-                s.cash_in_minor,
-                s.held_minor,
-                s.cash_total_minor
-            )
-        );
-
-        let cache_cat_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM budget_month_category_cache WHERE budget_id = ?1 AND month = ?2",
-        )
-        .bind(&h.budget.id)
-        .bind(format!("{ym}-01"))
-        .fetch_one(h.state.db.pool())
-        .await?;
-        assert_eq!(cache_cat_count as usize, s.categories.len());
     }
 
     // Independent account-balance sum check for Cash at December.
@@ -293,19 +264,33 @@ async fn undo_restores_exact_caches_and_detects_conflicts() -> anyhow::Result<()
     let chk = h.acct("checking", "Checking", 100000, "2027-01-01").await;
     h.bud("2027-01", "Groceries", 20000).await;
 
-    // Snapshot all summary + category cache rows (ignoring volatile updated_at timestamp).
-    type SummaryCacheTuple = (String, i64, i64, i64, i64, i64, i64, i64, String);
-    type CategoryCacheTuple = (String, String, i64, i64, i64, i64);
+    // Snapshot live computed month summaries to verify undo restores exact integer state.
+    type MonthSnap = (String, i64, i64, i64, i64, i64, i64);
     let snapshot = |pool: sqlx::SqlitePool| {
         let bid = h.budget.id.clone();
         async move {
-            let s: Vec<SummaryCacheTuple> = sqlx::query_as(
-                "SELECT month, rta_minor, cash_in_minor, total_budgeted_minor, prior_overspend_deduction_minor, held_minor, activity_total_minor, cash_total_minor, overspending_policy FROM budget_month_summary_cache WHERE budget_id = ?1 ORDER BY month",
-            ).bind(&bid).fetch_all(&pool).await?;
-            let c: Vec<CategoryCacheTuple> = sqlx::query_as(
-                "SELECT month, category_id, carry_in_minor, budgeted_minor, activity_minor, available_minor FROM budget_month_category_cache WHERE budget_id = ?1 ORDER BY month, category_id",
-            ).bind(&bid).fetch_all(&pool).await?;
-            Ok::<_, sqlx::Error>((s, c))
+            let mut tx = pool.begin().await?;
+            let series = byok_budget_lib::budget::engine::compute_series_range_tx(
+                &mut tx, &bid, "2027-01", "2027-12",
+            )
+            .await?;
+            tx.commit().await?;
+            Ok::<_, anyhow::Error>(
+                series
+                    .into_iter()
+                    .map(|(ym, s)| {
+                        (
+                            ym,
+                            s.rta_minor,
+                            s.cash_in_minor,
+                            s.budgeted_total_minor,
+                            s.held_minor,
+                            s.cash_total_minor,
+                            s.activity_total_minor,
+                        )
+                    })
+                    .collect::<Vec<MonthSnap>>(),
+            )
         }
     };
     let before_snap = snapshot(h.state.db.pool().clone()).await?;
@@ -369,7 +354,7 @@ async fn undo_restores_exact_caches_and_detects_conflicts() -> anyhow::Result<()
     let after_snap = snapshot(h.state.db.pool().clone()).await?;
     assert_eq!(
         before_snap, after_snap,
-        "undo all must restore cache rows byte-for-byte in integer/string columns"
+        "undo all must restore computed month summaries byte-for-byte"
     );
     let m = h.month("2027-01").await;
     assert_master_identity(&m);
@@ -798,5 +783,401 @@ async fn cash_flow_and_spending_reports_query_real_sql() -> anyhow::Result<()> {
         .unwrap();
     assert_eq!(g.spent_minor, 8000);
     assert_eq!(g.budgeted_minor, 20000);
+    Ok(())
+}
+
+#[tokio::test]
+async fn uncategorized_protection_and_filter_consistency() -> anyhow::Result<()> {
+    use byok_budget_lib::commands::ledger::{
+        create_transaction_inner, delete_category_inner, list_transactions_inner,
+        update_category_inner,
+    };
+    use byok_budget_lib::ledger::models::{CreateTransactionInput, SplitInput, TransactionFilter};
+
+    let h = Harness::new("subtract-from-next-month-to-budget").await?;
+    let uncat_id = h.cat_id("Uncategorized").await;
+    let groc_id = h.cat_id("Groceries").await;
+    let group_id: String =
+        sqlx::query_scalar("SELECT id FROM category_groups WHERE budget_id = ?1 LIMIT 1")
+            .bind(&h.budget.id)
+            .fetch_one(h.state.db.pool())
+            .await?;
+
+    assert!(update_category_inner(
+        &h.state,
+        &uncat_id,
+        Some("Renamed".into()),
+        None,
+        None,
+        None
+    )
+    .await
+    .is_err());
+    assert!(
+        update_category_inner(&h.state, &uncat_id, None, Some(group_id), None, None)
+            .await
+            .is_err()
+    );
+    assert!(
+        update_category_inner(&h.state, &uncat_id, None, None, None, Some(true))
+            .await
+            .is_err()
+    );
+    // sort_order-only update is allowed (harmless ordering tweak).
+    assert!(
+        update_category_inner(&h.state, &uncat_id, None, None, Some(999), None)
+            .await
+            .is_ok()
+    );
+    assert!(delete_category_inner(&h.state, &uncat_id).await.is_err());
+
+    let chk = h.acct("checking", "Checking", 100_000, "2026-01-01").await;
+    let off = h
+        .acct_with_ob("checking", "Off Budget", 0, "2026-01-01", false)
+        .await;
+
+    let t1 = h
+        .txn(
+            &chk.id,
+            "2026-01-05",
+            -5000,
+            Some("Uncategorized"),
+            "Mystery 1",
+        )
+        .await;
+    assert_eq!(t1.category_id.as_deref(), Some(uncat_id.as_str()));
+
+    let t_pending = h
+        .txn(
+            &chk.id,
+            "2026-01-06",
+            -1200,
+            Some("Uncategorized"),
+            "Pending Row",
+        )
+        .await;
+    sqlx::query("UPDATE transactions SET pending = 1 WHERE id = ?1")
+        .bind(&t_pending.id)
+        .execute(h.state.db.pool())
+        .await?;
+
+    // Split parent with category_id NULL (one leg Uncategorized): must NOT appear as unsplit Uncategorized.
+    let t_split = create_transaction_inner(
+        &h.state,
+        &CreateTransactionInput {
+            budget_id: h.budget.id.clone(),
+            account_id: chk.id.clone(),
+            posted_date: "2026-01-07".into(),
+            amount_minor: -5000,
+            payee_name: Some("Split Parent".into()),
+            payee_id: None,
+            memo: None,
+            category_id: None,
+            is_cleared: Some(true),
+            source: None,
+            review_status: None,
+            splits: Some(vec![
+                SplitInput {
+                    category_id: Some(uncat_id.clone()),
+                    amount_minor: -3000,
+                    memo: None,
+                },
+                SplitInput {
+                    category_id: Some(groc_id.clone()),
+                    amount_minor: -2000,
+                    memo: None,
+                },
+            ]),
+        },
+    )
+    .await?;
+    assert_eq!(t_split.category_id, None);
+
+    // Off-budget Uncategorized transaction excluded by include_in_budget = 1.
+    h.txn(
+        &off.id,
+        "2026-01-08",
+        -700,
+        Some("Uncategorized"),
+        "Off Budget Unk",
+    )
+    .await;
+    // Tombstoned Uncategorized transaction excluded.
+    let t_tomb = h
+        .txn(&chk.id, "2026-01-09", -900, Some("Uncategorized"), "Tomb")
+        .await;
+    sqlx::query("UPDATE transactions SET source_deleted_at = '2026-01-10T00:00:00Z' WHERE id = ?1")
+        .bind(&t_tomb.id)
+        .execute(h.state.db.pool())
+        .await?;
+
+    let page = list_transactions_inner(
+        &h.state,
+        &h.budget.id,
+        &TransactionFilter {
+            uncategorized_only: Some(true),
+            limit: Some(100),
+            ..Default::default()
+        },
+    )
+    .await?;
+    let ids: Vec<&str> = page.items.iter().map(|v| v.txn.id.as_str()).collect();
+    assert_eq!(ids, vec![t1.id.as_str()], "unexpected uncat rows: {ids:?}");
+
+    // Uncategorized envelope activity = unsplit t1 (-5000) + split leg (-3000) = -8000 (pending/tombstone excluded).
+    let m = h.month("2026-01").await;
+    common::assert_master_identity(&m);
+    assert_eq!(common::cat(&m, "Uncategorized").activity_minor, -8000);
+    assert_eq!(m.uncategorized_activity_minor, -8000);
+    Ok(())
+}
+
+#[tokio::test]
+async fn tombstoned_rows_do_not_block_account_or_category_delete() -> anyhow::Result<()> {
+    use byok_budget_lib::commands::ledger::{
+        create_category_inner, delete_account_inner, delete_category_inner,
+    };
+    use byok_budget_lib::ledger::models::CreateCategoryInput;
+
+    let h = Harness::new("subtract-from-next-month-to-budget").await?;
+    let group_id: String =
+        sqlx::query_scalar("SELECT id FROM category_groups WHERE budget_id = ?1 LIMIT 1")
+            .bind(&h.budget.id)
+            .fetch_one(h.state.db.pool())
+            .await?;
+
+    // 1. Account with only tombstoned non-opening transactions can be deleted.
+    let acct = h
+        .acct("checking", "Doomed Account", 10_000, "2026-02-01")
+        .await;
+    let t = h
+        .txn(&acct.id, "2026-02-03", -1500, Some("Groceries"), "Gone")
+        .await;
+    sqlx::query("UPDATE transactions SET source_deleted_at = '2026-02-04T00:00:00Z' WHERE id = ?1")
+        .bind(&t.id)
+        .execute(h.state.db.pool())
+        .await?;
+    delete_account_inner(&h.state, &acct.id).await?;
+
+    // 2. Category referenced only by tombstoned transaction + tombstoned split can be deleted.
+    let tmp_cat = create_category_inner(
+        &h.state,
+        &CreateCategoryInput {
+            budget_id: h.budget.id.clone(),
+            group_id: group_id.clone(),
+            name: "TombstonedOnlyCat".into(),
+            is_income: Some(false),
+            sort_order: Some(50),
+        },
+    )
+    .await?;
+    let acct2 = h
+        .acct("checking", "Keeper Account", 50_000, "2026-02-01")
+        .await;
+    let t_cat = h
+        .txn(&acct2.id, "2026-02-05", -2200, None, "Direct Cat")
+        .await;
+    sqlx::query("UPDATE transactions SET category_id = ?2 WHERE id = ?1")
+        .bind(&t_cat.id)
+        .bind(&tmp_cat.id)
+        .execute(h.state.db.pool())
+        .await?;
+    let t_split = create_transaction_inner_split_for_test(&h, &acct2.id, &tmp_cat.id).await?;
+    for tid in [&t_cat.id, &t_split] {
+        sqlx::query(
+            "UPDATE transactions SET source_deleted_at = '2026-02-06T00:00:00Z' WHERE id = ?1",
+        )
+        .bind(tid)
+        .execute(h.state.db.pool())
+        .await?;
+    }
+    delete_category_inner(&h.state, &tmp_cat.id).await?;
+    let cat_left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM categories WHERE id = ?1")
+        .bind(&tmp_cat.id)
+        .fetch_one(h.state.db.pool())
+        .await?;
+    assert_eq!(cat_left, 0);
+    let detached: (Option<String>,) =
+        sqlx::query_as("SELECT category_id FROM transactions WHERE id = ?1")
+            .bind(&t_cat.id)
+            .fetch_one(h.state.db.pool())
+            .await?;
+    assert_eq!(detached.0, None);
+    Ok(())
+}
+
+async fn create_transaction_inner_split_for_test(
+    h: &Harness,
+    account_id: &str,
+    cat_id: &str,
+) -> anyhow::Result<String> {
+    use byok_budget_lib::commands::ledger::create_transaction_inner;
+    use byok_budget_lib::ledger::models::{CreateTransactionInput, SplitInput};
+    let groc = h.cat_id("Groceries").await;
+    let t = create_transaction_inner(
+        &h.state,
+        &CreateTransactionInput {
+            budget_id: h.budget.id.clone(),
+            account_id: account_id.to_string(),
+            posted_date: "2026-02-05".into(),
+            amount_minor: -4000,
+            payee_name: Some("Split Tomb".into()),
+            payee_id: None,
+            memo: None,
+            category_id: None,
+            is_cleared: Some(true),
+            source: None,
+            review_status: None,
+            splits: Some(vec![
+                SplitInput {
+                    category_id: Some(cat_id.to_string()),
+                    amount_minor: -2500,
+                    memo: None,
+                },
+                SplitInput {
+                    category_id: Some(groc),
+                    amount_minor: -1500,
+                    memo: None,
+                },
+            ]),
+        },
+    )
+    .await?;
+    Ok(t.id)
+}
+
+#[tokio::test]
+async fn signed_net_refund_report_and_goal_anchor_month_spend() -> anyhow::Result<()> {
+    use byok_budget_lib::commands::goals::{create_savings_goal_inner, get_savings_goals_inner};
+    use byok_budget_lib::commands::ledger::get_spending_by_category_inner as signed_spend_report;
+    use byok_budget_lib::plaid::types::CreateSavingsGoalInput;
+
+    let h = Harness::new("subtract-from-next-month-to-budget").await?;
+    let chk = h
+        .acct("checking", "Checking", 1_000_000, "2026-02-01")
+        .await;
+    let off = h
+        .acct_with_ob("checking", "Off Budget", 0, "2026-02-01", false)
+        .await;
+
+    // Anchor month = 2026-06. Trailing 3 completed months = Mar, Apr, May 2026.
+    h.txn(
+        &chk.id,
+        "2026-02-15",
+        -50_000,
+        Some("Groceries"),
+        "Too Old Feb",
+    )
+    .await;
+    // March net: -9000 + 6000 = -3000.
+    h.txn(
+        &chk.id,
+        "2026-03-10",
+        -9000,
+        Some("Groceries"),
+        "March Spend",
+    )
+    .await;
+    h.txn(
+        &chk.id,
+        "2026-03-12",
+        6000,
+        Some("Groceries"),
+        "March Refund",
+    )
+    .await;
+    // April split leg Groceries -6000 (plus Dining leg -2000 ignored for Groceries).
+    let groc_id = h.cat_id("Groceries").await;
+    let din_id = h.cat_id("Dining Out").await;
+    byok_budget_lib::commands::ledger::create_transaction_inner(
+        &h.state,
+        &byok_budget_lib::ledger::models::CreateTransactionInput {
+            budget_id: h.budget.id.clone(),
+            account_id: chk.id.clone(),
+            posted_date: "2026-04-10".into(),
+            amount_minor: -8000,
+            payee_name: Some("Split April".into()),
+            payee_id: None,
+            memo: None,
+            category_id: None,
+            is_cleared: Some(true),
+            source: None,
+            review_status: None,
+            splits: Some(vec![
+                byok_budget_lib::ledger::models::SplitInput {
+                    category_id: Some(groc_id.clone()),
+                    amount_minor: -6000,
+                    memo: None,
+                },
+                byok_budget_lib::ledger::models::SplitInput {
+                    category_id: Some(din_id),
+                    amount_minor: -2000,
+                    memo: None,
+                },
+            ]),
+        },
+    )
+    .await?;
+    // May net: -3000 + 5000 = +2000 activity -> spend -2000. Total 3m spend = 3000 + 6000 - 2000 = 7000 -> avg 2333.
+    h.txn(&chk.id, "2026-05-10", -3000, Some("Groceries"), "May Spend")
+        .await;
+    h.txn(&chk.id, "2026-05-15", 5000, Some("Groceries"), "May Refund")
+        .await;
+    // Excluded from spend: pending, off-budget, June anchor month.
+    let t_pend = h
+        .txn(
+            &chk.id,
+            "2026-05-20",
+            -77_700,
+            Some("Groceries"),
+            "Pending Big",
+        )
+        .await;
+    sqlx::query("UPDATE transactions SET pending = 1 WHERE id = ?1")
+        .bind(&t_pend.id)
+        .execute(h.state.db.pool())
+        .await?;
+    h.txn(
+        &off.id,
+        "2026-04-05",
+        -88_000,
+        Some("Groceries"),
+        "OffBudget Big",
+    )
+    .await;
+    h.txn(
+        &chk.id,
+        "2026-06-02",
+        -99_000,
+        Some("Groceries"),
+        "June Current Month",
+    )
+    .await;
+
+    let goals = get_savings_goals_inner(&h.state, &h.budget.id, false, Some("2026-06")).await?;
+    assert!(goals.is_empty());
+    create_savings_goal_inner(
+        &h.state,
+        &CreateSavingsGoalInput {
+            budget_id: h.budget.id.clone(),
+            name: "Groceries Goal".into(),
+            category_id: groc_id,
+            target_minor: 100_000,
+            target_date: None,
+        },
+    )
+    .await?;
+    let goals = get_savings_goals_inner(&h.state, &h.budget.id, false, Some("2026-06")).await?;
+    assert_eq!(goals[0].month, "2026-06");
+    assert_eq!(goals[0].avg_monthly_spend_minor, 7000 / 3, "{:?}", goals[0]);
+
+    // Signed report: May net spend = -2000 (refund exceeds outflow).
+    let rows = signed_spend_report(&h.state, &h.budget.id, "2026-05").await?;
+    let gr = rows
+        .iter()
+        .find(|r| r.category_name == "Groceries")
+        .unwrap();
+    assert_eq!(gr.spent_minor, -2000);
+    assert_eq!(gr.activity_minor, 2000);
     Ok(())
 }

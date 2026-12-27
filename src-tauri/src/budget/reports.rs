@@ -22,6 +22,7 @@ pub struct CategorySpendingRow {
     pub category_id: String,
     pub category_name: String,
     pub group_name: String,
+    /// Net expense spend (`-activity_minor`), may be negative when refunds exceed gross spend.
     pub spent_minor: i64,
     pub activity_minor: i64,
     pub budgeted_minor: i64,
@@ -52,7 +53,7 @@ pub async fn get_cash_flow_report(
               AND c.is_income = 1 AND c.is_credit_card_payment = 0
               AND t.source_deleted_at IS NULL AND t.pending = 0 AND t.is_opening_balance = 0
               AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id)
-              AND substr(t.posted_date, 1, 7) >= ?2 AND substr(t.posted_date, 1, 7) <= ?3
+              AND t.posted_date >= (?2 || '-01') AND t.posted_date < date(?3 || '-01', '+1 month')
             UNION ALL
             SELECT substr(t.posted_date, 1, 7) AS ym, s.amount_minor AS amount
             FROM transaction_splits s
@@ -61,9 +62,9 @@ pub async fn get_cash_flow_report(
             JOIN categories c ON c.id = s.category_id
             WHERE t.budget_id = ?1 AND a.include_in_budget = 1
               AND a.type IN ('checking', 'savings', 'cash', 'other_asset')
-              AND c.is_income = 1
+              AND c.is_income = 1 AND c.is_credit_card_payment = 0
               AND t.source_deleted_at IS NULL AND t.pending = 0 AND t.is_opening_balance = 0
-              AND substr(t.posted_date, 1, 7) >= ?2 AND substr(t.posted_date, 1, 7) <= ?3
+              AND t.posted_date >= (?2 || '-01') AND t.posted_date < date(?3 || '-01', '+1 month')
         ) GROUP BY ym
         "#,
     )
@@ -85,7 +86,7 @@ pub async fn get_cash_flow_report(
               AND c.is_income = 0 AND c.is_credit_card_payment = 0
               AND t.source_deleted_at IS NULL AND t.pending = 0 AND t.is_opening_balance = 0
               AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id)
-              AND substr(t.posted_date, 1, 7) >= ?2 AND substr(t.posted_date, 1, 7) <= ?3
+              AND t.posted_date >= (?2 || '-01') AND t.posted_date < date(?3 || '-01', '+1 month')
             UNION ALL
             SELECT substr(t.posted_date, 1, 7) AS ym, s.amount_minor AS amount
             FROM transaction_splits s
@@ -96,7 +97,7 @@ pub async fn get_cash_flow_report(
               AND a.type IN ('checking', 'savings', 'cash', 'other_asset')
               AND c.is_income = 0 AND c.is_credit_card_payment = 0
               AND t.source_deleted_at IS NULL AND t.pending = 0 AND t.is_opening_balance = 0
-              AND substr(t.posted_date, 1, 7) >= ?2 AND substr(t.posted_date, 1, 7) <= ?3
+              AND t.posted_date >= (?2 || '-01') AND t.posted_date < date(?3 || '-01', '+1 month')
         ) GROUP BY ym
         "#,
     )
@@ -180,7 +181,7 @@ pub async fn get_spending_by_category(
                 category_id,
                 category_name,
                 group_name,
-                spent_minor: (-act).max(0),
+                spent_minor: -act,
                 activity_minor: act,
                 budgeted_minor: bud,
             },

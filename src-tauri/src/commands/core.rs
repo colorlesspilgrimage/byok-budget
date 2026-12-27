@@ -64,7 +64,7 @@ impl From<crate::ai::AiError> for CommandError {
             E::Http { .. } => "ai_http_error",
             E::Network(_) => "ai_network_error",
             E::Timeout => "ai_timeout",
-            E::TruncatedOutput => "ai_truncated_output",
+            E::TruncatedOutput { .. } => "ai_truncated_output",
             E::StructuredOutputFailed { .. } => "structured_output_failed",
             E::Cancelled => "ai_cancelled",
             E::CircuitOpen { .. } => "circuit_open",
@@ -268,7 +268,6 @@ mod tests {
             chat_cancels: Default::default(),
             plaid_runtime,
             minimize_to_tray_on_close: Default::default(),
-            notifications_enabled: Default::default(),
         }
     }
 
@@ -279,7 +278,7 @@ mod tests {
         let health = get_app_health_inner(&state).await?;
         assert_eq!(health.version, "0.1.0-test");
         assert!(health.db_ready);
-        assert_eq!(health.migration_count, 6);
+        assert_eq!(health.migration_count, 7);
         assert_eq!(health.secret_backend, SecretBackend::Keyring);
         assert!(!health.secret_vault_locked);
 

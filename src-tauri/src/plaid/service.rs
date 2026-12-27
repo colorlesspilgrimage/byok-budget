@@ -5,7 +5,6 @@ use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use sqlx::{Row, SqlitePool};
 use tokio_util::sync::CancellationToken;
 
-use crate::budget::engine::refresh_budget_cache_tx;
 use crate::db::undo::{
     fetch_row_by_pk, fetch_splits_for_txns, finish_budget_mutation_tx, insert_change_batch,
     Recorder, TableName,
@@ -15,7 +14,6 @@ use crate::jobs::JobRunner;
 use crate::ledger::accounts::ACCOUNT_TYPES;
 use crate::ledger::accounts::{create_account_tx, get_account_tx};
 use crate::ledger::models::CreateAccountInput;
-use crate::ledger::payees::normalize_payee;
 use crate::ledger::{new_id, now_iso};
 use crate::secrets::SecretStore;
 
@@ -133,14 +131,6 @@ impl BrowserOpener for RecordingBrowserOpener {
     }
 }
 
-pub struct FixedClientFactory(pub Arc<dyn PlaidApi>);
-
-impl PlaidClientFactory for FixedClientFactory {
-    fn client_for(&self, _env: PlaidEnvironment) -> Result<Arc<dyn PlaidApi>, PlaidError> {
-        Ok(self.0.clone())
-    }
-}
-
 /// Cloneable runtime handles shared via AppState (and customized in tests).
 #[derive(Clone)]
 pub struct PlaidRuntime {
@@ -171,22 +161,6 @@ impl PlaidRuntime {
             poll_initial_delay_ms: 2_000,
             poll_steady_delay_ms: 3_000,
             inter_item_delay_ms: 500,
-            inflight_syncs: Arc::new(Mutex::new(HashSet::new())),
-            link_cancels: Arc::new(Mutex::new(HashMap::new())),
-            polling_link_sessions: Arc::new(Mutex::new(HashSet::new())),
-            last_summaries: Arc::new(Mutex::new(HashMap::new())),
-            institution_name_cache: Arc::new(Mutex::new(HashMap::new())),
-        }
-    }
-
-    pub fn for_client(client: Arc<dyn PlaidApi>, retry_policy: RetryPolicy) -> Self {
-        Self {
-            factory: Arc::new(FixedClientFactory(client)),
-            opener: Arc::new(RecordingBrowserOpener::new()),
-            retry_policy,
-            poll_initial_delay_ms: 1,
-            poll_steady_delay_ms: 1,
-            inter_item_delay_ms: 0,
             inflight_syncs: Arc::new(Mutex::new(HashSet::new())),
             link_cancels: Arc::new(Mutex::new(HashMap::new())),
             polling_link_sessions: Arc::new(Mutex::new(HashSet::new())),
@@ -445,6 +419,19 @@ impl PlaidService {
         })
     }
 
+    async fn link_user(&self) -> Result<LinkUser, PlaidError> {
+        Ok(LinkUser {
+            client_user_id: self.stable_client_user_id().await?,
+        })
+    }
+
+    fn hosted_link_options() -> HostedLinkOptions {
+        HostedLinkOptions {
+            url_lifetime_seconds: 1800,
+            completion_redirect_uri: "byokbudget://plaid-linked".to_string(),
+        }
+    }
+
     async fn stable_client_user_id(&self) -> Result<String, PlaidError> {
         let existing: Option<String> = sqlx::query_scalar(
             "SELECT value_json FROM app_settings WHERE key = 'plaid_client_user_id'",
@@ -458,7 +445,7 @@ impl PlaidService {
                 }
             }
         }
-        let id = uuid::Uuid::new_v4().to_string();
+        let id = crate::ledger::new_id();
         sqlx::query(
             "INSERT INTO app_settings (key, value_json) VALUES ('plaid_client_user_id', ?1)",
         )
@@ -481,19 +468,14 @@ impl PlaidService {
         let api = self.runtime.factory.client_for(env)?;
         let req = LinkTokenCreateRequest {
             client_name: cfg.client_name,
-            user: LinkUser {
-                client_user_id: self.stable_client_user_id().await?,
-            },
+            user: self.link_user().await?,
             language: "en".to_string(),
             country_codes: cfg.country_codes,
             products: Some(vec!["transactions".to_string()]),
             transactions: Some(LinkTransactionsOptions {
                 days_requested: cfg.days_requested,
             }),
-            hosted_link: HostedLinkOptions {
-                url_lifetime_seconds: 1800,
-                completion_redirect_uri: "byokbudget://plaid-linked".to_string(),
-            },
+            hosted_link: Self::hosted_link_options(),
             access_token: None,
         };
         let resp = api.create_link_token(&req).await?;
@@ -516,17 +498,12 @@ impl PlaidService {
         let api = self.runtime.factory.client_for(env)?;
         let req = LinkTokenCreateRequest {
             client_name: cfg.client_name,
-            user: LinkUser {
-                client_user_id: self.stable_client_user_id().await?,
-            },
+            user: self.link_user().await?,
             language: "en".to_string(),
             country_codes: vec!["US".to_string(), "CA".to_string()],
             products: None, // Update Mode: omit products per Plaid rules
             transactions: None,
-            hosted_link: HostedLinkOptions {
-                url_lifetime_seconds: 1800,
-                completion_redirect_uri: "byokbudget://plaid-linked".to_string(),
-            },
+            hosted_link: Self::hosted_link_options(),
             access_token: Some(access_token.clone()),
         };
         let resp = api.create_link_token(&req).await?;
@@ -1512,9 +1489,6 @@ impl PlaidService {
             }
         }
 
-        for bid in &affected_budgets {
-            refresh_budget_cache_tx(&mut tx, bid).await?;
-        }
         tx.commit().await?;
 
         // Kick initial sync; failures are recorded on the item and reported via summary defaults.
@@ -1817,9 +1791,6 @@ impl PlaidService {
             .execute(&mut *tx)
             .await?;
             // Insert change batch manually for first budget (or one per affected budget with its own rows).
-            for bid in &budgets {
-                refresh_budget_cache_tx(&mut tx, bid).await?;
-            }
             for (bid, rec) in recs {
                 if rec.ops.is_empty() {
                     continue;
@@ -1848,9 +1819,6 @@ impl PlaidService {
             .bind(&now)
             .execute(&mut *tx)
             .await?;
-            for bid in &budgets {
-                refresh_budget_cache_tx(&mut tx, bid).await?;
-            }
         }
 
         // Remove plaid_items (cascades plaid_accounts via FK); session link history retained without secrets.
@@ -1975,9 +1943,6 @@ impl PlaidService {
                 count += 1;
             }
         }
-        for bid in budgets {
-            refresh_budget_cache_tx(&mut tx, &bid).await?;
-        }
         tx.commit().await?;
         Ok(count)
     }
@@ -2058,10 +2023,11 @@ impl PlaidService {
         budget_id: &str,
     ) -> Result<PlaidPfcMappingsOverview, PlaidError> {
         let mappings_rows = sqlx::query(
-            "SELECT m.pfc_primary, m.pfc_detailed, m.category_id, c.name AS category_name, m.source, m.updated_at \
-             FROM plaid_category_mappings m LEFT JOIN categories c ON c.id = m.category_id \
+            "SELECT m.pfc_primary, m.pfc_detailed, c.id AS category_id, c.name AS category_name, m.source, m.updated_at \
+             FROM plaid_category_mappings m LEFT JOIN categories c ON c.id = m.category_id AND c.budget_id = ?1 \
              ORDER BY m.pfc_primary ASC, m.pfc_detailed ASC",
         )
+        .bind(budget_id)
         .fetch_all(self.pool())
         .await?;
         let mut mappings = Vec::new();
@@ -2078,8 +2044,9 @@ impl PlaidService {
 
         let seen_rows = sqlx::query(
             "SELECT t.plaid_pfc_primary AS p, COALESCE(t.plaid_pfc_detailed, '') AS d, COUNT(*) AS cnt, \
-             (SELECT m.category_id FROM plaid_category_mappings m WHERE m.pfc_primary = t.plaid_pfc_primary AND m.pfc_detailed = COALESCE(t.plaid_pfc_detailed, '') LIMIT 1) AS mapped_cat \
-             FROM transactions t WHERE t.budget_id = ?1 AND t.plaid_pfc_primary IS NOT NULL \
+             (SELECT m.category_id FROM plaid_category_mappings m WHERE m.pfc_primary = t.plaid_pfc_primary AND m.pfc_detailed = COALESCE(t.plaid_pfc_detailed, '') \
+               AND EXISTS (SELECT 1 FROM categories cc WHERE cc.id = m.category_id AND cc.budget_id = ?1) LIMIT 1) AS mapped_cat \
+             FROM transactions t WHERE t.budget_id = ?1 AND t.plaid_pfc_primary IS NOT NULL AND t.source_deleted_at IS NULL \
              GROUP BY p, d ORDER BY cnt DESC LIMIT 60",
         )
         .bind(budget_id)
@@ -2356,14 +2323,6 @@ pub async fn learn_pfc_from_transaction_tx(
     .execute(&mut **tx)
     .await?;
     Ok(true)
-}
-
-pub fn plaid_error_is_transient(e: &PlaidError) -> bool {
-    e.is_retryable_transient()
-}
-
-pub fn parse_norm_for_payee(s: &str) -> String {
-    normalize_payee(s)
 }
 
 impl From<DbError> for PlaidError {

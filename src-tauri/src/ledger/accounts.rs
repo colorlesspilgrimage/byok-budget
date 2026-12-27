@@ -339,7 +339,7 @@ pub async fn delete_account_tx(
         .await?
         .ok_or_else(|| LedgerError::NotFound(format!("account {account_id}")))?;
     let non_opening: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM transactions WHERE account_id = ?1 AND is_opening_balance = 0",
+        "SELECT COUNT(*) FROM transactions WHERE account_id = ?1 AND is_opening_balance = 0 AND source_deleted_at IS NULL",
     )
     .bind(account_id)
     .fetch_one(&mut **tx)

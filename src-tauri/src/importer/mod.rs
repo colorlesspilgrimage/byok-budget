@@ -1,8 +1,7 @@
 pub mod service;
 
-use chrono::{NaiveDate, Utc};
-use rust_decimal::prelude::ToPrimitive;
-use rust_decimal::{Decimal, RoundingStrategy};
+use chrono::NaiveDate;
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -323,13 +322,6 @@ pub struct ImportBatchRollbackReport {
     pub change_batch_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PickPathFilter {
-    pub label: String,
-    pub extensions: Vec<String>,
-}
-
 /// Decode CSV bytes: UTF-8 BOM, UTF-16LE/BE BOM (or NUL-pattern heuristic), else strict UTF-8,
 /// falling back to Windows-1252.
 pub fn decode_csv_bytes(bytes: &[u8]) -> Result<(String, &'static str), LedgerError> {
@@ -492,24 +484,10 @@ pub fn parse_amount_minor(raw: &str) -> Result<Option<i64>, String> {
         .parse()
         .map_err(|_| format!("unrecognized amount '{raw}'"))?;
     let signed = if negate { -dec } else { dec };
-    let cents = (signed * Decimal::from(100))
-        .round_dp_with_strategy(0, RoundingStrategy::MidpointAwayFromZero);
-    cents
-        .to_i64()
+    crate::ledger::decimal_cents_rounded(signed)
         .map(Some)
         .ok_or_else(|| format!("amount '{raw}' out of supported range"))
 }
-
-pub const DATE_FORMAT_CHOICES: [&str; 8] = [
-    "YYYY-MM-DD",
-    "MM/DD/YYYY",
-    "MM/DD/YY",
-    "DD/MM/YYYY",
-    "MM-DD-YYYY",
-    "YYYY/MM/DD",
-    "MMM d, yyyy",
-    "DD MMM YYYY",
-];
 
 fn formats_for_label(label: &str) -> Vec<&'static str> {
     match label.trim().to_lowercase().as_str() {
@@ -689,10 +667,6 @@ pub fn levenshtein_ratio(a: &str, b: &str) -> f64 {
     let dist = prev[m] as f64;
     let max_len = n.max(m) as f64;
     (1.0 - dist / max_len).max(0.0)
-}
-
-pub fn today_utc_ymd() -> String {
-    Utc::now().format("%Y-%m-%d").to_string()
 }
 
 #[cfg(test)]

@@ -435,16 +435,16 @@ impl<'a> ToolContext<'a> {
 
 async fn default_month(pool: &SqlitePool, budget_id: &str) -> Result<String, AiError> {
     let latest: Option<String> = sqlx::query_scalar(
-        "SELECT MAX(substr(posted_date, 1, 7)) FROM transactions WHERE budget_id = ?1 AND source_deleted_at IS NULL",
+        "SELECT MAX(substr(t.posted_date, 1, 7)) FROM transactions t WHERE t.budget_id = ?1 AND t.source_deleted_at IS NULL AND t.pending = 0 AND t.is_opening_balance = 0",
     )
     .bind(budget_id)
     .fetch_one(pool)
     .await?;
-    if let Some(m) = latest {
-        return Ok(m);
-    }
-    let now: String = chrono::Utc::now().format("%Y-%m").to_string();
-    Ok(now)
+    let now = chrono::Local::now().format("%Y-%m").to_string();
+    Ok(match latest {
+        Some(m) if m < now => m,
+        _ => now,
+    })
 }
 
 async fn resolve_month(
@@ -585,7 +585,7 @@ async fn tool_category_spending(
 
     let cats: Vec<(String, String, String)> = sqlx::query_as(
         "SELECT c.id, c.name, g.name FROM categories c JOIN category_groups g ON g.id = c.group_id \
-         WHERE c.budget_id = ?1 AND c.is_archived = 0 AND c.is_income = 0 ORDER BY g.sort_order, c.sort_order",
+         WHERE c.budget_id = ?1 AND c.is_archived = 0 AND c.is_income = 0 AND c.is_credit_card_payment = 0 ORDER BY g.sort_order, c.sort_order",
     )
     .bind(ctx.budget_id)
     .fetch_all(ctx.pool)
@@ -619,54 +619,62 @@ async fn tool_category_spending(
         });
     }
 
-    // Net spend per category per month, excluding transfers, opening balances, excluded accounts, and splits.
-    let excluded_vec: Vec<String> = ctx.excluded_accounts.iter().cloned().collect();
+    // Net expense-category spend (positive = net outflow) per category per month over on-budget
+    // accounts, including split legs and net of refunds (matching budget category activity sign).
+    let first_day = crate::ledger::first_day_of_month(&first_ym);
+    let next_after_end =
+        crate::ledger::first_day_of_month(&crate::ledger::shift_month(&end_month, 1));
+    let mut qb = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+        "SELECT category_id, ym, SUM(-amt) FROM ( \
+            SELECT t.category_id AS category_id, t.account_id AS account_id, substr(t.posted_date, 1, 7) AS ym, t.amount_minor AS amt \
+            FROM transactions t JOIN accounts a ON a.id = t.account_id AND a.budget_id = t.budget_id \
+            WHERE t.budget_id = ",
+    );
+    qb.push_bind(ctx.budget_id.to_string());
+    qb.push(
+        " AND a.include_in_budget = 1 AND t.source_deleted_at IS NULL AND t.pending = 0 \
+            AND t.is_opening_balance = 0 AND t.transfer_pair_id IS NULL \
+            AND t.category_id IS NOT NULL \
+            AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id) \
+            AND t.posted_date >= ",
+    );
+    qb.push_bind(first_day.clone());
+    qb.push(" AND t.posted_date < ");
+    qb.push_bind(next_after_end.clone());
+    qb.push(
+        " UNION ALL \
+            SELECT s.category_id, t.account_id, substr(t.posted_date, 1, 7) AS ym, s.amount_minor \
+            FROM transaction_splits s JOIN transactions t ON t.id = s.transaction_id \
+            JOIN accounts a ON a.id = t.account_id AND a.budget_id = t.budget_id \
+            WHERE t.budget_id = ",
+    );
+    qb.push_bind(ctx.budget_id.to_string());
+    qb.push(
+        " AND a.include_in_budget = 1 AND t.source_deleted_at IS NULL AND t.pending = 0 \
+            AND t.is_opening_balance = 0 AND t.transfer_pair_id IS NULL AND s.category_id IS NOT NULL \
+            AND t.posted_date >= ",
+    );
+    qb.push_bind(first_day);
+    qb.push(" AND t.posted_date < ");
+    qb.push_bind(next_after_end);
+    qb.push(") WHERE 1 = 1");
+    if !ctx.excluded_accounts.is_empty() {
+        let mut ex: Vec<&String> = ctx.excluded_accounts.iter().collect();
+        ex.sort();
+        qb.push(" AND account_id NOT IN (");
+        for (i, aid) in ex.iter().enumerate() {
+            if i > 0 {
+                qb.push(", ");
+            }
+            qb.push_bind((*aid).clone());
+        }
+        qb.push(")");
+    }
+    qb.push(" GROUP BY category_id, ym");
+    let rows: Vec<(String, String, i64)> = qb.build_query_as().fetch_all(ctx.pool).await?;
     let mut spend: HashMap<(String, String), i64> = HashMap::new();
-    let rows: Vec<(String, String, i64)> = sqlx::query_as(
-        "SELECT category_id, substr(posted_date, 1, 7) AS ym, SUM(-amount_minor) FROM transactions \
-         WHERE budget_id = ?1 AND source_deleted_at IS NULL AND pending = 0 AND is_opening_balance = 0 \
-           AND transfer_pair_id IS NULL AND category_id IS NOT NULL AND posted_date >= ?2 \
-           AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = transactions.id) \
-         GROUP BY category_id, ym",
-    )
-    .bind(ctx.budget_id)
-    .bind(crate::ledger::first_day_of_month(&first_ym))
-    .fetch_all(ctx.pool)
-    .await?;
     for (cid, ym, val) in rows {
         spend.insert((cid, ym), val);
-    }
-
-    // Also account for excluded accounts subtraction if any: compute excluded spend separately.
-    if !excluded_vec.is_empty() {
-        let mut ex_spend: HashMap<(String, String), i64> = HashMap::new();
-        let mut q = String::from(
-            "SELECT category_id, substr(posted_date, 1, 7) AS ym, SUM(-amount_minor) FROM transactions \
-             WHERE budget_id = ? AND source_deleted_at IS NULL AND pending = 0 AND is_opening_balance = 0 \
-               AND transfer_pair_id IS NULL AND category_id IS NOT NULL AND posted_date >= ? AND account_id IN (",
-        );
-        q.push_str(
-            &excluded_vec
-                .iter()
-                .map(|_| "?")
-                .collect::<Vec<_>>()
-                .join(","),
-        );
-        q.push_str(") GROUP BY category_id, ym");
-        let mut qb = sqlx::query_as::<_, (String, String, i64)>(&q)
-            .bind(ctx.budget_id)
-            .bind(crate::ledger::first_day_of_month(&first_ym));
-        for a in &excluded_vec {
-            qb = qb.bind(a);
-        }
-        for (cid, ym, val) in qb.fetch_all(ctx.pool).await? {
-            ex_spend.insert((cid, ym), val);
-        }
-        for (k, v) in ex_spend {
-            if let Some(orig) = spend.get_mut(&k) {
-                *orig -= v;
-            }
-        }
     }
 
     let mut items: Vec<CategorySpendSeriesItem> = Vec::new();
@@ -775,7 +783,10 @@ async fn tool_search_transactions(
         base_binds.push(pat);
     }
     if let Some(cid) = category_id {
-        extra_clean.push_str(" AND t.category_id = ?");
+        extra_clean.push_str(
+            " AND (t.category_id = ? OR EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id AND s.category_id = ?))",
+        );
+        base_binds.push(cid.to_string());
         base_binds.push(cid.to_string());
     }
     if let Some(m) = month {
@@ -802,7 +813,7 @@ async fn tool_search_transactions(
 
     let final_select = format!(
         "SELECT t.id, t.account_id, t.posted_date, t.amount_minor, t.raw_payee, COALESCE(t.normalized_payee, ''), \
-         t.memo, t.category_id, COALESCE(c.name, 'Uncategorized'), COALESCE(a.name, '') \
+         t.memo, t.category_id, CASE WHEN t.category_id IS NOT NULL THEN COALESCE(c.name, 'Uncategorized') WHEN EXISTS (SELECT 1 FROM transaction_splits sp WHERE sp.transaction_id = t.id) THEN 'Split' ELSE 'Uncategorized' END, COALESCE(a.name, '') \
          FROM transactions t JOIN accounts a ON a.id = t.account_id LEFT JOIN categories c ON c.id = t.category_id \
          WHERE t.budget_id = ? AND t.source_deleted_at IS NULL AND t.pending = 0 \
            AND t.is_opening_balance = 0 AND t.transfer_pair_id IS NULL{extra_clean}{ex_clause} \

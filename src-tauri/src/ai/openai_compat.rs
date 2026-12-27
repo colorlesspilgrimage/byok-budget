@@ -56,31 +56,6 @@ impl OpenAiCompatibleGateway {
         }
     }
 
-    pub fn preview_body(
-        &self,
-        task: &str,
-        system_prompt: &str,
-        payload: &Value,
-        max_tokens: u32,
-        mode: &str,
-        include_schema: bool,
-    ) -> Value {
-        build_structured_body(
-            "openai_compatible",
-            &self.runtime.model,
-            task,
-            system_prompt,
-            payload,
-            max_tokens,
-            mode,
-            include_schema,
-        )
-    }
-
-    pub fn endpoint_url(&self) -> String {
-        super::gateway::endpoint_request_url("openai_compatible", &self.runtime.base_url)
-    }
-
     #[allow(clippy::too_many_arguments)]
     async fn send_mode(
         &self,
@@ -252,7 +227,10 @@ impl InferenceGateway for OpenAiCompatibleGateway {
 
         let mut ext = extract_openai_chat(&resp.value)?;
         if ext.finish_reason.as_deref() == Some("length") {
-            return Err(AiError::TruncatedOutput);
+            return Err(AiError::TruncatedOutput {
+                prompt_tokens: ext.prompt_tokens.unwrap_or(0),
+                completion_tokens: ext.completion_tokens.unwrap_or(0),
+            });
         }
         if let Ok(value) = self.extract_and_validate(&ext.content, &schema) {
             self.record_mode_capability(&active_mode, true).await;
@@ -285,7 +263,10 @@ impl InferenceGateway for OpenAiCompatibleGateway {
                 .await?;
             let ext2 = extract_openai_chat(&r2.value)?;
             if ext2.finish_reason.as_deref() == Some("length") {
-                return Err(AiError::TruncatedOutput);
+                return Err(AiError::TruncatedOutput {
+                    prompt_tokens: ext2.prompt_tokens.unwrap_or(0),
+                    completion_tokens: ext2.completion_tokens.unwrap_or(0),
+                });
             }
             if let Ok(value) = self.extract_and_validate(&ext2.content, &schema) {
                 self.record_mode_capability(&active_mode, true).await;
@@ -302,7 +283,10 @@ impl InferenceGateway for OpenAiCompatibleGateway {
 
         // Length-truncated invalid JSON is not fixable by JSON repair without smaller batch context.
         if ext.finish_reason.as_deref() == Some("length") {
-            return Err(AiError::TruncatedOutput);
+            return Err(AiError::TruncatedOutput {
+                prompt_tokens: ext.prompt_tokens.unwrap_or(0),
+                completion_tokens: ext.completion_tokens.unwrap_or(0),
+            });
         }
 
         let system_with_schema = format!(
@@ -335,7 +319,16 @@ impl InferenceGateway for OpenAiCompatibleGateway {
             })?;
         let repair_ext = extract_openai_chat(&repair_resp.value)?;
         if repair_ext.finish_reason.as_deref() == Some("length") {
-            return Err(AiError::TruncatedOutput);
+            return Err(AiError::TruncatedOutput {
+                prompt_tokens: ext
+                    .prompt_tokens
+                    .unwrap_or(0)
+                    .saturating_add(repair_ext.prompt_tokens.unwrap_or(0)),
+                completion_tokens: ext
+                    .completion_tokens
+                    .unwrap_or(0)
+                    .saturating_add(repair_ext.completion_tokens.unwrap_or(0)),
+            });
         }
         match self.extract_and_validate(&repair_ext.content, &schema) {
             Ok(value) => {

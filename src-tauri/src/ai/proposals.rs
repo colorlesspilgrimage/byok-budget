@@ -71,7 +71,7 @@ fn iso_in(hours: i64) -> String {
 }
 
 pub(crate) fn current_iso_z() -> String {
-    Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
+    crate::ledger::now_iso_millis_z()
 }
 
 fn validate_kind(kind: &str) -> Result<(), AiError> {

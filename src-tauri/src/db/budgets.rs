@@ -52,7 +52,7 @@ pub async fn create_budget(
         return Err(BudgetError::InvalidCurrency);
     }
 
-    let id = uuid::Uuid::new_v4().to_string();
+    let id = crate::ledger::new_id();
     let now = chrono::Utc::now().to_rfc3339();
 
     let mut tx = pool.begin().await?;

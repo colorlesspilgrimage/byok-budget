@@ -11,6 +11,37 @@ use thiserror::Error;
 
 pub use migrations::MIGRATOR;
 
+pub(crate) fn sqlite_row_to_json(
+    row: &sqlx::sqlite::SqliteRow,
+    cols: &[&str],
+) -> Result<serde_json::Value, sqlx::Error> {
+    use serde_json::{Map, Value};
+    use sqlx::{Row, TypeInfo, ValueRef};
+    let mut map = Map::new();
+    for &col in cols {
+        let raw = row.try_get_raw(col)?;
+        let type_name = raw.type_info().name().to_string();
+        if raw.is_null() {
+            map.insert(col.to_string(), Value::Null);
+        } else if type_name == "INTEGER" {
+            let n: i64 = row.try_get(col)?;
+            map.insert(col.to_string(), serde_json::json!(n));
+        } else if type_name == "REAL" || type_name == "FLOAT" || type_name == "DOUBLE" {
+            let v: f64 = row.try_get(col)?;
+            map.insert(
+                col.to_string(),
+                serde_json::Number::from_f64(v)
+                    .map(Value::Number)
+                    .unwrap_or(Value::Null),
+            );
+        } else {
+            let s: String = row.try_get(col)?;
+            map.insert(col.to_string(), Value::String(s));
+        }
+    }
+    Ok(Value::Object(map))
+}
+
 #[derive(Debug, Error)]
 pub enum DbError {
     #[error("database error: {0}")]
@@ -32,7 +63,7 @@ pub struct Db {
 
 impl Db {
     /// Open a SQLite database at an arbitrary path (used by tests and production startup).
-    /// Applies WAL, foreign_keys=ON, synchronous=FULL, busy_timeout=5000, single-writer pool,
+    /// Applies WAL, foreign_keys=ON, synchronous=NORMAL, cache_size=-16384 (16 MiB), busy_timeout=5000, single-writer pool,
     /// pre-migration VACUUM INTO backup, and embedded migrations.
     pub async fn open_at(db_path: &Path) -> Result<Self, DbError> {
         let app_data_dir = db_path
@@ -48,7 +79,8 @@ impl Db {
             .create_if_missing(true)
             .journal_mode(SqliteJournalMode::Wal)
             .foreign_keys(true)
-            .synchronous(SqliteSynchronous::Full)
+            .synchronous(SqliteSynchronous::Normal)
+            .pragma("cache_size", "-16384")
             .busy_timeout(Duration::from_millis(5000));
 
         let pool = SqlitePoolOptions::new()
@@ -196,7 +228,9 @@ mod tests {
 
         assert!(db.has_table("budgets").await?);
         assert!(db.has_table("app_settings").await?);
-        assert_eq!(db.migration_count().await?, 6);
+        assert_eq!(db.migration_count().await?, 7);
+        assert!(!db.has_table("budget_month_category_cache").await?);
+        assert!(!db.has_table("budget_month_summary_cache").await?);
 
         let mode: (String,) = sqlx::query_as("PRAGMA journal_mode")
             .fetch_one(db.pool())
@@ -209,7 +243,7 @@ mod tests {
         let sync: (i64,) = sqlx::query_as("PRAGMA synchronous")
             .fetch_one(db.pool())
             .await?;
-        assert_eq!(sync.0, 2); // FULL
+        assert_eq!(sync.0, 1); // NORMAL (WAL)
         let busy: (i64,) = sqlx::query_as("PRAGMA busy_timeout")
             .fetch_one(db.pool())
             .await?;
@@ -267,7 +301,7 @@ mod tests {
         assert!(backups[0]
             .file_name()
             .is_some_and(|n| n.to_string_lossy().starts_with("pre-migration-")));
-        assert_eq!(db2.migration_count().await?, 6);
+        assert_eq!(db2.migration_count().await?, 7);
 
         // The backup itself must be a pre-migration snapshot (has legacy data, not new tables).
         let backup_pool = SqlitePoolOptions::new()
@@ -289,7 +323,7 @@ mod tests {
 
         // Reopen is idempotent: no pending migrations -> no extra backup.
         let db3 = Db::open_at(&path).await?;
-        assert_eq!(db3.migration_count().await?, 6);
+        assert_eq!(db3.migration_count().await?, 7);
         let backups_after: usize = std::fs::read_dir(db3.app_data_dir().join("backups"))?.count();
         assert_eq!(backups_after, 1);
         Ok(())

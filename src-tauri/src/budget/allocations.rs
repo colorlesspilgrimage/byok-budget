@@ -2,9 +2,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::budget::engine::{
-    compute_series_range_tx, get_budget_month_tx, policy_for_month, BudgetMonthSummary,
-};
+use crate::budget::engine::{compute_series_range_tx, get_budget_month_tx, BudgetMonthSummary};
 use crate::db::undo::{fetch_row_by_pk, Recorder, TableName};
 use crate::ledger::categories::get_category_tx;
 use crate::ledger::{first_day_of_month, new_id, shift_month, validate_ym, LedgerError};
@@ -184,19 +182,26 @@ pub async fn apply_absolute_budgeted_map_tx(
         .iter()
         .map(|c| (c.category_id.clone(), c.budgeted_minor))
         .collect();
-    for (cid, val) in desired {
-        let cat = get_category_tx(tx, cid)
-            .await?
-            .filter(|c| c.budget_id == budget_id)
-            .ok_or_else(|| {
-                LedgerError::validation(format!("category {cid} not found in budget"))
-            })?;
-        if cat.is_income == 1 {
-            return Err(LedgerError::validation(
-                "cannot allocate to income category",
-            ));
+    if !desired.is_empty() {
+        let cats: Vec<(String, i64)> =
+            sqlx::query_as("SELECT id, is_income FROM categories WHERE budget_id = ?1")
+                .bind(budget_id)
+                .fetch_all(&mut **tx)
+                .await?;
+        let cat_income: HashMap<String, i64> = cats.into_iter().collect();
+        for (cid, val) in desired {
+            let Some(&is_income) = cat_income.get(cid) else {
+                return Err(LedgerError::validation(format!(
+                    "category {cid} not found in budget"
+                )));
+            };
+            if is_income == 1 {
+                return Err(LedgerError::validation(
+                    "cannot allocate to income category",
+                ));
+            }
+            after_budgeted.insert(cid.clone(), *val);
         }
-        after_budgeted.insert(cid.clone(), *val);
     }
     check_allocation_floor(&before, &after_budgeted, context)?;
 
@@ -595,16 +600,4 @@ pub async fn set_overspending_policy_tx(
     let after_row = fetch_row_by_pk(tx, TableName::Budgets, &pk).await?.unwrap();
     recorder.record_update(TableName::Budgets, before_row, after_row);
     Ok(())
-}
-
-pub async fn get_current_policy_for_month_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    budget_id: &str,
-    month: &str,
-) -> Result<String, LedgerError> {
-    let s: String = sqlx::query_scalar("SELECT settings_json FROM budgets WHERE id = ?1")
-        .bind(budget_id)
-        .fetch_one(&mut **tx)
-        .await?;
-    Ok(policy_for_month(&s, month).as_str().to_string())
 }

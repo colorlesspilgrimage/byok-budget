@@ -2,12 +2,10 @@ use std::collections::{BTreeSet, HashMap};
 use std::str::FromStr;
 use std::time::Instant;
 
-use rust_decimal::prelude::ToPrimitive;
-use rust_decimal::{Decimal, RoundingStrategy};
+use rust_decimal::Decimal;
 use serde_json::Number;
 use sqlx::Row;
 
-use crate::budget::engine::refresh_budget_cache_tx;
 use crate::ledger::payees::upsert_payee_tx;
 use crate::ledger::{is_cash_account_type, new_id, now_iso};
 use crate::rules::service::ImportCategorizer;
@@ -34,9 +32,7 @@ impl Drop for SyncLockGuard {
 
 pub fn plaid_amount_to_minor(num: &Number) -> Option<i64> {
     let dec = Decimal::from_str(&num.to_string()).ok()?;
-    let signed = (dec * Decimal::from(100))
-        .round_dp_with_strategy(0, RoundingStrategy::MidpointAwayFromZero);
-    signed.to_i64().map(|v| -v)
+    crate::ledger::decimal_cents_rounded(dec).map(|v| -v)
 }
 
 #[derive(Clone)]
@@ -275,7 +271,6 @@ impl PlaidService {
         .await?;
 
         for bid in &budgets_touched {
-            refresh_budget_cache_tx(&mut tx, bid).await?;
             sqlx::query("UPDATE budgets SET revision = revision + 1 WHERE id = ?1")
                 .bind(bid)
                 .execute(&mut *tx)
@@ -619,6 +614,22 @@ fn pfc_parts(t: &PlaidTransaction) -> (Option<String>, Option<String>) {
     }
 }
 
+async fn resolve_mapped_or_uncat_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    la: &LocalAccountInfo,
+    t: &PlaidTransaction,
+    payee_name: &str,
+    cat: &ImportCategorizer,
+    uncat_id: &str,
+) -> Result<(Option<String>, bool), sqlx::Error> {
+    Ok(
+        match resolve_category_tx(tx, la, t, payee_name, cat).await? {
+            Some(cid) => (Some(cid), true),
+            None => (Some(uncat_id.to_string()), false),
+        },
+    )
+}
+
 async fn resolve_category_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     la: &LocalAccountInfo,
@@ -683,7 +694,7 @@ async fn resolve_category_tx(
         }
     }
 
-    // 3. Unmapped -> NULL category (preserved via direct SQL, not create_transaction_tx's Uncategorized fallback).
+    // 3. Unmapped -> None (callers assign built-in Uncategorized category and mark needs_review).
     Ok(None)
 }
 
@@ -801,16 +812,24 @@ async fn apply_added_tx(
         } else {
             amount_minor
         };
+        let uncat_id = crate::ledger::categories::find_uncategorized_category_tx(
+            tx,
+            &la.budget_id,
+            &mut crate::db::undo::Recorder::new(),
+        )
+        .await?
+        .id;
         let existing_cat: Option<String> = pr.try_get("category_id")?;
-        let resolved_cat = match &existing_cat {
-            Some(c) => Some(c.clone()),
-            None => resolve_category_tx(tx, la, t, &payee_name, cat).await?,
-        };
-        let review_status = if resolved_cat.is_some() {
-            "ok"
+        let (resolved_cat, is_mapped) = if let Some(c) = existing_cat {
+            if c != uncat_id || edited.iter().any(|f| f == "category_id") {
+                (Some(c), true)
+            } else {
+                resolve_mapped_or_uncat_tx(tx, la, t, &payee_name, cat, &uncat_id).await?
+            }
         } else {
-            "needs_review"
+            resolve_mapped_or_uncat_tx(tx, la, t, &payee_name, cat, &uncat_id).await?
         };
+        let review_status = if is_mapped { "ok" } else { "needs_review" };
         let raw_payee = t.name.clone();
         sqlx::query(
             "UPDATE transactions SET external_id = ?2, pending_transaction_id = ?3, pending = 0, posted_date = ?4, amount_minor = ?5, raw_payee = ?6, plaid_pfc_primary = ?7, plaid_pfc_detailed = ?8, category_id = ?9, review_status = ?10, source_deleted_at = NULL, is_cleared = 1, updated_at = ?11 WHERE id = ?1",
@@ -829,19 +848,25 @@ async fn apply_added_tx(
         .execute(&mut **tx)
         .await?;
         stats.merged_pending += 1;
-        if resolved_cat.is_none() {
+        if review_status == "needs_review" {
             new_uncat_ids.push(pid);
         }
         return Ok(false);
     }
 
     // Brand-new insert. Handle tombstoned row with same external_id (revived by Plaid re-add).
-    let category_id = resolve_category_tx(tx, la, t, &payee_name, cat).await?;
-    let review_status = if category_id.is_some() {
-        "ok"
-    } else {
-        "needs_review"
-    };
+    // Unmapped rows land in the built-in Uncategorized envelope (not NULL category_id) so category
+    // activity sums to cash deltas (master accounting identity); they stay `needs_review`.
+    let uncat_id = crate::ledger::categories::find_uncategorized_category_tx(
+        tx,
+        &la.budget_id,
+        &mut crate::db::undo::Recorder::new(),
+    )
+    .await?
+    .id;
+    let (category_id, is_mapped) =
+        resolve_mapped_or_uncat_tx(tx, la, t, &payee_name, cat, &uncat_id).await?;
+    let review_status = if is_mapped { "ok" } else { "needs_review" };
     let payee_id = upsert_payee_tx(
         tx,
         &la.budget_id,
@@ -894,7 +919,7 @@ async fn apply_added_tx(
             stats.possible_manual_duplicates += 1;
         }
     }
-    if category_id.is_none() {
+    if review_status == "needs_review" {
         new_uncat_ids.push(id);
     }
     Ok(true)
@@ -945,7 +970,18 @@ async fn apply_modified_tx(
     } else {
         new_amount
     };
-    let mut review_status: String = if cur_cat.is_some() {
+    let uncat_id = crate::ledger::categories::find_uncategorized_category_tx(
+        tx,
+        &la.budget_id,
+        &mut crate::db::undo::Recorder::new(),
+    )
+    .await?
+    .id;
+    let category_user_edited = edited.iter().any(|f| f == "category_id");
+    let cur_is_mapped = cur_cat
+        .as_deref()
+        .is_some_and(|c| c != uncat_id || category_user_edited);
+    let mut review_status: String = if cur_is_mapped {
         "ok".to_string()
     } else {
         "needs_review".to_string()
@@ -974,14 +1010,21 @@ async fn apply_modified_tx(
         .await?
     };
 
-    // Never clear a non-null category_id; only fill in when currently NULL and not user-edited.
-    let next_cat =
-        if cur_cat.is_some() || edited.iter().any(|f| f == "category_id" || f == "splits") {
-            cur_cat.clone()
-        } else {
-            resolve_category_tx(tx, la, t, &payee_name, cat).await?
-        };
-    if next_cat.is_none() && is_reconciled == 0 && split_count == 0 {
+    // Never clear a non-null mapped category_id; re-resolve only when NULL or still Uncategorized
+    // (not user-edited) so a newly added rule/PFC mapping can categorize a previously unmapped row.
+    let mut next_is_mapped = cur_is_mapped;
+    let next_cat = if category_user_edited
+        || edited.iter().any(|f| f == "splits")
+        || (cur_cat.is_some() && next_is_mapped)
+    {
+        cur_cat.clone()
+    } else {
+        let (cid, mapped) =
+            resolve_mapped_or_uncat_tx(tx, la, t, &payee_name, cat, &uncat_id).await?;
+        next_is_mapped = mapped;
+        cid
+    };
+    if !next_is_mapped && is_reconciled == 0 && split_count == 0 {
         review_status = "needs_review".to_string();
     }
     if is_reconciled == 1 && review_status != "needs_review" {

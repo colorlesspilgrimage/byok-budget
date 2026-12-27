@@ -392,7 +392,7 @@ export interface CategorySpendingRow {
   categoryId: string;
   categoryName: string;
   groupName: string;
-  spentMinor: number;
+  spentMinor: number; // Net spend (`-activityMinor`), negative when refunds exceed gross spend
   activityMinor: number;
   budgetedMinor: number;
 }
@@ -402,7 +402,7 @@ export interface ChangeBatch {
   budgetId: string;
   description: string;
   source: string;
-  inverseJson: string;
+  inverseJson?: string;
   appliedAt: string;
   undoneAt: string | null;
   baseRevision: number;
@@ -555,7 +555,6 @@ export interface RuleActions {
   category_id?: string | null;
   payee_name?: string | null;
   memo?: string | null;
-  add_tag?: unknown;
   mark_cleared?: boolean | null;
 }
 

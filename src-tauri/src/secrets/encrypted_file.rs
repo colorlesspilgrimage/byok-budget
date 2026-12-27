@@ -11,6 +11,7 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 
 use super::{validate_secret_key, SecretError, SecretStore};
 
@@ -36,7 +37,7 @@ struct VaultState {
     salt: [u8; 16],
     verifier: Option<EncryptedBlob>,
     entries: HashMap<String, EncryptedBlob>,
-    key: Option<[u8; 32]>,
+    key: Option<Zeroizing<[u8; 32]>>,
 }
 
 pub struct EncryptedFileSecretStore {
@@ -94,19 +95,8 @@ impl EncryptedFileSecretStore {
         Ok(store)
     }
 
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
     pub fn is_locked(&self) -> bool {
         self.state.lock().map(|s| s.key.is_none()).unwrap_or(true)
-    }
-
-    pub fn is_initialized(&self) -> bool {
-        self.state
-            .lock()
-            .map(|s| s.verifier.is_some())
-            .unwrap_or(false)
     }
 
     /// Unlock with Argon2id(passphrase, salt). Initializes the vault on first unlock.
@@ -116,7 +106,22 @@ impl EncryptedFileSecretStore {
             .lock()
             .map_err(|_| SecretError::Crypto("vault mutex poisoned".to_string()))?;
         if state.key.is_some() {
-            return Ok(());
+            if passphrase.is_empty() {
+                return Err(SecretError::InvalidPassphrase);
+            }
+            let derived = derive_key(passphrase, &state.salt)?;
+            let valid = if let Some(verifier) = &state.verifier {
+                decrypt_blob(&derived, verifier, VERIFIER_AAD)
+                    .map(|plain| plain == VERIFIER_PLAIN)
+                    .unwrap_or(false)
+            } else {
+                state.key.as_ref().is_some_and(|k| **k == *derived)
+            };
+            return if valid {
+                Ok(())
+            } else {
+                Err(SecretError::InvalidPassphrase)
+            };
         }
         if passphrase.is_empty() {
             return Err(SecretError::InvalidPassphrase);
@@ -177,8 +182,8 @@ impl EncryptedFileSecretStore {
         Ok(())
     }
 
-    fn active_key(state: &VaultState) -> Result<[u8; 32], SecretError> {
-        state.key.ok_or(SecretError::Locked)
+    fn active_key(state: &VaultState) -> Result<Zeroizing<[u8; 32]>, SecretError> {
+        state.key.clone().ok_or(SecretError::Locked)
     }
 }
 
@@ -230,14 +235,14 @@ impl SecretStore for EncryptedFileSecretStore {
     }
 }
 
-fn derive_key(passphrase: &str, salt: &[u8; 16]) -> Result<[u8; 32], SecretError> {
+fn derive_key(passphrase: &str, salt: &[u8; 16]) -> Result<Zeroizing<[u8; 32]>, SecretError> {
     // OWASP minimum Argon2id profile: 19 MiB memory, 2 iterations, 1 lane, 32-byte output.
     let params = Params::new(19_456, 2, 1, Some(32))
         .map_err(|e| SecretError::Crypto(format!("argon2 params: {e}")))?;
     let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
-    let mut out = [0u8; 32];
+    let mut out = Zeroizing::new([0u8; 32]);
     argon2
-        .hash_password_into(passphrase.as_bytes(), salt, &mut out)
+        .hash_password_into(passphrase.as_bytes(), salt, &mut *out)
         .map_err(|e| SecretError::Crypto(format!("argon2id kdf: {e}")))?;
     Ok(out)
 }
@@ -344,6 +349,19 @@ mod tests {
         // Correct passphrase unlocks and decrypts persisted ciphertext.
         locked.unlock("correct horse")?;
         assert_eq!(locked.get_secret("ai:key")?.as_deref(), Some(secret));
+
+        // Already unlocked: a wrong second passphrase must still fail verification.
+        assert!(matches!(
+            locked.unlock("definitely wrong passphrase"),
+            Err(SecretError::InvalidPassphrase)
+        ));
+        assert!(matches!(
+            locked.unlock(""),
+            Err(SecretError::InvalidPassphrase)
+        ));
+        assert_eq!(locked.get_secret("ai:key")?.as_deref(), Some(secret));
+        // Correct second passphrase remains a no-op success.
+        locked.unlock("correct horse")?;
         Ok(())
     }
 

@@ -630,40 +630,17 @@ pub async fn ai_preview_egress_inner(
     };
 
     let scope = load_privacy_scope(pool, &row.id).await?;
-    let uncat: Option<String> = sqlx::query_scalar(
-        "SELECT id FROM categories WHERE budget_id = ?1 AND name = 'Uncategorized' AND is_income = 0 AND is_credit_card_payment = 0 LIMIT 1",
-    )
-    .bind(&budget_id)
-    .fetch_optional(pool)
-    .await?;
+    let uncat = crate::ledger::categories::find_uncategorized_category_id(pool, &budget_id).await?;
 
-    let mut qb = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-        "SELECT t.id, t.budget_id, t.account_id, t.posted_date, t.amount_minor, t.payee_id, t.raw_payee, \
-         t.normalized_payee, t.memo, t.category_id, t.user_edited_fields_json, t.updated_at, \
-         a.type AS account_type, a.is_closed AS account_closed \
-         FROM transactions t JOIN accounts a ON a.id = t.account_id \
-         WHERE t.budget_id = ",
-    );
-    qb.push_bind(budget_id.clone());
-    qb.push(" AND t.source_deleted_at IS NULL AND t.transfer_pair_id IS NULL AND a.is_closed = 0");
-    if let Some(ids) = &input.transaction_ids {
-        qb.push(" AND t.id IN (");
-        for (i, id) in ids.iter().enumerate() {
-            if i > 0 {
-                qb.push(", ");
-            }
-            qb.push_bind(id.clone());
-        }
-        qb.push(")");
-    } else {
-        qb.push(" AND (t.category_id IS NULL");
-        if let Some(uc) = &uncat {
-            qb.push(" OR t.category_id = ");
-            qb.push_bind(uc.clone());
-        }
-        qb.push(")");
-    }
-    qb.push(" ORDER BY t.posted_date ASC LIMIT ");
+    let mut qb = sqlx::QueryBuilder::<sqlx::Sqlite>::new(crate::ai::categorize::CANDIDATE_SELECT);
+    crate::ai::categorize::candidate_filter_sql(
+        &mut qb,
+        &budget_id,
+        uncat.as_deref(),
+        &scope,
+        input.transaction_ids.as_deref(),
+    )?;
+    qb.push(" ORDER BY t.posted_date ASC, t.id ASC LIMIT ");
     qb.push_bind(input.limit.unwrap_or(10).clamp(1, 25));
     let rows = qb
         .build_query_as::<crate::ai::privacy::CandidateBatchRow>()

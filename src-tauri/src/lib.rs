@@ -57,12 +57,6 @@ pub fn run() {
                     false,
                 )
                 .await;
-                let notifications_flag = crate::commands::flags::read_bool_flag(
-                    db.pool(),
-                    crate::commands::flags::NOTIFICATIONS_ENABLED,
-                    false,
-                )
-                .await;
                 Ok::<AppState, anyhow::Error>(AppState {
                     db,
                     secrets,
@@ -71,7 +65,6 @@ pub fn run() {
                     chat_cancels: Default::default(),
                     plaid_runtime,
                     minimize_to_tray_on_close: AtomicBool::new(minimize_flag),
-                    notifications_enabled: AtomicBool::new(notifications_flag),
                 })
             })
             .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;

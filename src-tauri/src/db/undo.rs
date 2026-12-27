@@ -4,18 +4,15 @@
 //! - domain writes,
 //! - `Recorder` inverse ops accumulated in forward application order,
 //! - `budgets.revision` increment,
-//! - `change_batches` insert, and
-//! - budget month cache recomputation.
+//! - `change_batches` insert.
 //!
 //! Undo replays `inverse_json` in reverse order (children/parents ordered by FK depth)
 //! inside a single SQLite transaction, validating optimistic `after` snapshots so a
 //! stale batch cannot clobber newer user edits.
 
-use std::collections::BTreeMap;
-
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
-use sqlx::{sqlite::SqliteRow, FromRow, Row, SqlitePool, TypeInfo, ValueRef};
+use serde_json::Value;
+use sqlx::{sqlite::SqliteRow, FromRow, SqlitePool};
 
 use crate::ledger::{new_id, now_iso, LedgerError};
 
@@ -26,6 +23,7 @@ pub struct ChangeBatch {
     pub budget_id: String,
     pub description: String,
     pub source: String,
+    #[serde(skip_serializing, default)]
     pub inverse_json: String,
     pub applied_at: String,
     pub undone_at: Option<String>,
@@ -238,12 +236,6 @@ impl Recorder {
         });
     }
 
-    pub fn record_create_many(&mut self, table: TableName, rows: Vec<Value>) {
-        if !rows.is_empty() {
-            self.ops.push(InverseOp::CreateRows { table, rows });
-        }
-    }
-
     pub fn record_delete(&mut self, table: TableName, row: Value) {
         self.ops.push(InverseOp::DeleteRows {
             table,
@@ -261,29 +253,17 @@ impl Recorder {
 }
 
 fn row_to_json(row: &SqliteRow, table: TableName) -> Result<Value, sqlx::Error> {
-    let mut map = Map::new();
-    for &col in table.all_cols() {
-        let raw = row.try_get_raw(col)?;
-        let type_name = raw.type_info().name().to_string();
-        if raw.is_null() {
-            map.insert(col.to_string(), Value::Null);
-        } else if type_name == "INTEGER" {
-            let n: i64 = row.try_get(col)?;
-            map.insert(col.to_string(), serde_json::json!(n));
-        } else if type_name == "REAL" || type_name == "FLOAT" || type_name == "DOUBLE" {
-            let v: f64 = row.try_get(col)?;
-            map.insert(
-                col.to_string(),
-                serde_json::Number::from_f64(v)
-                    .map(Value::Number)
-                    .unwrap_or(Value::Null),
-            );
-        } else {
-            let s: String = row.try_get(col)?;
-            map.insert(col.to_string(), Value::String(s));
-        }
-    }
-    Ok(Value::Object(map))
+    crate::db::sqlite_row_to_json(row, table.all_cols())
+}
+
+fn pk_where_sql(table: TableName) -> String {
+    table
+        .pk_cols()
+        .iter()
+        .enumerate()
+        .map(|(i, c)| format!("{c} = ?{}", i + 1))
+        .collect::<Vec<_>>()
+        .join(" AND ")
 }
 
 pub async fn fetch_row_by_pk(
@@ -292,12 +272,7 @@ pub async fn fetch_row_by_pk(
     row_like: &Value,
 ) -> Result<Option<Value>, LedgerError> {
     let pks = table.pk_cols();
-    let where_sql = pks
-        .iter()
-        .enumerate()
-        .map(|(i, c)| format!("{c} = ?{}", i + 1))
-        .collect::<Vec<_>>()
-        .join(" AND ");
+    let where_sql = pk_where_sql(table);
     let sql = format!("SELECT * FROM {} WHERE {where_sql}", table.as_str());
     let mut q = sqlx::query(&sql);
     for pk in pks {
@@ -315,14 +290,41 @@ pub async fn fetch_rows_by_ids(
     table: TableName,
     ids: &[String],
 ) -> Result<Vec<Value>, LedgerError> {
-    let mut out = Vec::new();
-    for id in ids {
-        let v = fetch_row_by_pk(tx, table, &serde_json::json!({ "id": id })).await?;
-        if let Some(row) = v {
-            out.push(row);
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    if table.pk_cols() != ["id"] {
+        let mut out = Vec::new();
+        for id in ids {
+            if let Some(v) = fetch_row_by_pk(tx, table, &serde_json::json!({ "id": id })).await? {
+                out.push(v);
+            }
+        }
+        return Ok(out);
+    }
+    // Chunked IN (...) lookups avoid N round-trips and stay under SQLite's 999 bind limit.
+    let mut by_id: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
+    for chunk in ids.chunks(900) {
+        let placeholders = (1..=chunk.len())
+            .map(|i| format!("?{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT * FROM {} WHERE id IN ({placeholders})",
+            table.as_str()
+        );
+        let mut q = sqlx::query(&sql);
+        for id in chunk {
+            q = q.bind(id);
+        }
+        for row in q.fetch_all(&mut **tx).await? {
+            let val = row_to_json(&row, table)?;
+            if let Some(id) = val.get("id").and_then(Value::as_str) {
+                by_id.insert(id.to_string(), val);
+            }
         }
     }
-    Ok(out)
+    Ok(ids.iter().filter_map(|id| by_id.get(id).cloned()).collect())
 }
 
 pub async fn fetch_allocation_rows_for_category(
@@ -407,12 +409,7 @@ async fn delete_by_pk(
     row: &Value,
 ) -> Result<(), LedgerError> {
     let pks = table.pk_cols();
-    let where_sql = pks
-        .iter()
-        .enumerate()
-        .map(|(i, c)| format!("{c} = ?{}", i + 1))
-        .collect::<Vec<_>>()
-        .join(" AND ");
+    let where_sql = pk_where_sql(table);
     let sql = format!("DELETE FROM {} WHERE {where_sql}", table.as_str());
     let mut q = sqlx::query(&sql);
     for pk in pks {
@@ -568,8 +565,8 @@ pub async fn apply_inverse_json(
     Ok(())
 }
 
-/// Refresh budget month caches and persist the inverse change batch (if non-empty) in the same
-/// transaction. Call before committing any ledger/budget mutation transaction.
+/// Persist the inverse change batch (if non-empty) in the current transaction.
+/// Call before committing any ledger/budget mutation transaction.
 pub async fn finish_budget_mutation_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     budget_id: &str,
@@ -577,7 +574,6 @@ pub async fn finish_budget_mutation_tx(
     source: &str,
     recorder: Recorder,
 ) -> Result<Option<ChangeBatch>, LedgerError> {
-    crate::budget::engine::refresh_budget_cache_tx(tx, budget_id).await?;
     insert_change_batch(tx, budget_id, description, source, recorder, true).await
 }
 
@@ -655,7 +651,7 @@ pub async fn list_change_batches(
 ) -> Result<Vec<ChangeBatch>, LedgerError> {
     let limit = limit.clamp(1, 500);
     let rows = sqlx::query_as::<_, ChangeBatch>(
-        "SELECT id, budget_id, description, source, inverse_json, applied_at, undone_at, base_revision, applied_revision \
+        "SELECT id, budget_id, description, source, '' AS inverse_json, applied_at, undone_at, base_revision, applied_revision \
          FROM change_batches WHERE budget_id = ?1 ORDER BY applied_revision DESC, applied_at DESC, rowid DESC LIMIT ?2",
     )
     .bind(budget_id)
@@ -674,7 +670,7 @@ pub async fn get_budget_revision(pool: &SqlitePool, budget_id: &str) -> Result<i
     )
 }
 
-/// Execute undo of a specific batch and return affected month bounds so caller can refresh caches.
+/// Execute undo of a specific batch inside the current transaction.
 pub async fn undo_batch_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     batch_id: &str,
@@ -701,8 +697,6 @@ pub async fn undo_batch_tx(
         .execute(&mut **tx)
         .await?;
 
-    crate::budget::engine::refresh_budget_cache_tx(tx, &batch.budget_id).await?;
-
     let revision: i64 = sqlx::query_scalar(
         "UPDATE budgets SET revision = revision + 1 WHERE id = ?1 RETURNING revision",
     )
@@ -716,13 +710,4 @@ pub async fn undo_batch_tx(
         description: batch.description,
         revision,
     })
-}
-
-/// Map of non-null fields helper used by domain modules when constructing row snapshots.
-pub fn row_snapshot(pairs: Vec<(&str, Value)>) -> Value {
-    let mut map = BTreeMap::new();
-    for (k, v) in pairs {
-        map.insert(k.to_string(), v);
-    }
-    serde_json::to_value(map).unwrap_or(Value::Object(Map::new()))
 }

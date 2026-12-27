@@ -186,7 +186,7 @@ pub async fn reconcile_account_tx(
     .await?;
 
     let count_row = sqlx::query(
-        "SELECT COUNT(*) AS c FROM transactions WHERE account_id = ?1 AND posted_date <= ?2 AND is_reconciled = 1",
+        "SELECT COUNT(*) AS c FROM transactions WHERE account_id = ?1 AND posted_date <= ?2 AND is_reconciled = 1 AND source_deleted_at IS NULL",
     )
     .bind(account_id)
     .bind(statement_date)

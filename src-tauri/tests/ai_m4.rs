@@ -323,7 +323,7 @@ async fn migration_0005_schema_and_cascades_and_chat_memos_scope() {
         .await
         .unwrap();
     seed_cats(&h).await;
-    assert_eq!(h.state.db.migration_count().await.unwrap(), 6);
+    assert_eq!(h.state.db.migration_count().await.unwrap(), 7);
     let pid = setup_provider(&h, true).await;
 
     // include_memos_chat defaults to 0 and toggles via command.
@@ -2034,4 +2034,151 @@ async fn stress_10k_transactions_tools_and_recurring() {
     .await
     .unwrap();
     assert!(bills.iter().any(|b| b.payee == "Monthly Internet ISP"));
+}
+
+#[tokio::test]
+async fn category_spending_tool_includes_splits_excludes_off_budget_and_nets_refunds() {
+    let h = common::Harness::new("subtract-from-next-month-to-budget")
+        .await
+        .unwrap();
+    let acct = h
+        .acct("checking", "Checking", 1_000_000, "2026-05-01")
+        .await;
+    let off = h
+        .acct_with_ob("checking", "Off Budget", 0, "2026-05-01", false)
+        .await;
+    let excl = h
+        .acct("checking", "Privacy Excluded", 0, "2026-05-01")
+        .await;
+
+    h.txn(&acct.id, "2026-05-03", -5000, Some("Groceries"), "G1")
+        .await;
+    h.txn(&acct.id, "2026-05-04", 2000, Some("Groceries"), "Refund G")
+        .await;
+    let groc_id = h.cat_id("Groceries").await;
+    let din_id = h.cat_id("Dining Out").await;
+    byok_budget_lib::commands::ledger::create_transaction_inner(
+        &h.state,
+        &byok_budget_lib::ledger::models::CreateTransactionInput {
+            budget_id: h.budget.id.clone(),
+            account_id: acct.id.clone(),
+            posted_date: "2026-05-05".into(),
+            amount_minor: -8000,
+            payee_name: Some("Split G".into()),
+            payee_id: None,
+            memo: None,
+            category_id: None,
+            is_cleared: Some(true),
+            source: None,
+            review_status: None,
+            splits: Some(vec![
+                byok_budget_lib::ledger::models::SplitInput {
+                    category_id: Some(groc_id.clone()),
+                    amount_minor: -5000,
+                    memo: None,
+                },
+                byok_budget_lib::ledger::models::SplitInput {
+                    category_id: Some(din_id),
+                    amount_minor: -3000,
+                    memo: None,
+                },
+            ]),
+        },
+    )
+    .await
+    .unwrap();
+    h.txn(&off.id, "2026-05-06", -7000, Some("Groceries"), "OffB G")
+        .await;
+    h.txn(&excl.id, "2026-05-07", -9000, Some("Groceries"), "Excl G")
+        .await;
+
+    // With no extra privacy exclusions, tool net spend == -category activity in budget engine.
+    let scope_all = PrivacyScope::default();
+    let tctx_all = tool_ctx(
+        &h,
+        &scope_all,
+        HashMap::new(),
+        std::collections::HashSet::new(),
+    );
+    let out = execute_tool(
+        &tctx_all,
+        "get_category_spending",
+        &json!({ "months": 1, "month": "2026-05", "categoryName": "Groceries" }),
+    )
+    .await
+    .unwrap();
+    let summary_m = h.month("2026-05").await;
+    let m_groc_act = summary_m
+        .categories
+        .iter()
+        .find(|c| c.name == "Groceries")
+        .unwrap()
+        .activity_minor;
+    assert_eq!(m_groc_act, -17_000);
+    match &out.ui_card {
+        Some(UiCard::CategorySpending { data }) => {
+            let item = data
+                .categories
+                .iter()
+                .find(|i| i.category_id == groc_id)
+                .unwrap();
+            assert_eq!(item.total_spend_minor, 17_000, "{:?}", data.categories);
+            assert_eq!(item.months[0].spend_minor, 17_000);
+        }
+        other => panic!("expected CategorySpending card, got {other:?}"),
+    }
+
+    // With privacy excluded account, its Groceries activity is subtracted consistently.
+    let scope_ex = PrivacyScope {
+        excluded_account_ids: vec![excl.id.clone()],
+        ..Default::default()
+    };
+    let tctx_ex = tool_ctx(&h, &scope_ex, HashMap::new(), scope_ex.excluded_set());
+    let out_ex = execute_tool(
+        &tctx_ex,
+        "get_category_spending",
+        &json!({ "months": 1, "month": "2026-05", "categoryName": "Groceries" }),
+    )
+    .await
+    .unwrap();
+    let exp_total_str = byok_budget_lib::ai::privacy::format_amount_for_llm(8_000, false);
+    assert!(
+        out_ex.model_payload.to_string().contains(&exp_total_str),
+        "{}",
+        out_ex.model_payload
+    );
+}
+
+#[tokio::test]
+async fn chat_user_message_over_32000_chars_rejected_before_provider_call() {
+    let h = common::Harness::new("subtract-from-next-month-to-budget")
+        .await
+        .unwrap();
+    let ctx = AiGatewayContext {
+        gateway_override: None,
+        provider_id: None,
+        is_local_override: None,
+        jobs: None,
+    };
+    let cb: Arc<dyn Fn(ChatEvent) + Send + Sync> = Arc::new(|_| {});
+    let msg = "a".repeat(32_001);
+    let err = run_chat_turn(
+        h.state.db.pool(),
+        h.state.secrets.store(),
+        &SendChatInput {
+            budget_id: h.budget.id.clone(),
+            conversation_id: None,
+            message: msg,
+            request_id: "req-long".into(),
+        },
+        &ctx,
+        tokio_util::sync::CancellationToken::new(),
+        cb,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("32000") || err.to_string().contains("32,000"),
+        "{err}"
+    );
 }

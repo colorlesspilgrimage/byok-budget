@@ -478,7 +478,7 @@ export function computeSpendingByCategory(
         categoryId: c.id,
         categoryName: c.name,
         groupName: groupMap.get(c.groupId)?.name ?? '',
-        spentMinor: Math.max(0, -act),
+        spentMinor: -act,
         activityMinor: act,
         budgetedMinor: budByCat.get(c.id) ?? 0,
       };

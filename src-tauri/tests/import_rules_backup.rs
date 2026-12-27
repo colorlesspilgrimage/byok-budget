@@ -1343,3 +1343,364 @@ async fn demo_budget_created_with_is_demo_and_removed_selectively() {
         .unwrap();
     assert_eq!(remaining, vec!["Test Budget".to_string()]);
 }
+
+#[tokio::test]
+async fn full_json_backup_roundtrips_ai_columns_and_tolerates_legacy_rows() {
+    let h = Harness::new("subtract-from-next-month-to-budget")
+        .await
+        .unwrap();
+    let acct = h.acct("checking", "Checking", 100_000, "2026-03-01").await;
+    let t = h
+        .txn(&acct.id, "2026-03-05", -4321, None, "AI Meta Merchant")
+        .await;
+    let groc_id = h.cat_id("Groceries").await;
+    sqlx::query(
+        "UPDATE transactions SET suggested_category_id = ?2, suggested_payee = 'Suggested Payee', ai_confidence = 0.875, ai_dismissed = 1, ai_suggested_at = '2026-03-06T00:00:00Z' WHERE id = ?1",
+    )
+    .bind(&t.id)
+    .bind(&groc_id)
+    .execute(h.state.db.pool())
+    .await
+    .unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let p1 = dir.path().join("with_ai.json");
+    export_full_json_inner(&h.state, &h.budget.id, p1.to_str().unwrap())
+        .await
+        .unwrap();
+    let imported = import_full_json_inner(&h.state, p1.to_str().unwrap(), Some("AI Copy 1"))
+        .await
+        .unwrap();
+    let row: (Option<String>, Option<String>, Option<f64>, i64, Option<String>) = sqlx::query_as(
+        "SELECT t.suggested_category_id, t.suggested_payee, t.ai_confidence, t.ai_dismissed, t.ai_suggested_at FROM transactions t JOIN categories c ON c.id = t.suggested_category_id WHERE t.budget_id = ?1 AND t.raw_payee = 'AI Meta Merchant' AND c.name = 'Groceries'",
+    )
+    .bind(&imported.budget_id)
+    .fetch_one(h.state.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(row.1.as_deref(), Some("Suggested Payee"));
+    assert_eq!(row.2, Some(0.875));
+    assert_eq!(row.3, 1);
+    assert_eq!(row.4.as_deref(), Some("2026-03-06T00:00:00Z"));
+
+    // Strip the 5 newer keys to simulate an older export and re-import.
+    let mut v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&p1).unwrap()).unwrap();
+    for tx in v.get_mut("transactions").unwrap().as_array_mut().unwrap() {
+        let obj = tx.as_object_mut().unwrap();
+        for k in [
+            "suggested_category_id",
+            "suggested_payee",
+            "ai_confidence",
+            "ai_dismissed",
+            "ai_suggested_at",
+        ] {
+            obj.remove(k);
+        }
+    }
+    let p2 = dir.path().join("legacy_no_ai.json");
+    std::fs::write(&p2, serde_json::to_vec(&v).unwrap()).unwrap();
+    let imported2 = import_full_json_inner(&h.state, p2.to_str().unwrap(), Some("AI Copy 2"))
+        .await
+        .unwrap();
+    let row2: (Option<String>, Option<String>, Option<f64>, i64, Option<String>) = sqlx::query_as(
+        "SELECT suggested_category_id, suggested_payee, ai_confidence, ai_dismissed, ai_suggested_at FROM transactions WHERE budget_id = ?1 AND raw_payee = 'AI Meta Merchant'",
+    )
+    .bind(&imported2.budget_id)
+    .fetch_one(h.state.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(row2, (None, None, None, 0, None));
+}
+
+#[tokio::test]
+async fn csv_exports_neutralize_formula_cells_and_encrypted_cap_is_512_mib() {
+    let h = Harness::new("subtract-from-next-month-to-budget")
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+
+    // 1. Oversize sparse encrypted file rejected via size cap before decrypt (512 MiB + 1).
+    let big_bk = dir.path().join("huge.bbkp");
+    let f = std::fs::File::create(&big_bk).unwrap();
+    f.set_len(512 * 1024 * 1024 + 1).unwrap();
+    drop(f);
+    let err = inspect_encrypted_backup(&h.state.db, big_bk.to_str().unwrap(), "passphrase-12345")
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("512 MiB"), "{err}");
+
+    // 2. Formula payloads in account/group/category/payee/memo/splits are prefixed with '.
+    let group = byok_budget_lib::commands::ledger::create_category_group_inner(
+        &h.state,
+        &byok_budget_lib::ledger::models::CreateGroupInput {
+            budget_id: h.budget.id.clone(),
+            name: "@Group".into(),
+            sort_order: Some(99),
+        },
+    )
+    .await
+    .unwrap();
+    let cat = create_category_inner(
+        &h.state,
+        &byok_budget_lib::ledger::models::CreateCategoryInput {
+            budget_id: h.budget.id.clone(),
+            group_id: group.id.clone(),
+            name: "=WeirdCat".into(),
+            is_income: Some(false),
+            sort_order: Some(1),
+        },
+    )
+    .await
+    .unwrap();
+    let acct = create_account_inner(
+        &h.state,
+        &byok_budget_lib::ledger::models::CreateAccountInput {
+            budget_id: h.budget.id.clone(),
+            account_type: "checking".into(),
+            name: "+Acct".into(),
+            mask: None,
+            starting_balance_minor: Some(50_000),
+            starting_balance_date: Some("2026-03-01".into()),
+            include_in_budget: Some(true),
+            sort_order: None,
+        },
+    )
+    .await
+    .unwrap();
+    create_transaction_inner(
+        &h.state,
+        &byok_budget_lib::ledger::models::CreateTransactionInput {
+            budget_id: h.budget.id.clone(),
+            account_id: acct.id.clone(),
+            posted_date: "2026-03-05".into(),
+            amount_minor: -12345,
+            payee_name: Some("-cmd".into()),
+            payee_id: None,
+            memo: Some("\t=SUM(1,2)".into()),
+            category_id: Some(cat.id.clone()),
+            is_cleared: Some(false),
+            source: None,
+            review_status: None,
+            splits: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    set_allocation_inner(&h.state, &h.budget.id, "2026-03", &cat.id, 10_000)
+        .await
+        .unwrap();
+    let tx_csv = dir.path().join("tx.csv");
+    let mut tx1 = h.state.db.pool().begin().await.unwrap();
+    export_transactions_csv_tx(&mut tx1, &h.budget.id, tx_csv.to_str().unwrap())
+        .await
+        .unwrap();
+    tx1.commit().await.unwrap();
+    let raw = std::fs::read_to_string(&tx_csv).unwrap();
+    assert!(
+        !raw.contains("=WeirdCat") || raw.contains("'=WeirdCat"),
+        "{raw}"
+    );
+    let mut rdr = csv::Reader::from_reader(raw.as_bytes());
+    let mut saw_row = false;
+    for rec in rdr.records() {
+        let r = rec.unwrap();
+        if r.get(2) == Some("'-cmd") {
+            saw_row = true;
+            assert_eq!(r.get(0), Some("'+Acct"));
+            assert_eq!(r.get(2), Some("'-cmd"));
+            assert_eq!(r.get(3), Some("'=WeirdCat"));
+            assert_eq!(r.get(4), Some("'\t=SUM(1,2)"));
+            assert_eq!(
+                r.get(6),
+                Some("-123.45"),
+                "numeric amount must not be prefixed: {}",
+                &r[6]
+            );
+        }
+    }
+    assert!(
+        saw_row,
+        "exported CSV missing guarded transaction row: {raw}"
+    );
+
+    let alloc_csv = dir.path().join("alloc.csv");
+    let mut tx2 = h.state.db.pool().begin().await.unwrap();
+    export_budget_allocations_csv_tx(
+        &mut tx2,
+        &h.budget.id,
+        alloc_csv.to_str().unwrap(),
+        Some("2026-03"),
+        None,
+    )
+    .await
+    .unwrap();
+    tx2.commit().await.unwrap();
+    let alloc_raw = std::fs::read_to_string(&alloc_csv).unwrap();
+    assert!(
+        alloc_raw.contains(",'@Group,'=WeirdCat,") || alloc_raw.contains("'@Group,'=WeirdCat,"),
+        "{alloc_raw}"
+    );
+
+    let cat_csv = dir.path().join("cat.csv");
+    let mut tx3 = h.state.db.pool().begin().await.unwrap();
+    export_categories_csv_tx(&mut tx3, &h.budget.id, cat_csv.to_str().unwrap())
+        .await
+        .unwrap();
+    tx3.commit().await.unwrap();
+    let cat_raw = std::fs::read_to_string(&cat_csv).unwrap();
+    assert!(cat_raw.contains("'@Group,'=WeirdCat"), "{cat_raw}");
+}
+
+#[tokio::test]
+async fn migration_0007_indexes_cache_drop_and_coalesced_csv_undo() -> anyhow::Result<()> {
+    use byok_budget_lib::commands::undo::undo_change_batch_inner;
+    use byok_budget_lib::importer::{CommitCsvImportInput, CsvMapping};
+    use common::cat;
+
+    let h = Harness::new("subtract-from-next-month-to-budget")
+        .await
+        .unwrap();
+    assert_eq!(h.state.db.migration_count().await?, 7);
+    for tbl in ["budget_month_category_cache", "budget_month_summary_cache"] {
+        let n: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        )
+        .bind(tbl)
+        .fetch_one(h.state.db.pool())
+        .await?;
+        assert_eq!(n, 0, "{tbl} should be dropped");
+    }
+    for idx in [
+        "ix_txn_ext",
+        "ix_txn_pending_txn",
+        "ix_txn_manual_amt",
+        "ix_txn_b_date_id_live",
+        "ix_txn_b_rev_live",
+        "ix_txn_bal_cov",
+        "ix_change_batches_budget_rev",
+    ] {
+        let n: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
+        )
+        .bind(idx)
+        .fetch_one(h.state.db.pool())
+        .await?;
+        assert_eq!(n, 1, "index {idx} missing");
+    }
+
+    let acct = create_account_inner(
+        &h.state,
+        &byok_budget_lib::ledger::models::CreateAccountInput {
+            budget_id: h.budget.id.clone(),
+            account_type: "checking".into(),
+            name: "ImportAcct".into(),
+            mask: None,
+            starting_balance_minor: Some(0),
+            starting_balance_date: Some("2026-05-01".into()),
+            include_in_budget: Some(true),
+            sort_order: None,
+        },
+    )
+    .await?;
+
+    let csv = "Date,Description,Amount\n2026-05-01,Coffee Shop,-4.50\n2026-05-31,Grocery Mart,-25.00\n2026-05-31,Grocery Mart,-25.00\n2026-06-01,Pharmacy,-12.75\n2026-06-15,Book Store,-20.00\n";
+    let mapping = CsvMapping {
+        preset_id: Some("generic".into()),
+        ..Default::default()
+    };
+    let preview = preview_csv_text_inner(&h.state, csv, &acct.id, &mapping).await?;
+    assert_eq!(preview.new_count, 4);
+    assert_eq!(preview.exact_count, 1);
+
+    let committed = commit_csv_import_inner(
+        &h.state,
+        &CommitCsvImportInput {
+            account_id: acct.id.clone(),
+            path: None,
+            text: Some(csv.into()),
+            mapping,
+            import_possible_duplicates: None,
+            selected_row_indices: None,
+            apply_rules: Some(false),
+            label: Some("boundary batch".into()),
+        },
+    )
+    .await?;
+    assert_eq!(committed.imported_count, 4);
+
+    let cb_id = committed.change_batch_id.clone().unwrap();
+    let (inv_json,): (String,) =
+        sqlx::query_as("SELECT inverse_json FROM change_batches WHERE id = ?1")
+            .bind(&cb_id)
+            .fetch_one(h.state.db.pool())
+            .await?;
+    let ops: serde_json::Value = serde_json::from_str(&inv_json)?;
+    let mut create_arrs = 0;
+    for op in ops.as_array().unwrap() {
+        if op.get("op").and_then(|v| v.as_str()) == Some("createRows")
+            && op.get("table").and_then(|v| v.as_str()) == Some("transactions")
+        {
+            create_arrs += 1;
+            assert_eq!(op.get("rows").unwrap().as_array().unwrap().len(), 4);
+        }
+    }
+    assert_eq!(
+        create_arrs, 1,
+        "expected single coalesced transactions CreateRows op: {inv_json}"
+    );
+
+    let groc = h.cat_id("Groceries").await;
+    let income_cat: String = sqlx::query_scalar(
+        "SELECT id FROM categories WHERE budget_id = ?1 AND is_income = 1 LIMIT 1",
+    )
+    .bind(&h.budget.id)
+    .fetch_one(h.state.db.pool())
+    .await?;
+    create_transaction_inner(
+        &h.state,
+        &byok_budget_lib::ledger::models::CreateTransactionInput {
+            budget_id: h.budget.id.clone(),
+            account_id: acct.id.clone(),
+            posted_date: "2026-05-02".into(),
+            amount_minor: 100_000,
+            payee_name: Some("Paycheck".into()),
+            payee_id: None,
+            memo: None,
+            category_id: Some(income_cat),
+            is_cleared: Some(true),
+            source: None,
+            review_status: None,
+            splits: None,
+        },
+    )
+    .await?;
+    set_allocation_inner(&h.state, &h.budget.id, "2026-05", &groc, 10_000).await?;
+    set_allocation_inner(&h.state, &h.budget.id, "2026-06", &groc, 20_000).await?;
+    let m5 = get_budget_month_inner(&h.state, &h.budget.id, "2026-05").await?;
+    let m6 = get_budget_month_inner(&h.state, &h.budget.id, "2026-06").await?;
+    assert_eq!(cat(&m5, "Groceries").budgeted_minor, 10_000);
+    assert_eq!(cat(&m6, "Groceries").budgeted_minor, 20_000);
+
+    undo_change_batch_inner(&h.state, &h.budget.id, Some(&cb_id)).await?;
+    let remaining = list_transactions_inner(
+        &h.state,
+        &h.budget.id,
+        &byok_budget_lib::ledger::models::TransactionFilter {
+            account_id: Some(acct.id.clone()),
+            ..Default::default()
+        },
+    )
+    .await?;
+    assert_eq!(
+        remaining
+            .items
+            .iter()
+            .filter(|t| t.txn.source == "csv")
+            .count(),
+        0,
+        "all imported csv txns removed after undo: {remaining:?}"
+    );
+    Ok(())
+}

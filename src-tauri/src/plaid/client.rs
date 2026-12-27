@@ -15,6 +15,29 @@ use super::error::{sanitize_display_message, PlaidApiError, PlaidError};
 use super::types::*;
 use super::{client_secret_key, PlaidEnvironment};
 
+const MAX_PLAID_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+
+async fn read_plaid_body_bounded(
+    resp: &mut reqwest::Response,
+    cap: usize,
+) -> Result<Vec<u8>, PlaidError> {
+    let mut out = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| PlaidError::Network(e.without_url().to_string()))?
+    {
+        if out.len().saturating_add(chunk.len()) > cap {
+            return Err(PlaidError::Network(format!(
+                "Plaid response exceeded {} MiB size limit",
+                cap / (1024 * 1024)
+            )));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct RetryPolicy {
     /// Maximum total HTTP attempts for rate-limit retries on a single request.
@@ -129,9 +152,8 @@ impl PlaidCredentials for StaticPlaidCredentials {
 
 #[async_trait]
 pub trait PlaidApi: Send + Sync {
-    fn environment(&self) -> PlaidEnvironment;
-
     async fn institutions_get_sample(&self) -> Result<InstitutionsGetResponse, PlaidError>;
+
     async fn create_link_token(
         &self,
         req: &LinkTokenCreateRequest,
@@ -262,10 +284,8 @@ impl PlaidClient {
                 .get("retry-after")
                 .and_then(|h| h.to_str().ok())
                 .and_then(|s| s.trim().parse::<u64>().ok());
-            let bytes = resp
-                .bytes()
-                .await
-                .map_err(|e| PlaidError::Network(e.without_url().to_string()))?;
+            let mut resp = resp;
+            let bytes = read_plaid_body_bounded(&mut resp, MAX_PLAID_RESPONSE_BYTES).await?;
 
             let parsed_val: Option<Value> = serde_json::from_slice(&bytes).ok();
             let obj = parsed_val.as_ref().and_then(|v| v.as_object());
@@ -357,10 +377,6 @@ impl PlaidClient {
 
 #[async_trait]
 impl PlaidApi for PlaidClient {
-    fn environment(&self) -> PlaidEnvironment {
-        self.environment
-    }
-
     async fn institutions_get_sample(&self) -> Result<InstitutionsGetResponse, PlaidError> {
         self.post(
             "/institutions/get",
@@ -518,9 +534,7 @@ impl PlaidApi for PlaidClient {
 
 pub fn balance_number_to_minor(num: &serde_json::Number, is_credit: bool) -> Option<i64> {
     let dec = Decimal::from_str(&num.to_string()).ok()?;
-    let minor = (dec * Decimal::from(100))
-        .round_dp_with_strategy(0, rust_decimal::RoundingStrategy::MidpointAwayFromZero);
-    let v: i64 = rust_decimal::prelude::ToPrimitive::to_i64(&minor)?;
+    let v: i64 = crate::ledger::decimal_cents_rounded(dec)?;
     Some(if is_credit { -v } else { v })
 }
 

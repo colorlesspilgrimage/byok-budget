@@ -137,16 +137,6 @@ pub fn is_loopback_host_literal(host: &str) -> bool {
     }
 }
 
-pub fn is_private_or_local_host_literal(host: &str) -> bool {
-    if is_loopback_host_literal(host) {
-        return true;
-    }
-    match host.trim_matches(['[', ']']).parse::<IpAddr>() {
-        Ok(ip) => matches!(classify_ip(ip), IpClass::Private | IpClass::Cgnat),
-        Err(_) => false,
-    }
-}
-
 /// Full DNS-resolving SSRF guard. Every resolved address is checked and pinned later on the client.
 pub async fn validate_llm_base_url(
     raw: &str,

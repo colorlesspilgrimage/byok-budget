@@ -1,6 +1,6 @@
 //! Privacy scopes, deterministic merchant pseudonyms, PII redaction, and account aliases.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::sync::OnceLock;
 
 use regex::Regex;
@@ -171,14 +171,7 @@ pub fn format_amount_for_llm(amount_minor: i64, round_amounts: bool) -> String {
     } else {
         amount_minor
     };
-    let neg = minor < 0;
-    let abs = minor.unsigned_abs();
-    format!(
-        "{}{}.{:02}",
-        if neg { "-" } else { "" },
-        abs / 100,
-        abs % 100
-    )
+    crate::ledger::format_minor(minor)
 }
 
 pub fn account_alias_name(index: usize) -> String {
@@ -332,10 +325,6 @@ pub fn untrusted_user_message(payload: &Value) -> String {
         "<untrusted_financial_data>\n{}\n</untrusted_financial_data>",
         serde_json::to_string(payload).unwrap_or_else(|_| "{}".to_string())
     )
-}
-
-pub fn first_row_by_id(rows: Vec<CandidateBatchRow>) -> HashMap<String, CandidateBatchRow> {
-    rows.into_iter().map(|r| (r.id.clone(), r)).collect()
 }
 
 #[cfg(test)]

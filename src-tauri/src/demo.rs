@@ -543,7 +543,6 @@ pub async fn create_demo_budget(state: &AppState) -> Result<Budget, LedgerError>
 
     // Drop recorder created during helper calls — demo budget seeding is initial creation, not an undoable user edit.
     let _ = rec;
-    crate::budget::engine::refresh_budget_cache_tx(&mut tx, &budget_id).await?;
     sqlx::query("UPDATE budgets SET revision = 1 WHERE id = ?1")
         .bind(&budget_id)
         .execute(&mut *tx)

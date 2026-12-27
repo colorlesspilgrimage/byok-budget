@@ -92,18 +92,10 @@ export function ProposalCard({
   }
 
   async function handleUndo() {
-    setBusy(true);
-    setError(null);
-    try {
+    await runAction(async () => {
       await ipc.undoChangeBatch(p.budgetId, p.appliedBatchId ?? undefined);
-      const next = await ipc.aiGetProposal(p.id);
-      setP(next);
-      onChanged?.(next);
-    } catch (err) {
-      setError(formatIpcError(err));
-    } finally {
-      setBusy(false);
-    }
+      return ipc.aiGetProposal(p.id);
+    });
   }
 
   const isBudgetKind = p.kind === 'budget_plan' || p.kind === 'allocation';

@@ -33,7 +33,7 @@ pnpm audit                                  # includes dev-only test tooling
 
 - **Chain:** `sqlx 0.8.6` (`sqlite` feature) → `sqlx-sqlite` → `libsqlite3-sys ^0.30.1` (bundled SQLite).
 - **Why not fixed:** patched `libsqlite3-sys >=0.39.0` is only pulled by `sqlx 0.9.x`, a breaking major upgrade. `sqlx` is already built with `default-features = false` and only `["runtime-tokio-rustls", "sqlite", "migrate", "macros", "chrono"]` (no MySQL/Postgres drivers compiled).
-- **Reachability:** the advisory requires specific crafted SQLite database/WAL recovery inputs. byok-budget opens a single local SQLite database owned by the current user under the OS app-data directory (`budget.db`, created with owner-only permissions), never opens attacker-supplied `.db`/WAL files from the network, and does not run SQLite in untrusted multi-tenant mode. Migration 1–6 SQL is static and shipped inside the binary.
+- **Reachability:** the advisory requires specific crafted SQLite database/WAL recovery inputs. byok-budget opens a single local SQLite database owned by the current user under the OS app-data directory (`budget.db`, created with owner-only permissions), never opens attacker-supplied `.db`/WAL files from the network, and does not run SQLite in untrusted multi-tenant mode. Migration 1–7 SQL is static and shipped inside the binary.
 
 ### RUSTSEC-2023-0071 — `rsa 0.9.10` (Marvin timing side-channel)
 
@@ -55,7 +55,7 @@ pnpm audit                                  # includes dev-only test tooling
 
 | Check | Result |
 | --- | --- |
-| CSP `script-src` | `script-src 'self'` only — **no `unsafe-eval`**, **no remote script hosts**. `connect-src` restricted to `'self' ipc: http://ipc.localhost` plus Vite HMR `ws://localhost:1420` (dev server port; release assets load locally). |
+| CSP `script-src` | `script-src 'self'` only — **no `unsafe-eval`**, **no remote script hosts**. `connect-src` in production restricted to `'self' ipc: http://ipc.localhost` only — static `ws://localhost:1420` was removed (Tauri injects dev WebSocket URLs automatically only in dev builds). |
 | `dangerouslySetInnerHTML` in `src/` | **0 matches** — release notes and AI output render as escaped React text (`<pre>` / text nodes). |
 | `withGlobalTauri` | `false` — no global `window.__TAURI__` bridge exposure. |
 | Tauri capabilities (`src-tauri/capabilities/default.json`) | `["core:default", "core:event:default", "dialog:allow-open", "dialog:allow-save"]` only. **No `shell:*` permissions** (no `shell:allow-execute`), **no `fs:*` permissions**, **no updater JS permissions** (`updater` intentionally not in capabilities — all updater calls go through Rust commands), **no notification JS permissions** (Rust `NotificationExt` only). |
@@ -65,7 +65,17 @@ pnpm audit                                  # includes dev-only test tooling
 | OS installer signing vs updater signing | OS bundles are intentionally unsigned (`signingIdentity` unset, no Apple/Windows cert envs in `release.yml`). Tauri Updater artifacts are minisign-signed using GitHub secret `TAURI_SIGNING_PRIVATE_KEY` and verified by the pubkey pinned in `src-tauri/tauri.conf.json`. |
 | Private key hygiene | Local updater private key stored outside the repo at `~/.config/byok-budget/updater-signing-private.key` (`0600`). Never committed or printed in CI logs. |
 
-## 5. Follow-ups post-v1.0
+## 5. Pre-v1 security hardening summary
+
+The pre-v1 security audit fixes added defense-in-depth limits and secret-hygiene measures:
+
+- **Spreadsheet formula injection:** CSV text cells starting with `=`, `+`, `-`, `@`, `\t`, `\r`, or whitespace followed by `= + - @` are prefixed with `'` in all CSV exports (numeric amount/date columns untouched).
+- **Bounded untrusted file/network reads:** full JSON import capped at 128 MiB (metadata + `take(cap+1)`); encrypted backup files capped at 512 MiB; AI HTTP 2xx JSON bodies capped at 32 MiB and error bodies at 1 MiB (with cancel racing); SSE undelimited buffers capped at 8 MiB; cumulative streamed chat text/tool args capped at 32 MiB; Plaid HTTP bodies capped at 64 MiB; user chat messages capped at 32,000 chars. Blocking Argon2/decrypt/snapshot encryption and file write paths run in `tokio::task::spawn_blocking`.
+- **Prompt injection / output redaction:** budget-plan `user_notes` and category/group allowlist lines neutralize `<` and `>` so user text cannot close `<user_preferences>` tags. Plaid `access_token` / `public_token` / `link_token` structs use manual redacted `Debug` (`***`).
+- **Vault key hygiene:** master keys held in `Zeroizing<[u8; 32]>` so memory is wiped on lock/drop; calling `unlock` on an already-unlocked vault verifies the passphrase against the stored verifier (returns `InvalidPassphrase` on mismatch) rather than blindly returning `Ok(())`.
+- **Write-only state removed:** the unused `AppState.notifications_enabled` in-memory cache was removed; notification delivery continues to read the DB flag (`notifications_enabled`) authoritatively.
+
+## 6. Follow-ups post-v1.0
 
 1. Track `sqlx` 0.9 migration (or backport) to eliminate `libsqlite3-sys` advisory ignore and drop bundled MySQL lock entries cleanly.
 2. Track `keyring` / `tauri-plugin-opener` releases moving `secret-service` and `zbus` to `zbus >=6.9.0`.
