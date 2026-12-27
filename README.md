@@ -15,11 +15,12 @@ A private, local desktop budgeting app powered by **Bring Your Own Key (BYOK)** 
 ## Documents
 
 - [Feature research](docs/FEATURE_RESEARCH.md) — competitive landscape, user needs, feature catalog, MoSCoW priorities, Plaid vs. SimpleFIN context, and cited sources.
-- [Implementation plan](docs/IMPLEMENTATION_PLAN.md) — Tauri/Rust/SQLite architecture, data model, BYOK inference layer, security model, milestones, testing/evals, risks, and remaining open decisions.
+- [Implementation plan](docs/IMPLEMENTATION_PLAN.md) — Tauri/Rust/SQLite architecture, data model, BYOK inference layer, security model, milestones, testing/evals, and risks.
 - [Plaid desktop integration design](docs/PLAID_DESKTOP.md) — Hosted Link + polling flow, `/transactions/sync` cursor algorithm, sign conventions, pending/removed handling, OAuth consent & re-auth, and Plaid plan/compliance notes.
 
-## Platform targets & license
+## Project metadata
 
-- **v1 targets:** macOS (Apple Silicon + Intel), Windows, and Linux desktop installers via Tauri.
-- Working name: **byok-budget** (bundle identifier TBD before M0).
-- License: TBD (MIT/Apache-2.0 vs. GPL-3.0; decide before adding code).
+- **Bundle identifier:** `com.byokbudget.app` (used for keychain namespace, deep-link scheme, and Tauri config).
+- **License:** [MIT](LICENSE).
+- **Distribution:** Unsigned desktop builds for v1 (macOS `.dmg`/`.app`, Windows `.msi`/NSIS, Linux AppImage/`.deb`), with user-facing first-launch instructions. Tauri's built-in updater uses its own updater artifact keypair (separate from OS code signing) so updates still verify integrity.
+- **v1 targets:** macOS (Apple Silicon + Intel), Windows, and Linux.

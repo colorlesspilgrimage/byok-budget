@@ -1,6 +1,6 @@
 # Implementation Plan: byok-budget (Local Desktop + Plaid + BYOK)
 
-*Planning baseline — December 27, 2026. Decisions locked in: **local desktop app for v1** and **Plaid as the bank connection provider**. No application code should be written until remaining open decisions in §10 are confirmed and Milestone 0 is started.*
+*Planning baseline — December 27, 2026. All major v1 decisions are locked in (see §10): **local Tauri desktop app** (`com.byokbudget.app`, MIT, unsigned OS installers) with **Plaid** bank sync and **BYOK** LLM inference. Repository currently contains planning docs only — start Milestone 0 when ready to build.*
 
 Companion document: [`PLAID_DESKTOP.md`](./PLAID_DESKTOP.md) details the Plaid Hosted Link + cursor-sync design and compliance notes.
 
@@ -33,7 +33,7 @@ Companion document: [`PLAID_DESKTOP.md`](./PLAID_DESKTOP.md) details the Plaid H
 | Money math | `rust_decimal` (`Decimal`) in Rust; SQLite integer minor units (`i64` cents) for persisted amounts | Exact decimal parsing/conversion (especially Plaid string/float amounts converted at boundary to cents), zero IEEE-754 float drift in sums. |
 | Background jobs | SQLite `jobs` table + in-process Tokio worker with priority lanes and per-model semaphores | Interactive chat never starves behind bulk categorization; resumable jobs survive app restarts. |
 | Testing | `cargo test` + `proptest` (Rust property tests), `insta` (snapshot tests), Vitest (TS UI utils), Playwright (web UI component/E2E against mocked Tauri IPC), Tauri WebDriver (`tauri-driver`) for native smoke tests | Golden accounting tests and randomized invariant checks run fast in CI. |
-| Packaging & updates | Tauri bundler (`.dmg`/`.app` universal or per-arch, `.msi`/NSIS, AppImage/`.deb`) + Tauri Updater (signed artifacts) + GitHub Actions matrix builds | Real desktop install experience. Code signing/notarization certificates required for friction-free macOS/Windows installs (see §9 risk & §10 decisions). |
+| Packaging & updates | Tauri bundler (`.dmg`/`.app` per-arch, `.msi`/NSIS, AppImage/`.deb`) + Tauri Updater (using Tauri updater artifact signatures, independent of OS code signing) + GitHub Actions matrix builds | Real desktop install experience. v1 ships **unsigned** OS builds with clear first-launch bypass docs (right-click → Open on macOS, SmartScreen "Run anyway" on Windows); no Apple/Windows code-signing certs budgeted for v1. |
 
 ### Alternatives considered (and why not chosen)
 - **Electron + TypeScript + `better-sqlite3`:** Keeps one language and allows Vercel AI SDK / official Plaid Node SDK. Rejected as default because Electron increases memory/install size and runs secrets/API calls in a Node context that is harder to isolate from the renderer; still a viable fallback if Rust velocity becomes a blocker. (Plaid has no official Rust SDK, but we only use ~8 REST endpoints via `reqwest`.)
@@ -218,7 +218,7 @@ Action proposals & chat tools:
 Estimates assume 1 experienced engineer comfortable with Rust + React. Sequencing and exit criteria are gates, not calendar promises.
 
 ### M0 — Desktop scaffold, keychain & ADRs
-- Lock remaining open decisions (§10): bundle ID, license, platform signing approach, money/liability sign convention.
+- Project identifiers locked in: bundle ID `com.byokbudget.app`, MIT license (root `LICENSE` + `license = "MIT"` in Cargo manifests and `"license": "MIT"` in `package.json`), unsigned OS builds. Write `docs/ACCOUNTING.md` money/liability sign convention in this milestone.
 - Scaffold pnpm + Vite + React + TS strict frontend and Tauri 2 Rust shell; `cargo clippy` / `cargo test` / `vitest` / GitHub Actions matrix builds (macOS, Windows, Linux) with artifact uploads on tags.
 - SQLite (`sqlx`) migrations runner + pre-migration backup, app-data directory permissions, OS keychain wrapper (`set_secret`, `get_secret`, `delete_secret` keyed by namespace) with unit tests using mock keyring store.
 - Strict Tauri CSP and minimal `capabilities/` permissions (no shell open arbitrary commands; allowlist opener only for `https://` URLs via Rust `open` crate/Tauri opener API).
@@ -263,7 +263,7 @@ Estimates assume 1 experienced engineer comfortable with Rust + React. Sequencin
 ### M6 — Desktop hardening, packaging & v1.0 release
 - Onboarding wizard: create budget & home currency -> choose demo or real data -> optional CSV import -> optional Plaid setup (with candid privacy/billing explainer) -> optional BYOK setup with local-Ollama quickstart guide (how to run `ollama pull` + connect loopback URL).
 - Cross-platform polish: keyboard shortcuts (`Ctrl/Cmd+K` command palette, `Ctrl/Cmd+N` new transaction), native menus, window state persistence, system tray minimize-to-background option for periodic sync (opt-in), OS notifications for sync errors or consent expiry (permission-gated).
-- Automated signed release pipeline via GitHub Actions + Tauri Updater (if code-signing certs configured; otherwise document unsigned first-launch instructions transparently). Test update + rollback path.
+- Unsigned release pipeline via GitHub Actions + Tauri bundler producing `.dmg`/`.app` (macOS arm64 + x86_64), `.msi`/NSIS (Windows), and AppImage/`.deb` (Linux). Configure Tauri's own updater signing keypair as a GitHub Actions secret (`TAURI_SIGNING_PRIVATE_KEY`) so Tauri Updater can verify update integrity even though OS code signing is skipped. Publish first-launch instructions in release notes and README. Test update + rollback path on all three OSes.
 - Security pass: SSRF unit/integration tests (DNS rebinding/link-local cases), CSP review, keychain fallback tests, prompt-injection red-team run, dependency audit (`cargo audit`, `pnpm audit`).
 - User docs: install guide per OS, Plaid account/pricing setup walkthrough with screenshots, BYOK provider setup & model recommendations, privacy & data-egress doc, backup/restore guide, troubleshooting matrix.
 - **Exit criteria:** clean install on macOS, Windows, and Linux from release artifacts; new user with CSV can budget in <5 min and with Plaid in <15 min; restore-from-backup drill passes; v1.0.0 tagged.
@@ -285,22 +285,24 @@ Estimates assume 1 experienced engineer comfortable with Rust + React. Sequencin
 | Rust velocity / skill bottleneck (team mostly TS) | Slower delivery vs. pure TS stack | Keep Rust modules layered with thin Tauri commands; early M0 spike to confirm team velocity; Electron + Node fallback documented in §2 if needed. |
 | Local/small models fail JSON schema or tool calling | Ollama users get broken categorization/chat | Probe capabilities at setup; fallback ladder (native schema -> JSON object -> JSON extraction -> single repair retry); concurrency semaphore = 1 for local endpoints; documented model recommendations; graceful non-AI fallback. |
 | LLM cost overrun on user's API key | Surprise bills | Default $5/month cap, rules-first + merchant memory caching, small batches, usage dashboard with estimated cost. |
-| macOS/Windows unsigned app warnings | Bad first-run UX (Gatekeeper / SmartScreen blocks) | Budget for Apple Developer ($99/yr) + Windows code-signing cert (or Azure Trusted Signing) before public v1.0; until then clearly document unsigned dev builds. |
+| macOS/Windows unsigned app warnings | Gatekeeper / SmartScreen warnings on first launch | Accepted trade-off for v1. Provide exact per-OS first-launch steps (macOS: right-click app → Open, or System Settings → Privacy & Security → Open Anyway; Windows: More info → Run anyway; Linux: `chmod +x` AppImage / trust `.deb` signature hash from GitHub release page). Publish SHA-256 checksums on every release. |
 | SQLite concurrent writes from UI + background AI/Plaid jobs | `database is locked` errors | Single-writer connection/mutex, `busy_timeout`, short transactions never spanning network calls, optimistic concurrency checks. |
 
 ---
 
-## 10. Remaining open decisions before coding starts
+## 10. Locked decisions (ready for Milestone 0)
 
-Resolved in this revision:
-- ✅ **Form factor:** Local desktop app for v1 (Tauri 2).
-- ✅ **Bank connection provider:** Plaid (replacing SimpleFIN in v1).
-- ✅ **Secrets model:** User-supplied BYOK LLM keys and BYO Plaid credentials stored in OS keychain (no bundled Plaid `secret`, no mandatory cloud middleman).
+All pre-implementation decisions are confirmed:
 
-Still to confirm at M0:
-1. **Bundle identifier & branding:** e.g. `com.byokbudget.app` vs. reverse-domain you own (needed for keychain namespace, OS deep-link registration, updater signing, and Plaid OAuth app profile).
-2. **License:** MIT, Apache-2.0, or GPL-3.0 (affects whether open-source contributors expect copyleft; proprietary distribution possible under MIT/Apache).
-3. **Code-signing budget:** Apple Developer Program + Windows signing certificate vs. unsigned community builds for initial releases.
-4. **Plaid default plan assumption:** Optimize docs/onboarding for free Plaid **Trial** (10 Items, US/CA) with **Pay-as-you-go** as upgrade path — confirm that matches intended audience.
-5. **Primary OS first:** All three (macOS/Windows/Linux) in CI from M0, or one lead platform first (recommend macOS + Windows first, Linux kept building).
-6. **Rust ownership comfort:** Confirm team is comfortable maintaining Rust domain logic (fallback: Electron + TS core if Rust turns out to slow M1 significantly).
+| Decision | Choice |
+|---|---|
+| **Form factor** | Local desktop app for v1 using **Tauri 2** (Rust core + React/TypeScript webview, SQLite via `sqlx`). |
+| **Bank connection provider** | **Plaid** (`Transactions` product, Hosted Link in system browser + `/transactions/sync` polling, BYO Plaid credentials in OS keychain). |
+| **AI inference model** | **BYOK** LLM inference called directly from the Rust core to user-configured providers (OpenAI, Anthropic, custom OpenAI-compatible/Ollama); AI off by default; user data scopes & PII redaction. |
+| **Secrets storage** | OS keychain for LLM keys, Plaid `secret`, and Plaid `access_token`s (passphrase-encrypted AES-256-GCM fallback on Linux without Secret Service). |
+| **Bundle identifier** | `com.byokbudget.app` (also used for keychain service namespace and `byokbudget://` deep-link registration). |
+| **License** | **MIT** (see root `LICENSE`; set `"license": "MIT"` in `package.json` and `license = "MIT"` in Cargo manifests at M0). |
+| **Code signing** | **Unsigned OS builds** for v1 (no Apple Developer or Windows Authenticode certs required). Tauri Updater still enabled using Tauri's own updater keypair for cryptographic update verification, with SHA-256 release checksums published. |
+| **Plaid plan default in onboarding docs** | Optimize walkthrough for Plaid **Trial** (free up to 10 Production Items for eligible new US/CA teams) with **Pay-as-you-go** as upgrade path. |
+| **Platform CI** | macOS (arm64 + x86_64), Windows, and Linux build in CI from M0; macOS and Windows treated as lead UX platforms. |
+| **Language split** | Rust for ledger/budget/plaid/ai/secrets/db domain logic in Tauri process; TypeScript/React only for UI and IPC client types (Electron + TS fallback retained only as contingency if Rust velocity proves unworkable in M1). |
