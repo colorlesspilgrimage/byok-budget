@@ -1,24 +1,32 @@
 # Dependencies
 node_modules/
 
-# Builds
+# Frontend / build outputs
 dist/
 build/
-.next/
 .turbo/
 out/
 
-# Environment and secrets
+# Rust / Tauri
+target/
+src-tauri/target/
+src-tauri/gen/
+
+# Environment and secrets (never commit real keys)
 .env
 .env.*
 !.env.example
 *.pem
 *.key
+*.p12
+*.keystore
 
 # Local data and databases
 data/
 *.sqlite
 *.sqlite3
+*.sqlite-wal
+*.sqlite-shm
 *.db
 
 # Logs and editor files

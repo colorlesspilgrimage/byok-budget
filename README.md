@@ -1,24 +1,25 @@
 # byok-budget
 
-A privacy-first budgeting application powered by **Bring Your Own Key (BYOK)** AI inference.
+A private, local desktop budgeting app powered by **Bring Your Own Key (BYOK)** AI inference, with **Plaid** bank connections.
 
-> **Status: Planning only.** This repository intentionally contains research and an implementation plan, not application code yet.
+> **Status: Planning only.** This repository intentionally contains research and implementation plans, not application code yet.
 
 ## Product thesis
 
-Most AI finance tools either bundle model access into an expensive subscription or route your financial data through the vendor's AI middleware. `byok-budget` flips that model:
-
-- **Fully usable without AI.** Envelope/zero-based budgeting, manual entry, CSV import, rules, reports, and reconciliation all work deterministically and offline-first on your own machine or server.
-- **BYOK inference, your choice of model.** Connect OpenAI, Anthropic, Google Gemini, OpenRouter, or any OpenAI-compatible local server (Ollama, LM Studio, llama.cpp). Optionally route cheap background tasks (categorization) and complex interactive tasks (budget planning) to different models.
-- **AI proposes, code computes, you approve.** SQL/domain code computes every balance and budget figure. The model interprets, categorizes, explains, and drafts changes. Nothing touches the ledger without schema validation and explicit user confirmation, with one-click undo.
-- **Data minimization by default.** Scope exactly what each AI feature can see, redact/pseudonymize sensitive fields, and send requests straight from your instance to your chosen provider—never through a project-operated proxy.
+- **Local desktop, your data stays on your machine.** Native-feeling desktop app (Tauri 2) storing your ledger in a local SQLite database. The full budgeting experience works offline with AI turned off.
+- **BYOK AI inference.** Connect OpenAI, Anthropic, Google Gemini, OpenRouter, or a local OpenAI-compatible model server (Ollama, LM Studio, llama.cpp). Route cheap background categorization and complex budget planning to different models.
+- **Plaid bank sync without a project middleman server.** Connect banks through Plaid using Plaid **Hosted Link** in your system browser and cursor-based `/transactions/sync` polling. Users supply their own Plaid API credentials (or a future optional token broker), and `access_token`s never leave the device except directly to Plaid.
+- **Secrets stay in the OS keychain and Rust core.** LLM API keys, Plaid `secret`, and Plaid `access_token`s are stored in macOS Keychain / Windows Credential Manager / Linux Secret Service — never in the webview's JavaScript context or plain `localStorage`.
+- **AI proposes, code computes, you approve.** Rust/SQL code computes every balance and budget figure. The model interprets, categorizes, explains, and drafts changes. Nothing touches the ledger without schema validation and explicit confirmation, with one-click undo.
 
 ## Documents
 
-- [Feature research](docs/FEATURE_RESEARCH.md) — competitive landscape, user needs, feature catalog, MoSCoW priorities, and cited sources.
-- [Implementation plan](docs/IMPLEMENTATION_PLAN.md) — architecture, data model, BYOK inference layer, security model, milestones, testing/evals, risks, and open decisions.
+- [Feature research](docs/FEATURE_RESEARCH.md) — competitive landscape, user needs, feature catalog, MoSCoW priorities, Plaid vs. SimpleFIN context, and cited sources.
+- [Implementation plan](docs/IMPLEMENTATION_PLAN.md) — Tauri/Rust/SQLite architecture, data model, BYOK inference layer, security model, milestones, testing/evals, risks, and remaining open decisions.
+- [Plaid desktop integration design](docs/PLAID_DESKTOP.md) — Hosted Link + polling flow, `/transactions/sync` cursor algorithm, sign conventions, pending/removed handling, OAuth consent & re-auth, and Plaid plan/compliance notes.
 
-## Working name & license
+## Platform targets & license
 
-- Working name: **byok-budget** (rename before public launch if desired).
-- License: TBD (AGPL-3.0 if open-source/self-hosted; decide before adding code).
+- **v1 targets:** macOS (Apple Silicon + Intel), Windows, and Linux desktop installers via Tauri.
+- Working name: **byok-budget** (bundle identifier TBD before M0).
+- License: TBD (MIT/Apache-2.0 vs. GPL-3.0; decide before adding code).
