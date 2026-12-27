@@ -1,0 +1,75 @@
+import {
+  ArrowLeftRight,
+  BarChart3,
+  Landmark,
+  Settings,
+  Wallet,
+  type LucideIcon,
+} from 'lucide-react';
+import { clsx } from 'clsx';
+
+export type TabId = 'budget' | 'transactions' | 'accounts' | 'reports' | 'settings';
+
+interface NavItem {
+  id: TabId;
+  label: string;
+  icon: LucideIcon;
+}
+
+export const NAV_ITEMS: NavItem[] = [
+  { id: 'budget', label: 'Budget', icon: Wallet },
+  { id: 'transactions', label: 'Transactions', icon: ArrowLeftRight },
+  { id: 'accounts', label: 'Accounts', icon: Landmark },
+  { id: 'reports', label: 'Reports', icon: BarChart3 },
+  { id: 'settings', label: 'Settings', icon: Settings },
+];
+
+export function Sidebar({
+  activeTab,
+  onSelect,
+}: {
+  activeTab: TabId;
+  onSelect: (tab: TabId) => void;
+}) {
+  return (
+    <aside className="flex w-56 shrink-0 flex-col border-r border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-950/60">
+      <div className="flex items-center gap-2.5 px-5 py-5">
+        <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-teal-700 text-sm font-bold text-white dark:bg-teal-600">
+          B
+        </div>
+        <div>
+          <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+            byok-budget
+          </div>
+          <div className="text-[11px] text-slate-500 dark:text-slate-400">Local-first · MIT</div>
+        </div>
+      </div>
+      <nav aria-label="Primary" className="flex flex-col gap-1 px-3">
+        {NAV_ITEMS.map((item) => {
+          const Icon = item.icon;
+          const active = item.id === activeTab;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => onSelect(item.id)}
+              aria-current={active ? 'page' : undefined}
+              className={clsx(
+                'flex items-center gap-3 rounded-lg px-3 py-2 text-left text-sm font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-teal-600',
+                active
+                  ? 'bg-teal-100 text-teal-900 dark:bg-teal-950 dark:text-teal-200'
+                  : 'text-slate-600 hover:bg-slate-200/70 dark:text-slate-300 dark:hover:bg-slate-800',
+              )}
+            >
+              <Icon className="h-4 w-4" aria-hidden="true" />
+              {item.label}
+            </button>
+          );
+        })}
+      </nav>
+      <div className="mt-auto px-4 py-4 text-[11px] leading-relaxed text-slate-400 dark:text-slate-500">
+        Secrets never leave the Rust core. Envelope engine arrives in M1.
+      </div>
+    </aside>
+  );
+}

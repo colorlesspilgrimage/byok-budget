@@ -2,7 +2,7 @@
 
 A private, local desktop budgeting app powered by **Bring Your Own Key (BYOK)** AI inference, with **Plaid** bank connections.
 
-> **Status: Planning only.** This repository intentionally contains research and implementation plans, not application code yet.
+> **Status: Milestone M0 complete.** Tauri 2 desktop shell, local SQLite migrations + pre-migration backups, OS keychain wrapper with encrypted-file fallback, typed IPC bridge + settings shell, and the M1 accounting specification are implemented. Full envelope ledger math lands in Milestone M1.
 
 ## Product thesis
 
@@ -17,6 +17,32 @@ A private, local desktop budgeting app powered by **Bring Your Own Key (BYOK)** 
 - [Feature research](docs/FEATURE_RESEARCH.md) — competitive landscape, user needs, feature catalog, MoSCoW priorities, Plaid vs. SimpleFIN context, and cited sources.
 - [Implementation plan](docs/IMPLEMENTATION_PLAN.md) — Tauri/Rust/SQLite architecture, data model, BYOK inference layer, security model, milestones, testing/evals, and risks.
 - [Plaid desktop integration design](docs/PLAID_DESKTOP.md) — Hosted Link + polling flow, `/transactions/sync` cursor algorithm, sign conventions, pending/removed handling, OAuth consent & re-auth, and Plaid plan/compliance notes.
+- [Accounting specification](docs/ACCOUNTING.md) — Locked sign convention, envelope equations, credit-card payment envelopes, overspending policies, transfers, refunds, holds, reconciliation, and golden test scenarios (implemented in M1).
+
+## Development (M0+)
+
+Prerequisites: Node.js 22+, pnpm (`packageManager` in `package.json`), Rust stable, and Tauri 2 platform dependencies (`libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `libssl-dev`, `libdbus-1-dev`, `patchelf` on Debian/Ubuntu).
+
+```bash
+pnpm install --frozen-lockfile
+pnpm tauri dev        # native desktop window (runs `pnpm dev` Vite server on :1420)
+pnpm dev              # browser-only dev against in-memory mock IPC bridge
+pnpm test:run         # Vitest UI / IPC unit tests
+pnpm lint             # ESLint flat config (zero warnings)
+pnpm typecheck        # tsc --noEmit (strict)
+pnpm build            # frontend production bundle
+cargo fmt --manifest-path src-tauri/Cargo.toml --check
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path src-tauri/Cargo.toml
+pnpm tauri build --no-bundle   # compile release binary without OS bundle packaging
+```
+
+### Secrets & namespace conventions
+
+- Keychain service name: `com.byokbudget.app` (`keyring` crate: macOS Keychain, Windows Credential Manager, Linux Secret Service via D-Bus).
+- Startup probes the OS keychain with a bounded-time random write/read/delete roundtrip. If unavailable (e.g., headless/minimal Linux without Secret Service), the app falls back to `<app_data_dir>/secrets.enc`: AES-256-GCM ciphertexts per key (random 12-byte nonce + AAD bound to key name) with keys derived via Argon2id from a user passphrase and random 16-byte salt (`0600` file permissions). The fallback vault is reported as locked in Settings until the user enters a passphrase; never writes secrets in plaintext.
+- `vault:<label>` namespace isolates user-tested vault labels (labels limited to `[A-Za-z0-9_.-]`, max 64 chars) from reserved namespaces such as `ai:` (LLM keys, M3) and `plaid:` (Plaid secrets/tokens, M5).
+- Secret write IPC returns only `{ stored: true, last4 }`; raw secret values are never returned to the webview.
 
 ## Project metadata
 
