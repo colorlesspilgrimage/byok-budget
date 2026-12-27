@@ -2,7 +2,8 @@ import { useState, type FormEvent, type ReactNode } from 'react';
 import { CheckCircle2, Database, Eye, EyeOff, KeyRound, Lock, ShieldCheck, Trash2 } from 'lucide-react';
 import type { IpcBridge } from '../lib/ipc';
 import { formatIpcError } from '../lib/ipc';
-import type { AppHealth, SecretPutStatus } from '../types';
+import type { AppHealth, Budget, SecretPutStatus } from '../types';
+import { BackupRestoreCard, DemoDataCard, ExportCard } from './settings/DataManagementCards';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { Card, CardContent, CardHeader } from './ui/card';
@@ -13,11 +14,15 @@ export function SettingsPage({
   health,
   healthError,
   onRefreshHealth,
+  activeBudget,
+  onBudgetsChanged,
 }: {
   ipc: IpcBridge;
   health: AppHealth | null;
   healthError: string | null;
   onRefreshHealth: () => Promise<void>;
+  activeBudget?: Budget | null;
+  onBudgetsChanged?: (selectBudgetId?: string) => Promise<void> | void;
 }) {
   return (
     <div className="mx-auto max-w-3xl space-y-6">
@@ -36,6 +41,9 @@ export function SettingsPage({
         ipc={ipc}
         vaultLocked={health?.secretVaultLocked ?? false}
       />
+      <ExportCard ipc={ipc} budgetId={activeBudget?.id ?? null} onBudgetsChanged={onBudgetsChanged} />
+      <BackupRestoreCard ipc={ipc} onBudgetsChanged={onBudgetsChanged} onRefreshHealth={onRefreshHealth} />
+      <DemoDataCard ipc={ipc} activeBudget={activeBudget} onBudgetsChanged={onBudgetsChanged} />
     </div>
   );
 }

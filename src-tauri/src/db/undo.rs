@@ -45,6 +45,8 @@ pub enum TableName {
     TransactionSplits,
     BudgetMonths,
     BudgetAllocations,
+    Rules,
+    MerchantMemory,
 }
 
 impl TableName {
@@ -59,6 +61,8 @@ impl TableName {
             Self::TransactionSplits => "transaction_splits",
             Self::BudgetMonths => "budget_months",
             Self::BudgetAllocations => "budget_allocations",
+            Self::Rules => "rules",
+            Self::MerchantMemory => "merchant_memory",
         }
     }
 
@@ -73,8 +77,8 @@ impl TableName {
     fn fk_depth(self) -> usize {
         match self {
             Self::Budgets | Self::Accounts | Self::CategoryGroups => 0,
-            Self::Payees | Self::Categories | Self::BudgetMonths => 1,
-            Self::Transactions | Self::BudgetAllocations => 2,
+            Self::Payees | Self::Categories | Self::BudgetMonths | Self::Rules => 1,
+            Self::Transactions | Self::BudgetAllocations | Self::MerchantMemory => 2,
             Self::TransactionSplits => 3,
         }
     }
@@ -146,6 +150,7 @@ impl TableName {
                 "external_id",
                 "pending_transaction_id",
                 "import_hash",
+                "import_batch_id",
                 "transfer_pair_id",
                 "category_id",
                 "plaid_pfc_primary",
@@ -166,6 +171,28 @@ impl TableName {
             ],
             Self::BudgetMonths => &["id", "budget_id", "month", "income_held_minor", "notes"],
             Self::BudgetAllocations => &["budget_month_id", "category_id", "budgeted_minor"],
+            Self::Rules => &[
+                "id",
+                "budget_id",
+                "priority",
+                "name",
+                "conditions_json",
+                "actions_json",
+                "enabled",
+                "source",
+                "hit_count",
+                "created_at",
+                "updated_at",
+            ],
+            Self::MerchantMemory => &[
+                "id",
+                "budget_id",
+                "normalized_payee",
+                "category_id",
+                "confirmed_count",
+                "last_used_at",
+                "created_at",
+            ],
         }
     }
 }

@@ -38,6 +38,58 @@ import type {
 } from '../types';
 import { ACCOUNT_TYPES, isCashAccountType } from '../types';
 import type { IpcBridge } from './ipc';
+import type {
+  BackupInspection,
+  CommitCsvImportInput,
+  CommitCsvImportResult,
+  CreateRuleInput,
+  CsvMapping,
+  CsvPreset,
+  CsvPreview,
+  ExportResult,
+  ImportBatch,
+  ImportBatchRollbackReport,
+  ImportFullJsonPreview,
+  ImportFullJsonResult,
+  MerchantMemoryRow,
+  RemoveDemoResult,
+  RestoreResult,
+  CreateBackupResult,
+  Rule,
+  RuleApplyResult,
+  RuleDryRunResult,
+  RuleScopeInput,
+  UpdateRuleInput,
+} from '../types';
+import {
+  MOCK_CSV_PRESETS,
+  commitCsvIntoState,
+  previewCsvTextMock,
+  rollbackBatchInState,
+} from './mockImport';
+import {
+  applyPlannedUpdates,
+  createRuleInState,
+  listRulesInState,
+  planRules,
+  rememberMerchantInState,
+  reorderRulesInState,
+  updateRuleInState,
+} from './mockRules';
+import {
+  buildImportedFullJsonState,
+  buildMockBackupEnvelope,
+  decryptMockBackupEnvelope,
+  exportAllocationsCsvText,
+  exportCategoriesCsvText,
+  exportFullJsonText,
+  exportTransactionsCsvText,
+  inspectMockBackupEnvelope,
+  makeExportResult,
+  makeImportFullJsonResult,
+  previewFullJsonContent,
+} from './mockBackup';
+import { buildDemoBudgetState, filterOutDemoBudgets } from './mockDemo';
 import {
   emptyBudgetState,
   computeCashFlowReport,
@@ -85,6 +137,8 @@ function flattenState(s: MockBudgetState, settingsJson: string): Map<string, str
   for (const sp of s.splits) put(`sp:${sp.id}`, sp);
   for (const bm of s.months) put(`bm:${bm.month}`, bm);
   for (const al of s.allocs) put(`al:${al.month}:${al.categoryId}`, al);
+  for (const r of s.rules) put(`r:${r.id}`, r);
+  for (const mm of s.merchantMemory) put(`mm:${mm.id}`, mm);
   put('settings', { settingsJson });
   return m;
 }
@@ -105,6 +159,8 @@ function unflattenState(
     else if (k.startsWith('sp:')) state.splits.push(val as TransactionSplit);
     else if (k.startsWith('bm:')) state.months.push(val as MockBudgetState['months'][number]);
     else if (k.startsWith('al:')) state.allocs.push(val as MockBudgetState['allocs'][number]);
+    else if (k.startsWith('r:')) state.rules.push(val as Rule);
+    else if (k.startsWith('mm:')) state.merchantMemory.push(val as MerchantMemoryRow);
     else if (k === 'settings') settingsJson = (val as { settingsJson: string }).settingsJson;
   }
   state.accounts.sort((a, b) => a.sortOrder - b.sortOrder);
@@ -121,6 +177,8 @@ export class MockIpc implements IpcBridge {
   private storedLabels = new Set<string>();
   private vaultLocked = false;
   private nextId = 1;
+  /** Virtual filesystem for mock exports/backups so tests and mock UI can round-trip. */
+  readonly mockFiles = new Map<string, string>();
 
   constructor() {
     this.seedDefaultBudget('Personal');
@@ -246,6 +304,8 @@ export class MockIpc implements IpcBridge {
     budgetId: string,
     description: string,
     fn: (s: MockBudgetState, budget: Budget) => T,
+    source = 'user',
+    out?: { changeBatchId: string | null },
   ): T {
     const budget = this.getBudget(budgetId);
     const curState = this.getState(budgetId);
@@ -278,7 +338,7 @@ export class MockIpc implements IpcBridge {
         id: uid('batch'),
         budgetId,
         description,
-        source: 'user',
+        source,
         inverseJson: JSON.stringify(changes.map((c) => c.key)),
         appliedAt: nowIso(),
         undoneAt: null,
@@ -288,6 +348,7 @@ export class MockIpc implements IpcBridge {
       list.push({ batch, changes });
       this.batches.set(budgetId, list);
       budget.revision = appliedRevision;
+      if (out) out.changeBatchId = batch.id;
     }
 
     return structuredClone(result);
@@ -303,7 +364,7 @@ export class MockIpc implements IpcBridge {
       dbPath: '/mock/app-data/byok-budget/budget.db',
       dbReady: true,
       secretBackend: 'keyring',
-      migrationCount: 2,
+      migrationCount: 3,
       secretVaultLocked: this.vaultLocked,
     };
   }
@@ -472,6 +533,7 @@ export class MockIpc implements IpcBridge {
         externalId: null,
         pendingTransactionId: null,
         importHash: null,
+        importBatchId: null,
         transferPairId: null,
         categoryId: openingCat,
         plaidPfcPrimary: null,
@@ -818,6 +880,7 @@ export class MockIpc implements IpcBridge {
       externalId: null,
       pendingTransactionId: null,
       importHash: null,
+      importBatchId: null,
       transferPairId: fields.transferPairId ?? null,
       categoryId: fields.categoryId ?? null,
       plaidPfcPrimary: null,
@@ -1651,6 +1714,29 @@ export class MockIpc implements IpcBridge {
       else nextMap.set(ch.key, ch.before);
     }
     const { state: restored, settingsJson } = unflattenState(curState, nextMap);
+    // Import batch metadata rows live outside change_batches snapshots (mirrors Rust import_batches).
+    restored.importBatches = structuredClone(curState.importBatches);
+    const affectedImportIds = new Set<string>();
+    for (const ch of target.changes) {
+      if (ch.key.startsWith('t:') && ch.before !== null && ch.after === null) {
+        const t = JSON.parse(ch.before) as TransactionRow;
+        if (t.importBatchId) affectedImportIds.add(t.importBatchId);
+      } else if (ch.key.startsWith('t:') && ch.before !== null && ch.after !== null) {
+        const t = JSON.parse(ch.after) as TransactionRow;
+        if (t.importBatchId) affectedImportIds.add(t.importBatchId);
+      }
+    }
+    for (const id of affectedImportIds) {
+      const targetBatch = restored.importBatches.find((b) => b.id === id);
+      if (!targetBatch) continue;
+      if (target.batch.source === 'import') {
+        targetBatch.status = 'rolled_back';
+        targetBatch.rolledBackAt = nowIso();
+      } else if (target.batch.source === 'import_rollback') {
+        targetBatch.status = 'committed';
+        targetBatch.rolledBackAt = null;
+      }
+    }
     this.states.set(budgetId, restored);
     budget.settingsJson = settingsJson;
     budget.epochMonth = (() => {
@@ -1673,6 +1759,374 @@ export class MockIpc implements IpcBridge {
 
   async getBudgetRevision(budgetId: string): Promise<number> {
     return this.getBudget(budgetId).revision;
+  }
+
+  // -------------------------------------------------------------------------
+  // M2: CSV Import
+  // -------------------------------------------------------------------------
+
+  private findBudgetIdForAccount(accountId: string): string {
+    for (const [bid, s] of this.states) {
+      if (s.accounts.some((a) => a.id === accountId)) return bid;
+    }
+    throw new MockIpcError('not_found', `account ${accountId} not found`);
+  }
+
+  async csvPresets(): Promise<CsvPreset[]> {
+    return structuredClone(MOCK_CSV_PRESETS);
+  }
+
+  async previewCsvFile(path: string, accountId: string, mapping: CsvMapping): Promise<CsvPreview> {
+    const text = this.mockFiles.get(path);
+    if (text === undefined) {
+      throw new MockIpcError('not_found', `CSV file not found at ${path} (in browser mock, paste CSV text or import a fixture via mockFiles)`);
+    }
+    return this.previewCsvText(text, accountId, mapping);
+  }
+
+  async previewCsvText(text: string, accountId: string, mapping: CsvMapping): Promise<CsvPreview> {
+    const bid = this.findBudgetIdForAccount(accountId);
+    const s = this.getState(bid);
+    return previewCsvTextMock(text, accountId, mapping, s.txns);
+  }
+
+  async commitCsvImport(input: CommitCsvImportInput): Promise<CommitCsvImportResult> {
+    const bid = this.findBudgetIdForAccount(input.accountId);
+    const s0 = this.getState(bid);
+    const account = s0.accounts.find((a) => a.id === input.accountId) as Account;
+    const text = input.text ?? (input.path ? this.mockFiles.get(input.path) : undefined);
+    if (text === undefined) {
+      throw new MockIpcError('validation_error', 'commit_csv_import requires CSV text or a known mock file path');
+    }
+    const preview = previewCsvTextMock(text, input.accountId, input.mapping, s0.txns);
+    const out: { changeBatchId: string | null } = { changeBatchId: null };
+    const label = input.label?.trim() || `CSV import into ${account.name}`;
+    const { result } = this.runMutation(
+      bid,
+      label,
+      (s) => commitCsvIntoState(s, account, { ...input, text }, preview),
+      'import',
+      out,
+    );
+    if (out.changeBatchId) {
+      const batch = s0.importBatches.find((b) => b.id === result.batchId);
+      if (batch) batch.changeBatchId = out.changeBatchId;
+    }
+    return { ...result, changeBatchId: out.changeBatchId };
+  }
+
+  async rollbackImportBatch(batchId: string): Promise<ImportBatchRollbackReport> {
+    let bid: string | null = null;
+    for (const [b, s] of this.states) {
+      if (s.importBatches.some((ib) => ib.id === batchId)) {
+        bid = b;
+        break;
+      }
+    }
+    if (!bid) throw new MockIpcError('not_found', `import batch ${batchId} not found`);
+    const budgetId = bid;
+    const out: { changeBatchId: string | null } = { changeBatchId: null };
+    const report = this.runMutation(
+      budgetId,
+      `Roll back CSV import batch ${batchId}`,
+      (s) => rollbackBatchInState(s, batchId),
+      'import_rollback',
+      out,
+    );
+    return { ...report, changeBatchId: out.changeBatchId };
+  }
+
+  async listImportBatches(budgetId: string): Promise<ImportBatch[]> {
+    return structuredClone(this.getState(budgetId).importBatches).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  async pickCsvFile(): Promise<string | null> {
+    return null;
+  }
+
+  async pickSavePath(defaultName?: string | null, _extension?: string | null, _label?: string | null): Promise<string | null> {
+    return defaultName ? `/mock/exports/${defaultName}` : `/mock/exports/export.csv`;
+  }
+
+  async pickBackupFile(): Promise<string | null> {
+    return null;
+  }
+
+  // -------------------------------------------------------------------------
+  // M2: Rules engine & merchant memory
+  // -------------------------------------------------------------------------
+
+  private findBudgetIdForRule(ruleId: string): string {
+    for (const [bid, s] of this.states) {
+      if (s.rules.some((r) => r.id === ruleId)) return bid;
+    }
+    throw new MockIpcError('not_found', `rule ${ruleId} not found`);
+  }
+
+  private findBudgetIdForTxn(txnId: string): string {
+    for (const [bid, s] of this.states) {
+      if (s.txns.some((t) => t.id === txnId)) return bid;
+    }
+    throw new MockIpcError('not_found', `transaction ${txnId} not found`);
+  }
+
+  async listRules(budgetId: string): Promise<Rule[]> {
+    return listRulesInState(this.getState(budgetId));
+  }
+
+  async createRule(input: CreateRuleInput): Promise<Rule> {
+    this.getBudget(input.budgetId);
+    return this.runMutation(input.budgetId, input.name?.trim() || 'Create rule', (s) =>
+      createRuleInState(s, input),
+    );
+  }
+
+  async updateRule(ruleId: string, input: UpdateRuleInput): Promise<Rule> {
+    const bid = this.findBudgetIdForRule(ruleId);
+    return this.runMutation(bid, 'Update rule', (s) => updateRuleInState(s, ruleId, input));
+  }
+
+  async deleteRule(ruleId: string): Promise<void> {
+    const bid = this.findBudgetIdForRule(ruleId);
+    this.runMutation(bid, 'Delete rule', (s) => {
+      s.rules = s.rules.filter((r) => r.id !== ruleId);
+    });
+  }
+
+  async toggleRule(ruleId: string, enabled: boolean): Promise<Rule> {
+    return this.updateRule(ruleId, { enabled });
+  }
+
+  async reorderRules(budgetId: string, orderedIds: string[]): Promise<Rule[]> {
+    this.getBudget(budgetId);
+    return this.runMutation(budgetId, 'Reorder rules', (s) => {
+      reorderRulesInState(s, orderedIds);
+      return listRulesInState(s);
+    });
+  }
+
+  async applyRulesDryRun(budgetId: string, scope: RuleScopeInput): Promise<RuleDryRunResult> {
+    const s = this.getState(budgetId);
+    return planRules(s, scope).result;
+  }
+
+  async applyRules(
+    budgetId: string,
+    scope: RuleScopeInput,
+    dryRunHash?: string | null,
+  ): Promise<RuleApplyResult> {
+    this.getBudget(budgetId);
+    if (dryRunHash) {
+      const check = planRules(this.getState(budgetId), scope).result;
+      if (check.dryRunHash !== dryRunHash) {
+        throw new MockIpcError('validation_error', 'dry_run_hash does not match current state; re-run dry run');
+      }
+    }
+    const out: { changeBatchId: string | null } = { changeBatchId: null };
+    const res = this.runMutation(
+      budgetId,
+      'Apply rules',
+      (s) => {
+        const plan = planRules(s, scope);
+        const ruleHits = applyPlannedUpdates(s, plan.updates);
+        return {
+          updatedCount: Object.values(ruleHits).reduce((a, b) => a + b, 0),
+          ruleHits,
+          changeBatchId: null as string | null,
+        };
+      },
+      'rule',
+      out,
+    );
+    return { ...res, changeBatchId: out.changeBatchId };
+  }
+
+  async rememberMerchant(
+    budgetId: string,
+    rawPayee: string,
+    categoryId: string,
+  ): Promise<MerchantMemoryRow> {
+    this.getBudget(budgetId);
+    return this.runMutation(budgetId, `Remember payee ${rawPayee}`, (s) =>
+      rememberMerchantInState(s, budgetId, rawPayee, categoryId),
+    );
+  }
+
+  async listMerchantMemory(budgetId: string): Promise<MerchantMemoryRow[]> {
+    return structuredClone(this.getState(budgetId).merchantMemory);
+  }
+
+  async createRuleFromTransaction(
+    transactionId: string,
+    categoryId?: string | null,
+  ): Promise<Rule> {
+    const bid = this.findBudgetIdForTxn(transactionId);
+    return this.runMutation(bid, 'Create rule from transaction', (s) => {
+      const t = s.txns.find((x) => x.id === transactionId) as TransactionRow;
+      if (t.transferPairId || t.isOpeningBalance === 1) {
+        throw new MockIpcError('validation_error', 'cannot create a category rule from a transfer or opening-balance transaction');
+      }
+      const cid = categoryId || t.categoryId;
+      if (!cid) {
+        throw new MockIpcError('validation_error', 'choose a category before creating a rule from this transaction');
+      }
+      const raw = t.rawPayee.trim();
+      if (!raw) {
+        throw new MockIpcError('validation_error', 'transaction has no payee description to build a rule from');
+      }
+      const pattern = [...raw].slice(0, 60).join('');
+      return createRuleInState(s, {
+        budgetId: bid,
+        name: `Payee contains "${pattern.slice(0, 24)}"`,
+        conditions: { match: 'all', conditions: [{ field: 'raw_payee', op: 'contains', value: pattern }] },
+        actions: { category_id: cid },
+        enabled: true,
+      });
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // M2: Exports, JSON round-trip, encrypted backups, demo budget
+  // -------------------------------------------------------------------------
+
+  async exportTransactionsCsv(budgetId: string, path: string): Promise<ExportResult> {
+    const s = this.getState(budgetId);
+    const { content, rowCount } = exportTransactionsCsvText(s, budgetId);
+    this.mockFiles.set(path, content);
+    return makeExportResult(path, rowCount);
+  }
+
+  async exportBudgetAllocationsCsv(
+    budgetId: string,
+    path: string,
+    month?: string | null,
+    endMonth?: string | null,
+  ): Promise<ExportResult> {
+    const s = this.getState(budgetId);
+    const { content, rowCount } = exportAllocationsCsvText(s, month, endMonth);
+    this.mockFiles.set(path, content);
+    return makeExportResult(path, rowCount);
+  }
+
+  async exportCategoriesCsv(budgetId: string, path: string): Promise<ExportResult> {
+    const s = this.getState(budgetId);
+    const { content, rowCount } = exportCategoriesCsvText(s);
+    this.mockFiles.set(path, content);
+    return makeExportResult(path, rowCount);
+  }
+
+  async exportFullJson(budgetId: string, path: string): Promise<ExportResult> {
+    const b = this.getBudget(budgetId);
+    const s = this.getState(budgetId);
+    const { content, rowCount } = exportFullJsonText(b, s);
+    this.mockFiles.set(path, content);
+    return makeExportResult(path, rowCount);
+  }
+
+  async importFullJsonPreview(path: string): Promise<ImportFullJsonPreview> {
+    const content = this.mockFiles.get(path) ?? path;
+    return previewFullJsonContent(content);
+  }
+
+  async importFullJson(path: string, newBudgetName?: string | null): Promise<ImportFullJsonResult> {
+    const content = this.mockFiles.get(path) ?? path;
+    // Validate before generating ID.
+    previewFullJsonContent(content);
+    const budgetId = `mock-budget-imported-${this.nextId++}`;
+    const { budget, state } = buildImportedFullJsonState(content, budgetId, newBudgetName ?? undefined);
+    this.budgets.push(budget);
+    this.states.set(budget.id, state);
+    this.batches.set(budget.id, []);
+    return makeImportFullJsonResult(budget, state);
+  }
+
+  async createEncryptedBackup(path: string, passphrase: string): Promise<CreateBackupResult> {
+    const { envelope, sizeBytes } = buildMockBackupEnvelope(this.budgets, this.states, passphrase);
+    this.mockFiles.set(path, JSON.stringify(envelope));
+    return { path, sizeBytes, createdAt: envelope.manifest.created_at };
+  }
+
+  async inspectEncryptedBackup(path: string, passphrase: string): Promise<BackupInspection> {
+    const raw = this.mockFiles.get(path);
+    const env = decryptMockBackupEnvelope(raw, passphrase);
+    return inspectMockBackupEnvelope(env, raw?.length ?? 0);
+  }
+
+  async restoreEncryptedBackup(
+    path: string,
+    passphrase: string,
+    mode?: string | null,
+  ): Promise<RestoreResult> {
+    if (mode && mode !== 'replace_current_database') {
+      throw new MockIpcError('validation_error', "restore mode must be 'replace_current_database'");
+    }
+    const raw = this.mockFiles.get(path);
+    const env = decryptMockBackupEnvelope(raw, passphrase);
+    const preRestorePath = `/mock/backups/pre-restore-${Date.now()}.sqlite`;
+    // Build pre-restore backup (protected by a synthetic marker or same passphrase for mock convenience).
+    const { envelope: preEnv } = buildMockBackupEnvelope(this.budgets, this.states, passphrase);
+    this.mockFiles.set(preRestorePath, JSON.stringify(preEnv));
+
+    this.budgets = [];
+    this.states = new Map();
+    this.batches = new Map();
+    env.snapshots.forEach((sn, i) => {
+      const id = `mock-budget-restored-${this.nextId++}-${i}`;
+      const budget: Budget = {
+        id,
+        name: sn.name,
+        currencyCode: sn.currencyCode,
+        createdAt: new Date().toISOString(),
+        settingsJson: sn.settingsJson,
+        revision: 0,
+        epochMonth: null,
+      };
+      const st = structuredClone(sn.state);
+      // Re-point budgetId on copied records to restored budget id.
+      const remapId = (rec: { budgetId?: string }) => {
+        rec.budgetId = id;
+      };
+      st.accounts.forEach(remapId);
+      st.groups.forEach(remapId);
+      st.categories.forEach(remapId);
+      st.payees.forEach(remapId);
+      st.txns.forEach(remapId);
+      st.rules.forEach(remapId);
+      st.merchantMemory.forEach(remapId);
+      st.importBatches.forEach(remapId);
+      this.budgets.push(budget);
+      this.states.set(id, st);
+      this.batches.set(id, []);
+    });
+    return {
+      mode: 'replace_current_database',
+      preRestoreBackupPath: preRestorePath,
+      restoredBudgetNames: env.snapshots.map((s) => s.name),
+      restoredBudgetCount: env.snapshots.length,
+      restoredTransactionCount: env.snapshots.reduce((n, s) => n + s.state.txns.length, 0),
+    };
+  }
+
+  async createDemoBudget(): Promise<Budget> {
+    const budgetId = `mock-budget-demo-${this.nextId++}`;
+    const { budget, state } = buildDemoBudgetState(budgetId);
+    this.budgets.push(budget);
+    this.states.set(budget.id, state);
+    this.batches.set(budget.id, []);
+    return structuredClone(budget);
+  }
+
+  async removeDemoBudgets(): Promise<RemoveDemoResult> {
+    const { kept, removed } = filterOutDemoBudgets(this.budgets);
+    for (const b of removed) {
+      this.states.delete(b.id);
+      this.batches.delete(b.id);
+    }
+    this.budgets = kept;
+    return {
+      removedCount: removed.length,
+      removedNames: removed.map((b) => b.name),
+    };
   }
 }
 

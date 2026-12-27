@@ -154,6 +154,7 @@ function TransactionForm({
   );
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [automationNotice, setAutomationNotice] = useState<string | null>(null);
 
   const selectedAccount = accounts.find((a) => a.id === accountId);
   const canHaveIncome = selectedAccount ? isCashAccountType(selectedAccount.type) : true;
@@ -349,6 +350,42 @@ function TransactionForm({
       setBusy(false);
     }
   };
+
+  async function handleSaveAsRule() {
+    if (!existing) return;
+    setError(null);
+    setAutomationNotice(null);
+    setBusy(true);
+    try {
+      const rule = await ipc.createRuleFromTransaction(existing.id, categoryId || existing.categoryId || null);
+      setAutomationNotice(`Saved rule "${rule.name}" — manage it on the Rules page.`);
+    } catch (err) {
+      setError(formatIpcError(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRememberPayee() {
+    if (!existing) return;
+    setError(null);
+    setAutomationNotice(null);
+    const cid = categoryId || existing.categoryId;
+    if (!cid) {
+      setError('Choose a category first so this payee can be remembered with it.');
+      return;
+    }
+    setBusy(true);
+    try {
+      await ipc.rememberMerchant(budgetId, existing.rawPayee, cid);
+      const cat = tree.categories.find((c) => c.id === cid);
+      setAutomationNotice(`Remembered payee "${existing.rawPayee}" -> ${cat?.name ?? 'category'} for future imports.`);
+    } catch (err) {
+      setError(formatIpcError(err));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   return (
     <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
@@ -618,8 +655,13 @@ function TransactionForm({
         </div>
       )}
 
+      {automationNotice && (
+        <div role="status" className="rounded-lg bg-emerald-50 px-3 py-2 text-xs text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+          {automationNotice}
+        </div>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-4 dark:border-slate-800">
-        <div>
+        <div className="flex flex-wrap gap-2">
           {existing && (
             <Button
               type="button"
@@ -631,6 +673,16 @@ function TransactionForm({
               <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
               Delete transaction
             </Button>
+          )}
+          {existing && !isTransfer && (
+            <>
+              <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={() => void handleSaveAsRule()}>
+                Save as rule
+              </Button>
+              <Button type="button" size="sm" variant="secondary" disabled={busy || isReconciled} onClick={() => void handleRememberPayee()}>
+                Remember payee
+              </Button>
+            </>
           )}
         </div>
         <div className="flex gap-2">

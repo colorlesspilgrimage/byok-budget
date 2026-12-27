@@ -152,6 +152,7 @@ pub struct TransactionRow {
     pub external_id: Option<String>,
     pub pending_transaction_id: Option<String>,
     pub import_hash: Option<String>,
+    pub import_batch_id: Option<String>,
     pub transfer_pair_id: Option<String>,
     pub category_id: Option<String>,
     pub plaid_pfc_primary: Option<String>,
@@ -163,7 +164,7 @@ pub struct TransactionRow {
     pub updated_at: String,
 }
 
-pub const TXN_COLS: &str = "t.id, t.budget_id, t.account_id, t.posted_date, t.amount_minor, t.payee_id, t.raw_payee, t.normalized_payee, t.memo, t.is_cleared, t.is_reconciled, t.pending, t.source, t.is_opening_balance, t.external_id, t.pending_transaction_id, t.import_hash, t.transfer_pair_id, t.category_id, t.plaid_pfc_primary, t.plaid_pfc_detailed, t.user_edited_fields_json, t.source_deleted_at, t.review_status, t.created_at, t.updated_at";
+pub const TXN_COLS: &str = "t.id, t.budget_id, t.account_id, t.posted_date, t.amount_minor, t.payee_id, t.raw_payee, t.normalized_payee, t.memo, t.is_cleared, t.is_reconciled, t.pending, t.source, t.is_opening_balance, t.external_id, t.pending_transaction_id, t.import_hash, t.import_batch_id, t.transfer_pair_id, t.category_id, t.plaid_pfc_primary, t.plaid_pfc_detailed, t.user_edited_fields_json, t.source_deleted_at, t.review_status, t.created_at, t.updated_at";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

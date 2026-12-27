@@ -14,6 +14,9 @@ import type {
   TransactionSplit,
   TransactionView,
   Payee,
+  Rule,
+  MerchantMemoryRow,
+  ImportBatch,
 } from '../types';
 import { isCashAccountType } from '../types';
 import {
@@ -48,6 +51,9 @@ export interface MockBudgetState {
   splits: TransactionSplit[];
   months: MockMonthRow[];
   allocs: MockAllocationRow[];
+  rules: Rule[];
+  merchantMemory: MerchantMemoryRow[];
+  importBatches: ImportBatch[];
 }
 
 export function emptyBudgetState(): MockBudgetState {
@@ -60,6 +66,9 @@ export function emptyBudgetState(): MockBudgetState {
     splits: [],
     months: [],
     allocs: [],
+    rules: [],
+    merchantMemory: [],
+    importBatches: [],
   };
 }
 

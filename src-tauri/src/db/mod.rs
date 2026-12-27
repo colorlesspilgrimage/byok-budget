@@ -196,7 +196,7 @@ mod tests {
 
         assert!(db.has_table("budgets").await?);
         assert!(db.has_table("app_settings").await?);
-        assert_eq!(db.migration_count().await?, 2);
+        assert_eq!(db.migration_count().await?, 3);
 
         let mode: (String,) = sqlx::query_as("PRAGMA journal_mode")
             .fetch_one(db.pool())
@@ -267,7 +267,7 @@ mod tests {
         assert!(backups[0]
             .file_name()
             .is_some_and(|n| n.to_string_lossy().starts_with("pre-migration-")));
-        assert_eq!(db2.migration_count().await?, 2);
+        assert_eq!(db2.migration_count().await?, 3);
 
         // The backup itself must be a pre-migration snapshot (has legacy data, not new tables).
         let backup_pool = SqlitePoolOptions::new()
@@ -289,7 +289,7 @@ mod tests {
 
         // Reopen is idempotent: no pending migrations -> no extra backup.
         let db3 = Db::open_at(&path).await?;
-        assert_eq!(db3.migration_count().await?, 2);
+        assert_eq!(db3.migration_count().await?, 3);
         let backups_after: usize = std::fs::read_dir(db3.app_data_dir().join("backups"))?.count();
         assert_eq!(backups_after, 1);
         Ok(())
