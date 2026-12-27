@@ -2,7 +2,7 @@ import { useEffect, useState, type JSX } from 'react';
 import { Sparkles, X } from 'lucide-react';
 import type { IpcBridge } from '../../lib/ipc';
 import { formatIpcError } from '../../lib/ipc';
-import { formatMoneyMinor, minorToDecimalString, parseMoneyToMinor } from '../../lib/money';
+import { currentYm, formatMoneyMinor, minorToDecimalString, parseMoneyToMinor } from '../../lib/money';
 import type { AiProposalView, AllocationItemInput, BudgetPlanPreview } from '../../types';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
@@ -31,9 +31,7 @@ export function BudgetPlanModal({
   onApplied?: (batchId: string | null) => void;
 }): JSX.Element | null {
   const currencyCode = 'USD';
-  const [month, setMonth] = useState(
-    () => initialMonth ?? new Date().toISOString().slice(0, 7),
-  );
+  const [month, setMonth] = useState(() => initialMonth ?? currentYm());
   const [reserveText, setReserveText] = useState('0.00');
   const [notes, setNotes] = useState('');
   const [preview, setPreview] = useState<BudgetPlanPreview | null>(null);

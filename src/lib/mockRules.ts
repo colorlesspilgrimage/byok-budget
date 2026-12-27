@@ -73,8 +73,8 @@ export function parseRuleConditions(raw: unknown): RuleConditions {
   if (cond.match !== 'all' && cond.match !== 'any') {
     throw new MockIpcError('validation_error', "conditions.match must be 'all' or 'any'");
   }
-  if (!Array.isArray(cond.conditions) || cond.conditions.length < 1 || cond.conditions.length > 20) {
-    throw new MockIpcError('validation_error', 'conditions must contain between 1 and 20 items');
+  if (!Array.isArray(cond.conditions) || cond.conditions.length < 1 || cond.conditions.length > 25) {
+    throw new MockIpcError('validation_error', 'conditions must contain between 1 and 25 items');
   }
   for (const c of cond.conditions) {
     if (!c || typeof c !== 'object') {
@@ -142,7 +142,7 @@ export function parseRuleActions(raw: unknown): RuleActions {
     throw new MockIpcError('validation_error', 'rule actions must be an object');
   }
   const rec = obj as Record<string, unknown>;
-  const allowed = ['category_id', 'payee_name', 'memo', 'add_tag', 'mark_cleared'];
+  const allowed = ['category_id', 'payee_name', 'memo', 'mark_cleared'];
   for (const key of Object.keys(rec)) {
     if (!allowed.includes(key)) {
       throw new MockIpcError('validation_error', `unknown field '${key}' in rule actions`);

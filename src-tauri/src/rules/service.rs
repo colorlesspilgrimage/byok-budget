@@ -445,7 +445,11 @@ async fn fetch_candidates(
     );
     match scope.scope.as_str() {
         "all_uncategorized" => {
-            qb.push(" AND (t.category_id IS NULL OR t.category_id IN (SELECT id FROM categories WHERE budget_id = t.budget_id AND name = 'Uncategorized' AND is_credit_card_payment = 0))");
+            qb.push(" AND (t.category_id IS NULL OR t.category_id IN (SELECT id FROM categories WHERE budget_id = ")
+                .push_bind(budget_id.to_string())
+                .push(" AND name = ")
+                .push_bind(crate::ledger::categories::UNCATEGORIZED_NAME)
+                .push(" AND is_income = 0 AND is_credit_card_payment = 0))");
         }
         "all" => {}
         "selected_ids" => {

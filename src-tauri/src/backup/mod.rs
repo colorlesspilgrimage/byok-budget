@@ -77,6 +77,11 @@ const TXN_COLS_ARR: &[&str] = &[
     "user_edited_fields_json",
     "source_deleted_at",
     "review_status",
+    "suggested_category_id",
+    "suggested_payee",
+    "ai_confidence",
+    "ai_dismissed",
+    "ai_suggested_at",
     "created_at",
     "updated_at",
 ];
@@ -673,7 +678,13 @@ async fn insert_remapped_row(
         let v = row.get(*c).unwrap_or(&Value::Null);
         q = match v {
             Value::Null => q.bind(None::<i64>),
-            Value::Number(n) => q.bind(n.as_i64().unwrap_or(0)),
+            Value::Number(n) => {
+                if let Some(i) = n.as_i64() {
+                    q.bind(i)
+                } else {
+                    q.bind(n.as_f64().unwrap_or(0.0))
+                }
+            }
             Value::Bool(b) => q.bind(i64::from(*b)),
             Value::String(s) => q.bind(s.clone()),
             other => q.bind(other.to_string()),
@@ -900,6 +911,10 @@ pub async fn import_full_json_tx(
             None => None,
         };
         imported_txns.push((t.clone(), new_tid.clone()));
+        let suggested_cat_id = match opt_str_field(&t, "suggested_category_id") {
+            Some(oc) => cat_map.get(&oc).cloned(),
+            None => None,
+        };
         let row = json!({
             "id": new_tid, "budget_id": budget_id,
             "account_id": new_aid,
@@ -925,6 +940,11 @@ pub async fn import_full_json_tx(
             "user_edited_fields_json": t.get("user_edited_fields_json").and_then(Value::as_str).unwrap_or("[]"),
             "source_deleted_at": t.get("source_deleted_at").cloned().unwrap_or(Value::Null),
             "review_status": t.get("review_status").and_then(Value::as_str).unwrap_or("ok"),
+            "suggested_category_id": suggested_cat_id,
+            "suggested_payee": t.get("suggested_payee").cloned().unwrap_or(Value::Null),
+            "ai_confidence": t.get("ai_confidence").cloned().unwrap_or(Value::Null),
+            "ai_dismissed": i64_field(&t, "ai_dismissed", 0),
+            "ai_suggested_at": t.get("ai_suggested_at").cloned().unwrap_or(Value::Null),
             "created_at": t.get("created_at").and_then(Value::as_str).unwrap_or(&now),
             "updated_at": t.get("updated_at").and_then(Value::as_str).unwrap_or(&now),
         });

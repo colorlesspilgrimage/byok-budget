@@ -64,7 +64,7 @@ impl From<crate::ai::AiError> for CommandError {
             E::Http { .. } => "ai_http_error",
             E::Network(_) => "ai_network_error",
             E::Timeout => "ai_timeout",
-            E::TruncatedOutput => "ai_truncated_output",
+            E::TruncatedOutput { .. } => "ai_truncated_output",
             E::StructuredOutputFailed { .. } => "structured_output_failed",
             E::Cancelled => "ai_cancelled",
             E::CircuitOpen { .. } => "circuit_open",

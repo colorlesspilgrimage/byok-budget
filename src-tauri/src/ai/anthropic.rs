@@ -134,16 +134,10 @@ impl InferenceGateway for AnthropicGateway {
         let truncated = parsed.stop_reason.as_deref() == Some("max_tokens");
 
         if truncated {
-            if let Some(input) = parsed.tool_input {
-                return Ok(StructuredResult {
-                    value_json: input,
-                    prompt_tokens: parsed.prompt_tokens,
-                    completion_tokens: parsed.completion_tokens,
-                    finish_reason: parsed.stop_reason,
-                    truncated: true,
-                });
-            }
-            return Err(AiError::TruncatedOutput);
+            return Err(AiError::TruncatedOutput {
+                prompt_tokens: parsed.prompt_tokens.unwrap_or(0),
+                completion_tokens: parsed.completion_tokens.unwrap_or(0),
+            });
         }
 
         let value = parsed

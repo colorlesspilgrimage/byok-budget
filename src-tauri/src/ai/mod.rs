@@ -47,7 +47,10 @@ pub enum AiError {
     #[error("provider request timed out")]
     Timeout,
     #[error("provider output hit token limit before valid JSON")]
-    TruncatedOutput,
+    TruncatedOutput {
+        prompt_tokens: u32,
+        completion_tokens: u32,
+    },
     #[error("structured output failed validation: {detail}")]
     StructuredOutputFailed { detail: String },
     #[error("request cancelled")]

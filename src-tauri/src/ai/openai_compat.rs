@@ -252,7 +252,10 @@ impl InferenceGateway for OpenAiCompatibleGateway {
 
         let mut ext = extract_openai_chat(&resp.value)?;
         if ext.finish_reason.as_deref() == Some("length") {
-            return Err(AiError::TruncatedOutput);
+            return Err(AiError::TruncatedOutput {
+                prompt_tokens: ext.prompt_tokens.unwrap_or(0),
+                completion_tokens: ext.completion_tokens.unwrap_or(0),
+            });
         }
         if let Ok(value) = self.extract_and_validate(&ext.content, &schema) {
             self.record_mode_capability(&active_mode, true).await;
@@ -285,7 +288,10 @@ impl InferenceGateway for OpenAiCompatibleGateway {
                 .await?;
             let ext2 = extract_openai_chat(&r2.value)?;
             if ext2.finish_reason.as_deref() == Some("length") {
-                return Err(AiError::TruncatedOutput);
+                return Err(AiError::TruncatedOutput {
+                    prompt_tokens: ext2.prompt_tokens.unwrap_or(0),
+                    completion_tokens: ext2.completion_tokens.unwrap_or(0),
+                });
             }
             if let Ok(value) = self.extract_and_validate(&ext2.content, &schema) {
                 self.record_mode_capability(&active_mode, true).await;
@@ -302,7 +308,10 @@ impl InferenceGateway for OpenAiCompatibleGateway {
 
         // Length-truncated invalid JSON is not fixable by JSON repair without smaller batch context.
         if ext.finish_reason.as_deref() == Some("length") {
-            return Err(AiError::TruncatedOutput);
+            return Err(AiError::TruncatedOutput {
+                prompt_tokens: ext.prompt_tokens.unwrap_or(0),
+                completion_tokens: ext.completion_tokens.unwrap_or(0),
+            });
         }
 
         let system_with_schema = format!(
@@ -335,7 +344,16 @@ impl InferenceGateway for OpenAiCompatibleGateway {
             })?;
         let repair_ext = extract_openai_chat(&repair_resp.value)?;
         if repair_ext.finish_reason.as_deref() == Some("length") {
-            return Err(AiError::TruncatedOutput);
+            return Err(AiError::TruncatedOutput {
+                prompt_tokens: ext
+                    .prompt_tokens
+                    .unwrap_or(0)
+                    .saturating_add(repair_ext.prompt_tokens.unwrap_or(0)),
+                completion_tokens: ext
+                    .completion_tokens
+                    .unwrap_or(0)
+                    .saturating_add(repair_ext.completion_tokens.unwrap_or(0)),
+            });
         }
         match self.extract_and_validate(&repair_ext.content, &schema) {
             Ok(value) => {

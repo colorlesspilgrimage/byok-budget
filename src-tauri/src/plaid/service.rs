@@ -2058,10 +2058,11 @@ impl PlaidService {
         budget_id: &str,
     ) -> Result<PlaidPfcMappingsOverview, PlaidError> {
         let mappings_rows = sqlx::query(
-            "SELECT m.pfc_primary, m.pfc_detailed, m.category_id, c.name AS category_name, m.source, m.updated_at \
-             FROM plaid_category_mappings m LEFT JOIN categories c ON c.id = m.category_id \
+            "SELECT m.pfc_primary, m.pfc_detailed, c.id AS category_id, c.name AS category_name, m.source, m.updated_at \
+             FROM plaid_category_mappings m LEFT JOIN categories c ON c.id = m.category_id AND c.budget_id = ?1 \
              ORDER BY m.pfc_primary ASC, m.pfc_detailed ASC",
         )
+        .bind(budget_id)
         .fetch_all(self.pool())
         .await?;
         let mut mappings = Vec::new();
@@ -2078,8 +2079,9 @@ impl PlaidService {
 
         let seen_rows = sqlx::query(
             "SELECT t.plaid_pfc_primary AS p, COALESCE(t.plaid_pfc_detailed, '') AS d, COUNT(*) AS cnt, \
-             (SELECT m.category_id FROM plaid_category_mappings m WHERE m.pfc_primary = t.plaid_pfc_primary AND m.pfc_detailed = COALESCE(t.plaid_pfc_detailed, '') LIMIT 1) AS mapped_cat \
-             FROM transactions t WHERE t.budget_id = ?1 AND t.plaid_pfc_primary IS NOT NULL \
+             (SELECT m.category_id FROM plaid_category_mappings m WHERE m.pfc_primary = t.plaid_pfc_primary AND m.pfc_detailed = COALESCE(t.plaid_pfc_detailed, '') \
+               AND EXISTS (SELECT 1 FROM categories cc WHERE cc.id = m.category_id AND cc.budget_id = ?1) LIMIT 1) AS mapped_cat \
+             FROM transactions t WHERE t.budget_id = ?1 AND t.plaid_pfc_primary IS NOT NULL AND t.source_deleted_at IS NULL \
              GROUP BY p, d ORDER BY cnt DESC LIMIT 60",
         )
         .bind(budget_id)

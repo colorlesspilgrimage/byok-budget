@@ -92,6 +92,9 @@ pub async fn compute_goal_views(
         avail_map.insert(c.category_id.clone(), c.available_minor);
     }
 
+    let trailing_spend =
+        crate::ledger::trailing_net_spend_by_category(pool, budget_id, &month_str, 3).await?;
+
     let today = chrono::Utc::now().date_naive();
     let cur_ym = today.format("%Y-%m").to_string();
     let mut out = Vec::with_capacity(rows.len());
@@ -139,21 +142,12 @@ pub async fn compute_goal_views(
             }
         }
 
-        // 3-month trailing average monthly spend on this category (positive minor).
-        let window_start = (today - chrono::Duration::days(90))
-            .format("%Y-%m-%d")
-            .to_string();
-        let total_spend: i64 = sqlx::query_scalar(
-            "SELECT COALESCE(SUM(-amount_minor), 0) FROM transactions \
-             WHERE category_id = ?1 AND amount_minor < 0 AND source_deleted_at IS NULL AND pending = 0 \
-             AND is_opening_balance = 0 AND posted_date >= ?2",
-        )
-        .bind(&r.category_id)
-        .bind(&window_start)
-        .fetch_one(pool)
-        .await
-        .unwrap_or(0);
-        let avg_monthly = (total_spend.max(0)) / 3;
+        // 3 completed calendar months before the requested `month` anchor: net spend / 3 (positive minor).
+        let total_spend: i64 = trailing_spend
+            .get(&r.category_id)
+            .map(|m| m.values().sum())
+            .unwrap_or(0);
+        let avg_monthly = total_spend / 3;
 
         out.push(SavingsGoalView {
             id: r.id,

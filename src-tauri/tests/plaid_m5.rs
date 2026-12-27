@@ -1265,9 +1265,21 @@ async fn category_priority_pfc_fallback_learn_unmapped_null_and_currency_skip() 
     .fetch_one(ctx.state.db.pool())
     .await
     .unwrap();
-    assert_eq!(unmapped.0, None);
+    let uncat_id: String = sqlx::query_scalar(
+        "SELECT id FROM categories WHERE budget_id = ?1 AND name = 'Uncategorized'",
+    )
+    .bind(&ctx.budget.id)
+    .fetch_one(ctx.state.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(unmapped.0.as_deref(), Some(uncat_id.as_str()));
     assert_eq!(unmapped.1, "needs_review");
     assert_eq!(unmapped.2.as_deref(), Some("UNMAPPED_STUFF"));
+    let month_sum = get_budget_month(ctx.state.db.pool(), &ctx.budget.id, &today[..7])
+        .await
+        .unwrap();
+    assert!(month_sum.master_identity_ok, "{month_sum:?}");
+    assert!(month_sum.uncategorized_activity_minor != 0);
 
     let rule_row: (Option<String>, String) = sqlx::query_as(
         "SELECT category_id, review_status FROM transactions WHERE external_id = 'tx_rule'",
@@ -1302,7 +1314,7 @@ async fn category_priority_pfc_fallback_learn_unmapped_null_and_currency_skip() 
     .fetch_one(ctx.state.db.pool())
     .await
     .unwrap();
-    assert_eq!(seed_cat, None);
+    assert_eq!(seed_cat.as_deref(), Some(uncat_id.as_str()));
 
     // Categorize tx_pfc via update_transaction_inner -> learn_pfc_mappings auto-learns explicit mapping.
     let pfc_local_id: String =
@@ -2148,5 +2160,96 @@ async fn goals_crud_and_recurring_bills_reuse_detector() {
             .await
             .unwrap()
             .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn pfc_mappings_never_leak_cross_budget_category_names_or_tombstoned_counts() {
+    let ctx = make_ctx().await;
+    let acct = byok_budget_lib::commands::ledger::create_account_inner(
+        &ctx.state,
+        &byok_budget_lib::ledger::models::CreateAccountInput {
+            budget_id: ctx.budget.id.clone(),
+            account_type: "checking".into(),
+            name: "PFC Acct".into(),
+            mask: None,
+            starting_balance_minor: Some(10_000),
+            starting_balance_date: Some("2026-01-01".into()),
+            include_in_budget: Some(true),
+            sort_order: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let other = create_budget(ctx.state.db.pool(), "Other Budget", "USD")
+        .await
+        .unwrap();
+    let (other_cat_id, other_cat_name): (String, String) = sqlx::query_as(
+        "SELECT id, name FROM categories WHERE budget_id = ?1 AND name != 'Uncategorized' LIMIT 1",
+    )
+    .bind(&other.id)
+    .fetch_one(ctx.state.db.pool())
+    .await
+    .unwrap();
+
+    let now = Utc::now().to_rfc3339();
+    sqlx::query("INSERT INTO plaid_category_mappings (pfc_primary, pfc_detailed, category_id, source, updated_at) VALUES ('CROSS_BUDGET_PFC', '', ?1, 'user', ?2)")
+        .bind(&other_cat_id)
+        .bind(&now)
+        .execute(ctx.state.db.pool())
+        .await
+        .unwrap();
+
+    // Tombstoned transaction with a distinct PFC should not appear in seen_pairs counts.
+    let tomb_t = byok_budget_lib::commands::ledger::create_transaction_inner(
+        &ctx.state,
+        &byok_budget_lib::ledger::models::CreateTransactionInput {
+            budget_id: ctx.budget.id.clone(),
+            account_id: acct.id.clone(),
+            posted_date: "2026-01-10".into(),
+            amount_minor: -500,
+            payee_name: Some("Tomb".into()),
+            payee_id: None,
+            memo: None,
+            category_id: None,
+            is_cleared: Some(true),
+            source: None,
+            review_status: None,
+            splits: None,
+        },
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE transactions SET plaid_pfc_primary = 'TOMBSTONE_ONLY_PFC', source_deleted_at = ?2 WHERE id = ?1")
+        .bind(&tomb_t.id)
+        .bind(&now)
+        .execute(ctx.state.db.pool())
+        .await
+        .unwrap();
+
+    let overview = plaid_list_pfc_mappings_inner(&ctx.state, &ctx.budget.id)
+        .await
+        .unwrap();
+    let cross = overview
+        .mappings
+        .iter()
+        .find(|m| m.pfc_primary == "CROSS_BUDGET_PFC")
+        .expect("mapping row still listed");
+    assert_eq!(
+        cross.category_name, None,
+        "cross-budget category name leaked: {cross:?}"
+    );
+    assert!(!overview
+        .mappings
+        .iter()
+        .any(|m| m.category_name.as_deref() == Some(other_cat_name.as_str())));
+    assert!(
+        !overview
+            .seen_pairs
+            .iter()
+            .any(|p| p.pfc_primary == "TOMBSTONE_ONLY_PFC"),
+        "{:?}",
+        overview.seen_pairs
     );
 }

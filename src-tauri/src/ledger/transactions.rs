@@ -1003,8 +1003,15 @@ fn push_filter_conditions(
     }
     if filter.uncategorized_only == Some(true) {
         qb.push(
-            " AND t.transfer_pair_id IS NULL AND t.is_opening_balance = 0 AND EXISTS (SELECT 1 FROM accounts ua WHERE ua.id = t.account_id AND ua.include_in_budget = 1) AND (t.category_id IS NULL OR t.category_id IN (SELECT id FROM categories WHERE budget_id = t.budget_id AND name = 'Uncategorized' AND is_credit_card_payment = 0))",
-        );
+            " AND t.pending = 0 AND t.transfer_pair_id IS NULL AND t.is_opening_balance = 0 \
+             AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id) \
+             AND EXISTS (SELECT 1 FROM accounts ua WHERE ua.id = t.account_id AND ua.include_in_budget = 1) \
+             AND (t.category_id IS NULL OR t.category_id IN (SELECT id FROM categories WHERE budget_id = ",
+        )
+        .push_bind(budget_id.to_string())
+        .push(" AND name = ")
+        .push_bind(crate::ledger::categories::UNCATEGORIZED_NAME)
+        .push(" AND is_income = 0 AND is_credit_card_payment = 0))");
     }
     if let Some(src) = &filter.source {
         if !src.is_empty() {

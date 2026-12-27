@@ -26,6 +26,7 @@ pub struct ChangeBatch {
     pub budget_id: String,
     pub description: String,
     pub source: String,
+    #[serde(skip_serializing, default)]
     pub inverse_json: String,
     pub applied_at: String,
     pub undone_at: Option<String>,
@@ -655,7 +656,7 @@ pub async fn list_change_batches(
 ) -> Result<Vec<ChangeBatch>, LedgerError> {
     let limit = limit.clamp(1, 500);
     let rows = sqlx::query_as::<_, ChangeBatch>(
-        "SELECT id, budget_id, description, source, inverse_json, applied_at, undone_at, base_revision, applied_revision \
+        "SELECT id, budget_id, description, source, '' AS inverse_json, applied_at, undone_at, base_revision, applied_revision \
          FROM change_batches WHERE budget_id = ?1 ORDER BY applied_revision DESC, applied_at DESC, rowid DESC LIMIT ?2",
     )
     .bind(budget_id)

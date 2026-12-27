@@ -571,7 +571,13 @@ async fn anthropic_gateway_tool_use_and_max_tokens() {
         )
         .await
         .unwrap_err();
-    assert!(matches!(err, AiError::TruncatedOutput));
+    assert!(matches!(
+        err,
+        AiError::TruncatedOutput {
+            prompt_tokens: 50,
+            completion_tokens: 16
+        }
+    ));
     server2.verify().await;
 }
 
@@ -1936,4 +1942,317 @@ async fn reset_dismissals_and_usage_summary_smoke() {
     }
     .into();
     assert_eq!(e2.code, "structured_output_failed");
+}
+
+#[tokio::test]
+async fn egress_preview_matches_fetch_candidates_on_mixed_fixture() {
+    use byok_budget_lib::commands::ledger::create_transaction_inner;
+    use byok_budget_lib::ledger::models::{CreateTransactionInput, SplitInput};
+
+    let mut h = common::Harness::new("subtract-from-next-month-to-budget")
+        .await
+        .unwrap();
+    let acct1 = h.acct("checking", "Main", 500_000, "2026-01-01").await;
+    let acct2 = h.acct("checking", "Excluded", 500_000, "2026-01-01").await;
+    let acct3 = h.acct("checking", "ClosedLater", 0, "2026-01-01").await;
+    let acct_off = h
+        .acct_with_ob("checking", "OffB", 0, "2026-01-01", false)
+        .await;
+    let pid = setup_loopback_provider(&mut h, "http://127.0.0.1:11434/v1", "llama3.1").await;
+    ai_set_privacy_scopes_inner(
+        &h.state,
+        PrivacyScopeView {
+            provider_id: pid.clone(),
+            excluded_account_ids: vec![acct2.id.clone()],
+            include_real_merchants: false,
+            include_memos_categorize: false,
+            include_memos_chat: false,
+            round_amounts: true,
+        },
+    )
+    .await
+    .unwrap();
+
+    // Two eligible Uncategorized rows.
+    let ok1 = h.txn(&acct1.id, "2026-02-01", -1000, None, "Unk One").await;
+    let ok2 = h.txn(&acct1.id, "2026-02-02", -2000, None, "Unk Two").await;
+    // Dismissed Uncategorized row: excluded when ids=None, included when explicitly requested.
+    let dismissed = h
+        .txn(&acct1.id, "2026-02-03", -3000, None, "Dismissed Unk")
+        .await;
+    sqlx::query("UPDATE transactions SET ai_dismissed = 1 WHERE id = ?1")
+        .bind(&dismissed.id)
+        .execute(h.state.db.pool())
+        .await
+        .unwrap();
+    // Excluded cases: pending, off-budget account, excluded account, split parent, user-edited category,
+    // closed account, already-categorized non-uncat.
+    let pend = h.txn(&acct1.id, "2026-02-04", -1100, None, "Pending").await;
+    sqlx::query("UPDATE transactions SET pending = 1 WHERE id = ?1")
+        .bind(&pend.id)
+        .execute(h.state.db.pool())
+        .await
+        .unwrap();
+    let _offb = h
+        .txn(&acct_off.id, "2026-02-05", -1200, None, "OffBudget")
+        .await;
+    let _excl = h
+        .txn(&acct2.id, "2026-02-06", -1300, None, "ExcludedAcct")
+        .await;
+    let groc = h.cat_id("Groceries").await;
+    let _split = create_transaction_inner(
+        &h.state,
+        &CreateTransactionInput {
+            budget_id: h.budget.id.clone(),
+            account_id: acct1.id.clone(),
+            posted_date: "2026-02-07".into(),
+            amount_minor: -4000,
+            payee_name: Some("Split".into()),
+            payee_id: None,
+            memo: None,
+            category_id: None,
+            is_cleared: Some(true),
+            source: None,
+            review_status: None,
+            splits: Some(vec![SplitInput {
+                category_id: Some(groc.clone()),
+                amount_minor: -4000,
+                memo: None,
+            }]),
+        },
+    )
+    .await
+    .unwrap();
+    let edited = h
+        .txn(&acct1.id, "2026-02-08", -1500, None, "Manual Cat")
+        .await;
+    sqlx::query("UPDATE transactions SET category_id = (SELECT id FROM categories WHERE budget_id = ?1 AND name = 'Uncategorized'), user_edited_fields_json = '[\"category_id\"]' WHERE id = ?2")
+        .bind(&h.budget.id)
+        .bind(&edited.id)
+        .execute(h.state.db.pool())
+        .await
+        .unwrap();
+    let closed_t = h
+        .txn(&acct3.id, "2026-02-09", -1600, None, "ClosedAcct")
+        .await;
+    let _ = closed_t;
+    sqlx::query("UPDATE accounts SET is_closed = 1 WHERE id = ?1")
+        .bind(&acct3.id)
+        .execute(h.state.db.pool())
+        .await
+        .unwrap();
+    let _cat = h
+        .txn(
+            &acct1.id,
+            "2026-02-10",
+            -1700,
+            Some("Groceries"),
+            "Groceries",
+        )
+        .await;
+
+    for ids_opt in [
+        None,
+        Some(vec![
+            ok1.id.clone(),
+            ok2.id.clone(),
+            dismissed.id.clone(),
+            pend.id.clone(),
+            edited.id.clone(),
+        ]),
+    ] {
+        let expected = fetch_candidates(
+            h.state.db.pool(),
+            &h.budget.id,
+            &pid,
+            ids_opt.as_deref(),
+            25,
+        )
+        .await
+        .unwrap();
+        let prev = ai_preview_egress_inner(
+            &h.state,
+            PreviewEgressInput {
+                provider_id: pid.clone(),
+                model: None,
+                budget_id: Some(h.budget.id.clone()),
+                transaction_ids: ids_opt.clone(),
+                limit: Some(25),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            prev.included_transaction_count,
+            expected.len(),
+            "ids_opt={ids_opt:?}"
+        );
+        for c in &expected {
+            assert!(
+                prev.body_json.contains(&c.id),
+                "candidate {} missing in preview body",
+                c.id
+            );
+        }
+    }
+    // Explicit id list excludes dismissed? No: shared filter includes dismissed when explicit ids given,
+    // but keeps user-edited and pending out. Verify count = 3 (ok1, ok2, dismissed).
+    let prev_ids = ai_preview_egress_inner(
+        &h.state,
+        PreviewEgressInput {
+            provider_id: pid.clone(),
+            model: None,
+            budget_id: Some(h.budget.id.clone()),
+            transaction_ids: Some(vec![
+                ok1.id.clone(),
+                ok2.id.clone(),
+                dismissed.id.clone(),
+                pend.id.clone(),
+                edited.id.clone(),
+            ]),
+            limit: Some(25),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(prev_ids.included_transaction_count, 3);
+}
+
+#[tokio::test]
+async fn http_truncation_records_actual_tokens_and_halves_via_one_path() {
+    // 1. Direct OpenAI adapter: finish_reason=length -> Err(TruncatedOutput { actual tokens }).
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{ "index": 0, "finish_reason": "length", "message": { "role": "assistant", "content": "{\"items\":[" } }],
+            "usage": { "prompt_tokens": 111, "completion_tokens": 22 }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let rt = make_runtime(
+        &format!("{}/v1", server.uri()),
+        "openai",
+        "gpt-4o-mini",
+        Some("sk-x"),
+    )
+    .await;
+    let gw = OpenAiGateway::new(rt);
+    let err = gw
+        .generate_structured(
+            "categorize",
+            "sys",
+            &json!({}),
+            64,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            AiError::TruncatedOutput {
+                prompt_tokens: 111,
+                completion_tokens: 22
+            }
+        ),
+        "{err:?}"
+    );
+
+    // 2. OpenAI-compatible adapter: finish_reason=length -> same contract, no ladder retry on length.
+    let server_c = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{ "index": 0, "finish_reason": "length", "message": { "role": "assistant", "content": "{\"items\":[" } }],
+            "usage": { "prompt_tokens": 222, "completion_tokens": 33 }
+        })))
+        .expect(1)
+        .mount(&server_c)
+        .await;
+    let rt_c = make_runtime(
+        &format!("{}/v1", server_c.uri()),
+        "openai_compatible",
+        "local-m",
+        None,
+    )
+    .await;
+    let gw_c = OpenAiCompatibleGateway::new(rt_c);
+    let err_c = gw_c
+        .generate_structured(
+            "categorize",
+            "sys",
+            &json!({}),
+            64,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            err_c,
+            AiError::TruncatedOutput {
+                prompt_tokens: 222,
+                completion_tokens: 33
+            }
+        ),
+        "{err_c:?}"
+    );
+
+    // 3. Full categorization loop over real HTTP gateway (gateway_override = None): 2-item batch
+    // truncates -> halves into two 1-item calls -> each truncates -> 3 usage rows with real tokens.
+    let server_loop = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{ "index": 0, "finish_reason": "length", "message": { "role": "assistant", "content": "{\"items\":[" } }],
+            "usage": { "prompt_tokens": 300, "completion_tokens": 100 }
+        })))
+        .expect(3)
+        .mount(&server_loop)
+        .await;
+    let mut h = common::Harness::new("subtract-from-next-month-to-budget")
+        .await
+        .unwrap();
+    let acct = h.acct("checking", "Main", 100_000, "2026-01-01").await;
+    let t1 = h.txn(&acct.id, "2026-02-01", -1000, None, "T1").await;
+    let t2 = h.txn(&acct.id, "2026-02-02", -2000, None, "T2").await;
+    let base = format!("{}/v1", server_loop.uri());
+    let pid = setup_loopback_provider(&mut h, &base, "local-m").await;
+    let ctx = GatewayExecContext {
+        pool: h.state.db.pool(),
+        secrets: h.state.secrets.store(),
+        gateway_override: None,
+        provider_id: &pid,
+        model: "local-m",
+        provider_kind: "openai_compatible",
+        is_local: true,
+    };
+    let summary = execute_categorization(
+        &ctx,
+        &h.budget.id,
+        &byok_budget_lib::ai::categorize::CategorizeRunOptions {
+            transaction_ids: Some(vec![t1.id.clone(), t2.id.clone()]),
+            batch_size: Some(2),
+            ..Default::default()
+        },
+        CancellationToken::new(),
+        &|_, _| Box::pin(async {}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(summary.processed_count, 2, "{summary:?}");
+    assert_eq!(summary.skipped_count, 2, "{summary:?}");
+    assert_eq!(summary.suggested_count, 0);
+    let n_usage: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM ai_usage_events WHERE task = 'categorize' AND status = 'truncated' AND prompt_tokens = 300 AND completion_tokens = 100",
+    )
+    .fetch_one(h.state.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        n_usage, 3,
+        "expected 3 truncated usage rows with actual token counts"
+    );
 }

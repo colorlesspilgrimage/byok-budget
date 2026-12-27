@@ -122,7 +122,7 @@ pub struct AcceptSuggestionsResult {
     pub change_batch_id: Option<String>,
 }
 
-pub fn candidate_filter_sql(
+pub(crate) fn candidate_filter_sql(
     qb: &mut QueryBuilder<'_, sqlx::Sqlite>,
     budget_id: &str,
     uncat_id: Option<&str>,
@@ -179,13 +179,23 @@ pub fn candidate_filter_sql(
     Ok(())
 }
 
+pub(crate) fn halve_or_skip_batch(
+    batch_rows: &[CandidateBatchRow],
+    work_queue: &mut std::collections::VecDeque<Vec<CandidateBatchRow>>,
+) -> bool {
+    if batch_rows.len() <= 1 {
+        return false;
+    }
+    let mid = batch_rows.len() / 2;
+    let right = batch_rows[mid..].to_vec();
+    let left = batch_rows[..mid].to_vec();
+    work_queue.push_front(right);
+    work_queue.push_front(left);
+    true
+}
+
 async fn find_uncat_id(pool: &SqlitePool, budget_id: &str) -> Result<Option<String>, sqlx::Error> {
-    sqlx::query_scalar::<_, String>(
-        "SELECT id FROM categories WHERE budget_id = ?1 AND name = 'Uncategorized' AND is_income = 0 AND is_credit_card_payment = 0 LIMIT 1",
-    )
-    .bind(budget_id)
-    .fetch_optional(pool)
-    .await
+    crate::ledger::categories::find_uncategorized_category_id(pool, budget_id).await
 }
 
 pub async fn count_candidates(
@@ -207,7 +217,7 @@ pub async fn count_candidates(
     Ok(qb.build_query_scalar::<i64>().fetch_one(pool).await?)
 }
 
-const CANDIDATE_SELECT: &str =
+pub(crate) const CANDIDATE_SELECT: &str =
     "SELECT t.id, t.budget_id, t.account_id, t.posted_date, t.amount_minor, t.payee_id, t.raw_payee, \
      t.normalized_payee, t.memo, t.category_id, t.user_edited_fields_json, t.updated_at, \
      a.type AS account_type, a.is_closed AS account_closed ";
@@ -669,7 +679,7 @@ pub async fn execute_categorization(
                     cost,
                     batch_rows.len() as i64,
                     duration_ms,
-                    "ok",
+                    if sr.truncated { "truncated" } else { "ok" },
                     ctx.is_local,
                 )
                 .await?;
@@ -678,13 +688,7 @@ pub async fn execute_categorization(
 
                 if sr.truncated {
                     // Truncated structured output: zero partial DB writes. Halve the batch and retry.
-                    if batch_rows.len() > 1 {
-                        let mid = batch_rows.len() / 2;
-                        let right = batch_rows[mid..].to_vec();
-                        let left = batch_rows[..mid].to_vec();
-                        work_queue.push_front(right);
-                        work_queue.push_front(left);
-                    } else {
+                    if !halve_or_skip_batch(&batch_rows, &mut work_queue) {
                         summary.skipped_count += 1;
                         summary.processed_count += 1;
                         summary
@@ -728,13 +732,20 @@ pub async fn execute_categorization(
                 on_progress(summary.processed_count, total).await;
             }
             Err(e) => {
+                let (prompt_t, comp_t, status) = match &e {
+                    AiError::TruncatedOutput {
+                        prompt_tokens,
+                        completion_tokens,
+                    } => (*prompt_tokens, *completion_tokens, "truncated"),
+                    _ => (0, 0, "error"),
+                };
                 let cost = estimate_batch_cost_micros(
                     pool,
                     ctx.provider_id,
                     ctx.provider_kind,
                     ctx.model,
-                    0,
-                    0,
+                    prompt_t,
+                    comp_t,
                     ctx.is_local,
                 )
                 .await?;
@@ -743,26 +754,31 @@ pub async fn execute_categorization(
                     ctx.provider_id,
                     ctx.model,
                     "categorize",
-                    0,
-                    0,
+                    prompt_t,
+                    comp_t,
                     cost,
                     batch_rows.len() as i64,
                     duration_ms,
-                    "error",
+                    status,
                     ctx.is_local,
                 )
                 .await?;
+                summary.estimated_cost_micros += cost;
+                summary.batch_count += 1;
                 if matches!(e, AiError::Cancelled) {
                     summary.cancelled = true;
                     on_progress(summary.processed_count, total).await;
                     break;
                 }
-                if matches!(e, AiError::TruncatedOutput) && batch_rows.len() > 1 {
-                    let mid = batch_rows.len() / 2;
-                    let right = batch_rows[mid..].to_vec();
-                    let left = batch_rows[..mid].to_vec();
-                    work_queue.push_front(right);
-                    work_queue.push_front(left);
+                if matches!(e, AiError::TruncatedOutput { .. }) {
+                    if !halve_or_skip_batch(&batch_rows, &mut work_queue) {
+                        summary
+                            .errors
+                            .push("single transaction response truncated at token limit".into());
+                        summary.skipped_count += 1;
+                        summary.processed_count += 1;
+                        on_progress(summary.processed_count, total).await;
+                    }
                     continue;
                 }
                 summary
@@ -825,7 +841,7 @@ pub async fn review_counts(
         sqlx::query_scalar::<_, i64>(
             "SELECT COUNT(*) FROM transactions t JOIN accounts a ON a.id = t.account_id \
              WHERE t.budget_id = ?1 AND t.source_deleted_at IS NULL AND t.pending = 0 \
-             AND t.transfer_pair_id IS NULL AND t.is_opening_balance = 0 AND a.is_closed = 0 \
+              AND t.transfer_pair_id IS NULL AND t.is_opening_balance = 0 AND a.is_closed = 0 AND a.include_in_budget = 1 \
              AND t.ai_dismissed = 0 AND t.user_edited_fields_json NOT LIKE '%\"category_id\"%' \
              AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id) \
              AND (t.category_id IS NULL OR t.category_id = ?2)",

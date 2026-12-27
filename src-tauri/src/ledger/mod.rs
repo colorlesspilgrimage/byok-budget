@@ -131,3 +131,60 @@ pub fn plaid_amount_to_minor(plaid_amount: Decimal) -> i64 {
 pub fn is_cash_account_type(t: &str) -> bool {
     matches!(t, "checking" | "savings" | "cash" | "other_asset")
 }
+
+/// Net expense spend (`-SUM(amount_minor)`, positive = net outflow after refunds) per category
+/// for the `count` completed calendar months immediately before `anchor_month` (`YYYY-MM`).
+/// Includes split legs on on-budget accounts; excludes income/CC-payment categories, transfers,
+/// pending rows, opening balances, and tombstones. Dates are sargable ISO `YYYY-MM-DD` bounds.
+pub async fn trailing_net_spend_by_category(
+    pool: &sqlx::SqlitePool,
+    budget_id: &str,
+    anchor_month: &str,
+    count: i64,
+) -> Result<std::collections::BTreeMap<String, std::collections::BTreeMap<String, i64>>, LedgerError>
+{
+    validate_ym(anchor_month)?;
+    let count = count.clamp(1, 24);
+    let first_ym = shift_month(anchor_month, -(count as i32));
+    let start_date = first_day_of_month(&first_ym);
+    let end_date = first_day_of_month(anchor_month);
+    let rows: Vec<(String, String, i64)> = sqlx::query_as(
+        r#"
+        SELECT category_id, ym, SUM(-amt) FROM (
+            SELECT t.category_id AS category_id, substr(t.posted_date, 1, 7) AS ym, t.amount_minor AS amt
+            FROM transactions t
+            JOIN accounts a ON a.id = t.account_id AND a.budget_id = t.budget_id
+            JOIN categories c ON c.id = t.category_id AND c.budget_id = t.budget_id
+            WHERE t.budget_id = ?1 AND a.include_in_budget = 1
+              AND t.source_deleted_at IS NULL AND t.pending = 0
+              AND t.is_opening_balance = 0 AND t.transfer_pair_id IS NULL
+              AND c.is_income = 0 AND c.is_credit_card_payment = 0
+              AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id)
+              AND t.posted_date >= ?2 AND t.posted_date < ?3
+            UNION ALL
+            SELECT s.category_id AS category_id, substr(t.posted_date, 1, 7) AS ym, s.amount_minor AS amt
+            FROM transaction_splits s
+            JOIN transactions t ON t.id = s.transaction_id
+            JOIN accounts a ON a.id = t.account_id AND a.budget_id = t.budget_id
+            JOIN categories c ON c.id = s.category_id AND c.budget_id = t.budget_id
+            WHERE t.budget_id = ?1 AND a.include_in_budget = 1
+              AND t.source_deleted_at IS NULL AND t.pending = 0
+              AND t.is_opening_balance = 0 AND t.transfer_pair_id IS NULL
+              AND c.is_income = 0 AND c.is_credit_card_payment = 0
+              AND t.posted_date >= ?2 AND t.posted_date < ?3
+        ) GROUP BY category_id, ym
+        "#,
+    )
+    .bind(budget_id)
+    .bind(start_date)
+    .bind(end_date)
+    .fetch_all(pool)
+    .await?;
+
+    let mut out: std::collections::BTreeMap<String, std::collections::BTreeMap<String, i64>> =
+        std::collections::BTreeMap::new();
+    for (cid, ym, v) in rows {
+        out.entry(cid).or_default().insert(ym, v);
+    }
+    Ok(out)
+}

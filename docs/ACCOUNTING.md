@@ -61,7 +61,7 @@ Account types (per `IMPLEMENTATION_PLAN.md` §4): `checking`, `savings`, `cash`,
 ### 2.2 Categories
 `categories` flags:
 - **Income category**: `is_income = 1`, `is_credit_card_payment = 0`. Only permitted on **cash** account legs (never on credit-card legs or splits). Budgets have at least one income category (seeded default: `"Ready to Assign"` / `is_income = 1`).
-- **Expense category**: `is_income = 0`, `is_credit_card_payment = 0`. Used for normal spending and refunds/reimbursements. Each budget also has one built-in `"Uncategorized"` expense category used by the Rust write path whenever a non-transfer on-budget transaction or split is left uncategorized by the user.
+- **Expense category**: `is_income = 0`, `is_credit_card_payment = 0`. Used for normal spending and refunds/reimbursements. Each budget also has one built-in `"Uncategorized"` expense category used by the Rust write path whenever a non-transfer on-budget transaction or split is left uncategorized by the user (including Plaid imports with no rule or user PFC mapping, which also carry `review_status = "needs_review"`). It is system-managed and cannot be renamed, moved, archived, or deleted.
 - **Credit-card payment category**: `is_income = 0`, `is_credit_card_payment = 1`. System-managed per on-budget CC account. Cannot be assigned directly by the user to non-transfer transactions or splits (the payment envelope's activity comes from CC spending and payment transfers via §4.2).
 
 **M1 schema deltas on top of `IMPLEMENTATION_PLAN.md` §4 (explicitly specified here so M1 migration is unambiguous):**

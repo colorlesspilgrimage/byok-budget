@@ -42,8 +42,6 @@ pub struct RuleActions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memo: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub add_tag: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mark_cleared: Option<bool>,
 }
 

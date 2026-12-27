@@ -92,7 +92,8 @@ describe('M5 mock Plaid IPC', () => {
     const coffee = plaidRows.items.find((t) => t.rawPayee === 'Platypus Cafe');
     expect(coffee?.amountMinor).toBe(-450);
     expect(coffee?.source).toBe('plaid');
-    expect(coffee?.categoryId).toBeNull();
+    const uncatCat = (await ipc.listCategoryTree(budgetId)).categories.find((c) => c.name === 'Uncategorized')!;
+    expect(coffee?.categoryId).toBe(uncatCat.id);
     expect(coffee?.reviewStatus).toBe('needs_review');
     // Plaid negative -1250 inflow -> internal +125000 minor
     const income = plaidRows.items.find((t) => t.rawPayee === 'Acme Payroll Deposit');

@@ -194,7 +194,7 @@ loop {
    - Initial category assignment:
      a) Deterministic user rules first.
      b) User-approved merchant memory / Plaid PFCv2 -> category mapping (`plaid_category_mappings` table mapping `(pfc_primary, pfc_detailed)` to local `category_id` — user-editable, explicitly saved by user or learned from user's category edits when `learn_pfc_mappings` is enabled — never blind auto-applied from Plaid PFC alone).
-     c) Otherwise leave uncategorized (`review_status = needs_review`) for user or opt-in BYOK AI categorization. Do **not** auto-apply Plaid's PFC blindly to budget categories without user mapping confirmation (categories rarely align 1:1 with envelopes).
+     c) Otherwise assign the built-in **`Uncategorized`** expense category (`review_status = needs_review`) rather than leaving `category_id` NULL, so category activity sums stay aligned with cash deltas (master identity holds) for user or opt-in BYOK AI categorization. Do **not** auto-apply Plaid's PFC blindly to other budget categories without user mapping confirmation (categories rarely align 1:1 with envelopes).
    - Copy `merchant_name` as clean payee candidate when present (fallback `name`), keep `name` and `original_description` in `raw_payee`/memo fields so user can see raw bank text.
    - `is_cleared`: posted (`pending == false`) can default to cleared unless user disables auto-clear; never auto-mark `is_reconciled` (reconciliation is user's explicit statement check).
 

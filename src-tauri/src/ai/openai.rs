@@ -95,13 +95,9 @@ impl InferenceGateway for OpenAiGateway {
             .or_else(|| extract_balanced_json_object(&extracted.content));
 
         if truncated {
-            let val = parsed.unwrap_or(Value::Null);
-            return Ok(StructuredResult {
-                value_json: val,
-                prompt_tokens: extracted.prompt_tokens,
-                completion_tokens: extracted.completion_tokens,
-                finish_reason: extracted.finish_reason,
-                truncated: true,
+            return Err(AiError::TruncatedOutput {
+                prompt_tokens: extracted.prompt_tokens.unwrap_or(0),
+                completion_tokens: extracted.completion_tokens.unwrap_or(0),
             });
         }
 

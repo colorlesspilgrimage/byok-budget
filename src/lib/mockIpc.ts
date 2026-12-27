@@ -1077,11 +1077,16 @@ export class MockIpc implements IpcBridge, MockAiHost {
     }
     if (filter.uncategorizedOnly === true) {
       const uncatIds = new Set(
-        s.categories.filter((c) => c.name === 'Uncategorized' && c.isCreditCardPayment === 0).map((c) => c.id),
+        s.categories
+          .filter((c) => c.name === 'Uncategorized' && c.isIncome === 0 && c.isCreditCardPayment === 0)
+          .map((c) => c.id),
       );
       const acctOb = new Map(s.accounts.map((a) => [a.id, a.includeInBudget === 1]));
+      const splitParents = new Set(s.splits.map((sp) => sp.transactionId));
       rows = rows.filter(
         (t) =>
+          t.pending === 0 &&
+          !splitParents.has(t.id) &&
           !t.transferPairId &&
           t.isOpeningBalance === 0 &&
           acctOb.get(t.accountId) === true &&

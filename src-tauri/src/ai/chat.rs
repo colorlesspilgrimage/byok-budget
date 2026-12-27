@@ -44,6 +44,7 @@ pub enum ChatEvent {
         summary: String,
         card: Option<UiCard>,
     },
+    #[serde(rename_all = "camelCase")]
     Proposal {
         request_id: String,
         proposal: Box<super::proposals::AiProposalView>,
@@ -211,7 +212,7 @@ pub async fn rename_conversation_inner(
     sqlx::query("UPDATE chat_conversations SET title = ?2, updated_at = ?3 WHERE id = ?1")
         .bind(conversation_id)
         .bind(&clean)
-        .bind(chrono::Utc::now().to_rfc3339())
+        .bind(now_iso())
         .execute(pool)
         .await?;
     Ok(())
@@ -838,4 +839,92 @@ async fn handle_cancellation(
         message: "cancelled".to_string(),
     });
     Err(AiError::Cancelled)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    fn sample_proposal() -> Box<super::super::proposals::AiProposalView> {
+        Box::new(super::super::proposals::AiProposalView {
+            id: "p1".into(),
+            budget_id: "b1".into(),
+            kind: "budget_plan".into(),
+            status: "pending".into(),
+            title: "Plan".into(),
+            rationale: "r".into(),
+            payload: json!({}),
+            preview_diff: json!({}),
+            base_revision: 0,
+            applied_batch_id: None,
+            source: "chat".into(),
+            expires_at: "2026-01-01T00:00:00.000Z".into(),
+            created_at: "2026-01-01T00:00:00.000Z".into(),
+            resolved_at: None,
+            is_stale: false,
+            batch_undone: false,
+        })
+    }
+
+    #[test]
+    fn chat_event_serializes_all_variants_in_camel_case() {
+        let events = vec![
+            ChatEvent::Token {
+                request_id: "r1".into(),
+                delta: "hi".into(),
+            },
+            ChatEvent::ToolStart {
+                request_id: "r1".into(),
+                tool_call_id: "tc1".into(),
+                name: "search_transactions".into(),
+                label: "Searching".into(),
+            },
+            ChatEvent::ToolResult {
+                request_id: "r1".into(),
+                tool_call_id: "tc1".into(),
+                name: "search_transactions".into(),
+                summary: "ok".into(),
+                card: None,
+            },
+            ChatEvent::Proposal {
+                request_id: "r1".into(),
+                proposal: sample_proposal(),
+            },
+            ChatEvent::Done {
+                request_id: "r1".into(),
+                message_id: "m1".into(),
+                prompt_tokens: 10,
+                completion_tokens: 5,
+                estimated_cost_micros: 12,
+            },
+            ChatEvent::Error {
+                request_id: "r1".into(),
+                message: "oops".into(),
+            },
+        ];
+        for ev in events {
+            let v: Value = serde_json::to_value(&ev).unwrap();
+            let obj = v.as_object().unwrap();
+            assert!(obj.get("requestId").is_some(), "missing requestId in {v}");
+            assert!(!obj.contains_key("request_id"), "snake_case leaked in {v}");
+            match obj.get("type").and_then(Value::as_str).unwrap() {
+                "token" => assert!(obj.get("delta").is_some()),
+                "toolStart" | "toolResult" => {
+                    assert!(obj.get("toolCallId").is_some());
+                    assert!(!obj.contains_key("tool_call_id"));
+                }
+                "proposal" => assert!(obj.get("proposal").is_some()),
+                "done" => {
+                    assert!(obj.get("messageId").is_some());
+                    assert!(obj.get("promptTokens").is_some());
+                    assert!(obj.get("completionTokens").is_some());
+                    assert!(obj.get("estimatedCostMicros").is_some());
+                    assert!(!obj.contains_key("message_id"));
+                }
+                "error" => assert!(obj.get("message").is_some()),
+                other => panic!("unexpected type tag {other}"),
+            }
+        }
+    }
 }

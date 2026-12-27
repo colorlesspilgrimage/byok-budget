@@ -1343,3 +1343,72 @@ async fn demo_budget_created_with_is_demo_and_removed_selectively() {
         .unwrap();
     assert_eq!(remaining, vec!["Test Budget".to_string()]);
 }
+
+#[tokio::test]
+async fn full_json_backup_roundtrips_ai_columns_and_tolerates_legacy_rows() {
+    let h = Harness::new("subtract-from-next-month-to-budget")
+        .await
+        .unwrap();
+    let acct = h.acct("checking", "Checking", 100_000, "2026-03-01").await;
+    let t = h
+        .txn(&acct.id, "2026-03-05", -4321, None, "AI Meta Merchant")
+        .await;
+    let groc_id = h.cat_id("Groceries").await;
+    sqlx::query(
+        "UPDATE transactions SET suggested_category_id = ?2, suggested_payee = 'Suggested Payee', ai_confidence = 0.875, ai_dismissed = 1, ai_suggested_at = '2026-03-06T00:00:00Z' WHERE id = ?1",
+    )
+    .bind(&t.id)
+    .bind(&groc_id)
+    .execute(h.state.db.pool())
+    .await
+    .unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let p1 = dir.path().join("with_ai.json");
+    export_full_json_inner(&h.state, &h.budget.id, p1.to_str().unwrap())
+        .await
+        .unwrap();
+    let imported = import_full_json_inner(&h.state, p1.to_str().unwrap(), Some("AI Copy 1"))
+        .await
+        .unwrap();
+    let row: (Option<String>, Option<String>, Option<f64>, i64, Option<String>) = sqlx::query_as(
+        "SELECT t.suggested_category_id, t.suggested_payee, t.ai_confidence, t.ai_dismissed, t.ai_suggested_at FROM transactions t JOIN categories c ON c.id = t.suggested_category_id WHERE t.budget_id = ?1 AND t.raw_payee = 'AI Meta Merchant' AND c.name = 'Groceries'",
+    )
+    .bind(&imported.budget_id)
+    .fetch_one(h.state.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(row.1.as_deref(), Some("Suggested Payee"));
+    assert_eq!(row.2, Some(0.875));
+    assert_eq!(row.3, 1);
+    assert_eq!(row.4.as_deref(), Some("2026-03-06T00:00:00Z"));
+
+    // Strip the 5 newer keys to simulate an older export and re-import.
+    let mut v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&p1).unwrap()).unwrap();
+    for tx in v.get_mut("transactions").unwrap().as_array_mut().unwrap() {
+        let obj = tx.as_object_mut().unwrap();
+        for k in [
+            "suggested_category_id",
+            "suggested_payee",
+            "ai_confidence",
+            "ai_dismissed",
+            "ai_suggested_at",
+        ] {
+            obj.remove(k);
+        }
+    }
+    let p2 = dir.path().join("legacy_no_ai.json");
+    std::fs::write(&p2, serde_json::to_vec(&v).unwrap()).unwrap();
+    let imported2 = import_full_json_inner(&h.state, p2.to_str().unwrap(), Some("AI Copy 2"))
+        .await
+        .unwrap();
+    let row2: (Option<String>, Option<String>, Option<f64>, i64, Option<String>) = sqlx::query_as(
+        "SELECT suggested_category_id, suggested_payee, ai_confidence, ai_dismissed, ai_suggested_at FROM transactions WHERE budget_id = ?1 AND raw_payee = 'AI Meta Merchant'",
+    )
+    .bind(&imported2.budget_id)
+    .fetch_one(h.state.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(row2, (None, None, None, 0, None));
+}
