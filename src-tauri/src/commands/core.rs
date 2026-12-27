@@ -267,6 +267,8 @@ mod tests {
             version: "0.1.0-test".to_string(),
             chat_cancels: Default::default(),
             plaid_runtime,
+            minimize_to_tray_on_close: Default::default(),
+            notifications_enabled: Default::default(),
         }
     }
 
