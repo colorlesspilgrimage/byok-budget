@@ -1,4 +1,5 @@
 pub mod ai;
+pub mod ai_chat;
 pub mod core;
 pub mod data;
 pub mod import;

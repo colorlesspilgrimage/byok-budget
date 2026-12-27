@@ -137,6 +137,19 @@ impl JobRunner {
         &self.inner.pool
     }
 
+    /// Acquire a shared per-provider concurrency permit for interactive AI work (chat / budget plan).
+    /// Shares the exact semaphore map used by background job batches so local model concurrency=1 is
+    /// respected, while background jobs release permits between batches (bounded one-batch wait).
+    pub async fn acquire_interactive_permit(
+        &self,
+        provider_id: &str,
+        model: &str,
+        is_local: bool,
+        token: &CancellationToken,
+    ) -> Result<OwnedSemaphorePermit, AiError> {
+        acquire_permit_and_check_circuit(&self.inner, provider_id, model, is_local, token).await
+    }
+
     pub fn wake(&self) {
         self.inner.notify.notify_waiters();
     }

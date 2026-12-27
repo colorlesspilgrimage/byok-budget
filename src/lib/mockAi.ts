@@ -378,6 +378,7 @@ export class MockAiService {
         excludedAccountIds: [],
         includeRealMerchants: false,
         includeMemosCategorize: false,
+        includeMemosChat: false,
         roundAmounts: false,
       },
     );

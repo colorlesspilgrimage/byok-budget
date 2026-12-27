@@ -5,9 +5,13 @@ use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
 use super::gateway::{build_structured_body, extract_openai_chat, ProviderRuntime};
+use super::openai::openai_style_chat_completion;
 use super::probe::run_models_probe;
 use super::schema::{extract_balanced_json_object, schema_for_task, validate_json_against_schema};
-use super::{AiError, InferenceGateway, ProbeOptions, ProbeResult, StructuredResult};
+use super::{
+    AiError, ChatRequest, ChatTurnMessage, InferenceGateway, ProbeOptions, ProbeResult,
+    StructuredResult,
+};
 
 pub struct OpenAiCompatibleGateway {
     pub runtime: ProviderRuntime,
@@ -357,5 +361,59 @@ impl InferenceGateway for OpenAiCompatibleGateway {
                 })
             }
         }
+    }
+
+    async fn complete_with_tools(
+        &self,
+        request: super::ChatCompletionRequest,
+        cancel: CancellationToken,
+    ) -> Result<super::ChatCompletionResponse, AiError> {
+        let mut system_parts = Vec::new();
+        let mut messages = Vec::with_capacity(request.messages.len());
+        for m in request.messages {
+            if m.role == "system" {
+                system_parts.push(m.content);
+            } else {
+                messages.push(ChatTurnMessage {
+                    role: m.role,
+                    content: m.content,
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                });
+            }
+        }
+        let out = self
+            .chat_completion(
+                ChatRequest {
+                    system: system_parts.join("\n"),
+                    messages,
+                    tools: request.tools,
+                    max_output_tokens: request.max_output_tokens.unwrap_or(1024),
+                    stream: false,
+                },
+                &|_| {},
+                &cancel,
+            )
+            .await?;
+        Ok(super::ChatCompletionResponse {
+            text: if out.text.is_empty() {
+                None
+            } else {
+                Some(out.text)
+            },
+            tool_calls: out.tool_calls,
+            prompt_tokens: Some(out.prompt_tokens),
+            completion_tokens: Some(out.completion_tokens),
+            finish_reason: out.finish_reason,
+        })
+    }
+
+    async fn chat_completion(
+        &self,
+        req: ChatRequest,
+        on_delta: &(dyn Fn(String) + Send + Sync),
+        cancel: &CancellationToken,
+    ) -> Result<super::ChatCompletionOut, AiError> {
+        openai_style_chat_completion(&self.runtime, req, on_delta, cancel).await
     }
 }

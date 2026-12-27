@@ -1072,7 +1072,15 @@ function PrivacyScopePanel({
             checked={scope.includeMemosCategorize}
             onChange={(e) => void save({ ...scope, includeMemosCategorize: e.target.checked })}
           />
-          Include memos
+          Include memos in categorization
+        </label>
+        <label className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-200">
+          <input
+            type="checkbox"
+            checked={scope.includeMemosChat ?? false}
+            onChange={(e) => void save({ ...scope, includeMemosChat: e.target.checked })}
+          />
+          Include memos in AI Chat
         </label>
         <label className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-200">
           <input

@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Plus,
+  Sparkles,
   Undo2,
 } from 'lucide-react';
 import type {
@@ -29,6 +30,7 @@ import { Button } from '../ui/button';
 import { Card, CardContent, CardHeader } from '../ui/card';
 import { Badge } from '../ui/badge';
 import { Input, Select } from '../ui/input';
+import { BudgetPlanModal } from '../ai/BudgetPlanModal';
 
 export interface BudgetGridProps {
   ipc: IpcBridge;
@@ -60,6 +62,7 @@ export function BudgetGrid({
   const [error, setError] = useState<string | null>(null);
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
   const [showArchived, setShowArchived] = useState(false);
+  const [planOpen, setPlanOpen] = useState(false);
 
   const [editingCatId, setEditingCatId] = useState<string | null>(null);
   const activeEditRef = useRef<string | null>(null);
@@ -505,6 +508,15 @@ export function BudgetGrid({
         <span className="font-medium text-slate-500 dark:text-slate-400">Quick fill:</span>
         <Button
           size="sm"
+          variant="secondary"
+          disabled={!budgetId || busy}
+          data-testid="open-budget-plan"
+          onClick={() => setPlanOpen(true)}
+        >
+          <Sparkles className="h-3.5 w-3.5" aria-hidden="true" /> AI Budget Plan
+        </Button>
+        <Button
+          size="sm"
           variant="ghost"
           disabled={busy}
           onClick={() => void runAction(() => ipc.copyLastMonth(budgetId, month))}
@@ -534,6 +546,19 @@ export function BudgetGrid({
           Cover overspending (underfunded)
         </Button>
       </div>
+
+      {budgetId && (
+        <BudgetPlanModal
+          ipc={ipc}
+          budgetId={budgetId}
+          initialMonth={month}
+          open={planOpen}
+          onClose={() => setPlanOpen(false)}
+          onApplied={() => {
+            void load();
+          }}
+        />
+      )}
 
       {/* Envelope grid */}
       <Card className="overflow-hidden">

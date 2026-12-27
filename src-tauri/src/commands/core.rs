@@ -72,8 +72,15 @@ impl From<crate::ai::AiError> for CommandError {
             E::Database(_) => "db_error",
             E::Secret(_) => "secret_error",
         };
-        let code_str = if e.to_string().contains("ai_cost_cap_exceeded") {
+        let msg = e.to_string();
+        let code_str = if msg.contains("ai_cost_cap_exceeded") {
             "ai_cost_cap_exceeded"
+        } else if msg.contains("proposal_stale") {
+            "proposal_stale"
+        } else if msg.contains("proposal_expired") {
+            "proposal_expired"
+        } else if msg.contains("proposal_not_pending") {
+            "proposal_not_pending"
         } else {
             code
         };
@@ -257,6 +264,7 @@ mod tests {
             secrets,
             jobs,
             version: "0.1.0-test".to_string(),
+            chat_cancels: Default::default(),
         }
     }
 
@@ -267,7 +275,7 @@ mod tests {
         let health = get_app_health_inner(&state).await?;
         assert_eq!(health.version, "0.1.0-test");
         assert!(health.db_ready);
-        assert_eq!(health.migration_count, 4);
+        assert_eq!(health.migration_count, 5);
         assert_eq!(health.secret_backend, SecretBackend::Keyring);
         assert!(!health.secret_vault_locked);
 

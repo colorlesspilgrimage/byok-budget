@@ -18,6 +18,8 @@ pub struct PrivacyScopeRow {
     pub excluded_account_ids_json: String,
     pub include_real_merchants: i64,
     pub include_memos_categorize: i64,
+    #[serde(default)]
+    pub include_memos_chat: i64,
     pub round_amounts: i64,
 }
 
@@ -26,6 +28,7 @@ pub struct PrivacyScope {
     pub excluded_account_ids: Vec<String>,
     pub include_real_merchants: bool,
     pub include_memos_categorize: bool,
+    pub include_memos_chat: bool,
     pub round_amounts: bool,
 }
 
@@ -39,6 +42,7 @@ impl PrivacyScope {
                 .unwrap_or_default(),
             include_real_merchants: row.include_real_merchants != 0,
             include_memos_categorize: row.include_memos_categorize != 0,
+            include_memos_chat: row.include_memos_chat != 0,
             round_amounts: row.round_amounts != 0,
         }
     }
@@ -53,7 +57,7 @@ pub async fn load_privacy_scope(
     provider_id: &str,
 ) -> Result<PrivacyScope, sqlx::Error> {
     let row = sqlx::query_as::<_, PrivacyScopeRow>(
-        "SELECT provider_id, excluded_account_ids_json, include_real_merchants, include_memos_categorize, round_amounts \
+        "SELECT provider_id, excluded_account_ids_json, include_real_merchants, include_memos_categorize, include_memos_chat, round_amounts \
          FROM ai_privacy_scopes WHERE provider_id = ?1",
     )
     .bind(provider_id)
@@ -391,6 +395,7 @@ mod tests {
             excluded_account_ids: vec!["acct-excluded".into()],
             include_real_merchants: false,
             include_memos_categorize: true,
+            include_memos_chat: false,
             round_amounts: false,
         };
         let built = build_categorization_prompt(&rows, &accounts, &[], &scope, false);

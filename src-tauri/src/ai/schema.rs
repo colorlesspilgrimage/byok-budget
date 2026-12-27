@@ -118,6 +118,7 @@ pub fn schema_for_task(task: &str) -> Value {
     match task {
         "probe_ping" => probe_ping_schema(),
         "categorize" | "merchant_clean" => categorization_schema(),
+        "budget_plan" => schemars_value_for::<crate::ai::budget_plan::BudgetPlanDraft>(),
         _ => json!({
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "type": "object",
@@ -126,6 +127,26 @@ pub fn schema_for_task(task: &str) -> Value {
             "required": ["items"]
         }),
     }
+}
+
+pub fn schemars_value_for<T: schemars::JsonSchema>() -> Value {
+    let settings = SchemaSettings::draft2019_09().with(|s| {
+        s.definitions_path = "#/$defs/".to_string();
+        s.meta_schema = Some("https://json-schema.org/draft/2020-12/schema".to_string());
+        s.option_add_null_type = true;
+        s.option_nullable = false;
+    });
+    let gen: SchemaGenerator = settings.into_generator();
+    let root = gen.into_root_schema_for::<T>();
+    let mut value = serde_json::to_value(root).unwrap_or_else(|_| json!({"type":"object"}));
+    if let Some(obj) = value.as_object_mut() {
+        if let Some(defs) = obj.remove("definitions") {
+            obj.insert("$defs".to_string(), defs);
+        }
+    }
+    strip_unsupported_schema_keys(&mut value);
+    deny_unknown_recursive(&mut value);
+    value
 }
 
 pub fn probe_ping_schema() -> Value {
