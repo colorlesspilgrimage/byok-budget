@@ -95,19 +95,8 @@ impl EncryptedFileSecretStore {
         Ok(store)
     }
 
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
     pub fn is_locked(&self) -> bool {
         self.state.lock().map(|s| s.key.is_none()).unwrap_or(true)
-    }
-
-    pub fn is_initialized(&self) -> bool {
-        self.state
-            .lock()
-            .map(|s| s.verifier.is_some())
-            .unwrap_or(false)
     }
 
     /// Unlock with Argon2id(passphrase, salt). Initializes the vault on first unlock.

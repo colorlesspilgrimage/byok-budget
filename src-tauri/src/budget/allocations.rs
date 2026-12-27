@@ -2,9 +2,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::budget::engine::{
-    compute_series_range_tx, get_budget_month_tx, policy_for_month, BudgetMonthSummary,
-};
+use crate::budget::engine::{compute_series_range_tx, get_budget_month_tx, BudgetMonthSummary};
 use crate::db::undo::{fetch_row_by_pk, Recorder, TableName};
 use crate::ledger::categories::get_category_tx;
 use crate::ledger::{first_day_of_month, new_id, shift_month, validate_ym, LedgerError};
@@ -602,16 +600,4 @@ pub async fn set_overspending_policy_tx(
     let after_row = fetch_row_by_pk(tx, TableName::Budgets, &pk).await?.unwrap();
     recorder.record_update(TableName::Budgets, before_row, after_row);
     Ok(())
-}
-
-pub async fn get_current_policy_for_month_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    budget_id: &str,
-    month: &str,
-) -> Result<String, LedgerError> {
-    let s: String = sqlx::query_scalar("SELECT settings_json FROM budgets WHERE id = ?1")
-        .bind(budget_id)
-        .fetch_one(&mut **tx)
-        .await?;
-    Ok(policy_for_month(&s, month).as_str().to_string())
 }

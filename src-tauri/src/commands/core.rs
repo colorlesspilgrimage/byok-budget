@@ -268,7 +268,6 @@ mod tests {
             chat_cancels: Default::default(),
             plaid_runtime,
             minimize_to_tray_on_close: Default::default(),
-            notifications_enabled: Default::default(),
         }
     }
 

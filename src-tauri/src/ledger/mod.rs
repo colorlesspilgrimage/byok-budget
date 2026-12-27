@@ -37,6 +37,27 @@ pub fn now_iso() -> String {
     chrono::Utc::now().to_rfc3339()
 }
 
+pub fn now_iso_millis_z() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+pub fn format_minor(amount_minor: i64) -> String {
+    let neg = amount_minor < 0;
+    let abs = amount_minor.unsigned_abs();
+    format!(
+        "{}{}.{:02}",
+        if neg { "-" } else { "" },
+        abs / 100,
+        abs % 100
+    )
+}
+
+pub fn decimal_cents_rounded(d: Decimal) -> Option<i64> {
+    (d * Decimal::from(100))
+        .round_dp_with_strategy(0, RoundingStrategy::MidpointAwayFromZero)
+        .to_i64()
+}
+
 pub fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }

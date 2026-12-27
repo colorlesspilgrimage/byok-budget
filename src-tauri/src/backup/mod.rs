@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use serde_json::{Map, Value};
-use sqlx::{Row as _, SqlitePool, TypeInfo};
+use sqlx::SqlitePool;
 
 use crate::db::budgets::Budget;
 use crate::importer::compute_import_hash;
@@ -119,32 +119,7 @@ const MEM_COLS_ARR: &[&str] = &[
 ];
 
 fn row_to_json_map(row: &sqlx::sqlite::SqliteRow, cols: &[&str]) -> Result<Value, LedgerError> {
-    use sqlx::ValueRef;
-    let mut map = Map::new();
-    for &col in cols {
-        let raw = row.try_get_raw(col)?;
-        if raw.is_null() {
-            map.insert(col.to_string(), Value::Null);
-        } else {
-            let tname = raw.type_info().name().to_string();
-            if tname == "INTEGER" {
-                let v: i64 = row.try_get(col)?;
-                map.insert(col.to_string(), Value::from(v));
-            } else if tname == "REAL" || tname == "FLOAT" || tname == "DOUBLE" {
-                let v: f64 = row.try_get(col)?;
-                map.insert(
-                    col.to_string(),
-                    serde_json::Number::from_f64(v)
-                        .map(Value::from)
-                        .unwrap_or(Value::Null),
-                );
-            } else {
-                let v: String = row.try_get(col)?;
-                map.insert(col.to_string(), Value::String(v));
-            }
-        }
-    }
-    Ok(Value::Object(map))
+    crate::db::sqlite_row_to_json(row, cols).map_err(LedgerError::from)
 }
 
 async fn query_json_rows(
@@ -161,16 +136,7 @@ async fn query_json_rows(
     rows.iter().map(|r| row_to_json_map(r, cols)).collect()
 }
 
-fn format_minor(amount_minor: i64) -> String {
-    let neg = amount_minor < 0;
-    let abs = amount_minor.unsigned_abs();
-    format!(
-        "{}{}.{:02}",
-        if neg { "-" } else { "" },
-        abs / 100,
-        abs % 100
-    )
-}
+use crate::ledger::format_minor;
 
 fn write_owner_only(path: &Path, bytes: &[u8]) -> Result<(), LedgerError> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {

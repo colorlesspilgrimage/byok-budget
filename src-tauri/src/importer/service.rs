@@ -1019,18 +1019,6 @@ async fn commit_csv_import_parsed_tx(
     })
 }
 
-pub async fn list_import_batches_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    budget_id: &str,
-) -> Result<Vec<ImportBatch>, LedgerError> {
-    Ok(sqlx::query_as::<_, ImportBatch>(&format!(
-        "SELECT {IMPORT_BATCH_COLS} FROM import_batches WHERE budget_id = ?1 ORDER BY created_at DESC, rowid DESC"
-    ))
-    .bind(budget_id)
-    .fetch_all(&mut **tx)
-    .await?)
-}
-
 pub async fn list_import_batches_pool(
     pool: &SqlitePool,
     budget_id: &str,

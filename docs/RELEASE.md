@@ -403,3 +403,10 @@ Test with a **previous build signed by the same updater private key** (e.g. prio
 - Plaid architecture and live verification steps: [`docs/PLAID_DESKTOP.md`](PLAID_DESKTOP.md), [`docs/PLAID_SPIKE.md`](PLAID_SPIKE.md)
 - Tauri Updater docs: <https://v2.tauri.app/plugin/updater/>
 - Plaid billing and OAuth docs: <https://plaid.com/docs/account/billing/>, <https://plaid.com/docs/link/oauth/>
+
+## Pre-v1 security and operational limits
+
+- **Import/export bounds:** full JSON backup import is capped at **128 MiB**; encrypted `.bbkp` create/inspect/restore is capped at **512 MiB**; CSV import is capped at **64 MB / 200,000 rows** (parsed outside DB transactions). CSV exports prefix a `'` on formula-like leading characters (`=`, `+`, `-`, `@`, `\t`, `\r`, or leading whitespace followed by those) in text cells only.
+- **AI/provider network bounds:** non-streaming AI 2xx JSON bodies are capped at **32 MiB**, provider error bodies at **1 MiB**, undelimited SSE buffers at **8 MiB**, cumulative streamed text/tool-call JSON at **32 MiB**, and Plaid HTTP bodies at **64 MiB**. User chat messages are capped at **32,000 characters**. Truncated structured outputs return `AiError::TruncatedOutput` with actual prompt/completion token counts so usage and monthly cost caps record them consistently.
+- **Ledger UI:** Transactions list uses 100-row pages with a 300 ms search debounce. Background job dispatcher/cancel polling sleeps 2 s (immediate wake via in-process notify/token still applies).
+- **Secrets & CSP:** the production CSP does not allow `ws://localhost:1420` (Tauri injects dev WebSocket URLs only in dev builds). Encrypted vault master keys are zeroized on drop/lock, and a second `unlock` call verifies the passphrase against the vault verifier. Plaid token structs redact tokens in `Debug` output, and budget-plan `<user_preferences>`/allowlist text neutralizes `<`/`>` characters to prevent tag breakout.

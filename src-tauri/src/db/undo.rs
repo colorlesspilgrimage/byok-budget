@@ -10,11 +10,9 @@
 //! inside a single SQLite transaction, validating optimistic `after` snapshots so a
 //! stale batch cannot clobber newer user edits.
 
-use std::collections::BTreeMap;
-
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
-use sqlx::{sqlite::SqliteRow, FromRow, Row, SqlitePool, TypeInfo, ValueRef};
+use serde_json::Value;
+use sqlx::{sqlite::SqliteRow, FromRow, SqlitePool};
 
 use crate::ledger::{new_id, now_iso, LedgerError};
 
@@ -238,12 +236,6 @@ impl Recorder {
         });
     }
 
-    pub fn record_create_many(&mut self, table: TableName, rows: Vec<Value>) {
-        if !rows.is_empty() {
-            self.ops.push(InverseOp::CreateRows { table, rows });
-        }
-    }
-
     pub fn record_delete(&mut self, table: TableName, row: Value) {
         self.ops.push(InverseOp::DeleteRows {
             table,
@@ -261,29 +253,17 @@ impl Recorder {
 }
 
 fn row_to_json(row: &SqliteRow, table: TableName) -> Result<Value, sqlx::Error> {
-    let mut map = Map::new();
-    for &col in table.all_cols() {
-        let raw = row.try_get_raw(col)?;
-        let type_name = raw.type_info().name().to_string();
-        if raw.is_null() {
-            map.insert(col.to_string(), Value::Null);
-        } else if type_name == "INTEGER" {
-            let n: i64 = row.try_get(col)?;
-            map.insert(col.to_string(), serde_json::json!(n));
-        } else if type_name == "REAL" || type_name == "FLOAT" || type_name == "DOUBLE" {
-            let v: f64 = row.try_get(col)?;
-            map.insert(
-                col.to_string(),
-                serde_json::Number::from_f64(v)
-                    .map(Value::Number)
-                    .unwrap_or(Value::Null),
-            );
-        } else {
-            let s: String = row.try_get(col)?;
-            map.insert(col.to_string(), Value::String(s));
-        }
-    }
-    Ok(Value::Object(map))
+    crate::db::sqlite_row_to_json(row, table.all_cols())
+}
+
+fn pk_where_sql(table: TableName) -> String {
+    table
+        .pk_cols()
+        .iter()
+        .enumerate()
+        .map(|(i, c)| format!("{c} = ?{}", i + 1))
+        .collect::<Vec<_>>()
+        .join(" AND ")
 }
 
 pub async fn fetch_row_by_pk(
@@ -292,12 +272,7 @@ pub async fn fetch_row_by_pk(
     row_like: &Value,
 ) -> Result<Option<Value>, LedgerError> {
     let pks = table.pk_cols();
-    let where_sql = pks
-        .iter()
-        .enumerate()
-        .map(|(i, c)| format!("{c} = ?{}", i + 1))
-        .collect::<Vec<_>>()
-        .join(" AND ");
+    let where_sql = pk_where_sql(table);
     let sql = format!("SELECT * FROM {} WHERE {where_sql}", table.as_str());
     let mut q = sqlx::query(&sql);
     for pk in pks {
@@ -434,12 +409,7 @@ async fn delete_by_pk(
     row: &Value,
 ) -> Result<(), LedgerError> {
     let pks = table.pk_cols();
-    let where_sql = pks
-        .iter()
-        .enumerate()
-        .map(|(i, c)| format!("{c} = ?{}", i + 1))
-        .collect::<Vec<_>>()
-        .join(" AND ");
+    let where_sql = pk_where_sql(table);
     let sql = format!("DELETE FROM {} WHERE {where_sql}", table.as_str());
     let mut q = sqlx::query(&sql);
     for pk in pks {
@@ -740,13 +710,4 @@ pub async fn undo_batch_tx(
         description: batch.description,
         revision,
     })
-}
-
-/// Map of non-null fields helper used by domain modules when constructing row snapshots.
-pub fn row_snapshot(pairs: Vec<(&str, Value)>) -> Value {
-    let mut map = BTreeMap::new();
-    for (k, v) in pairs {
-        map.insert(k.to_string(), v);
-    }
-    serde_json::to_value(map).unwrap_or(Value::Object(Map::new()))
 }

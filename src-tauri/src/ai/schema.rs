@@ -4,8 +4,6 @@ use schemars::{r#gen::SchemaSettings, JsonSchema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::AiError;
-
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CategorizationItemOut {
@@ -23,25 +21,26 @@ pub struct CategorizationBatchOut {
 }
 
 pub fn categorization_schema() -> Value {
-    let settings = SchemaSettings::draft2019_09().with(|s| {
-        s.definitions_path = "#/$defs/".to_string();
-        s.meta_schema = Some("https://json-schema.org/draft/2020-12/schema".to_string());
-        s.option_add_null_type = true;
-        s.option_nullable = false;
-    });
-    let gen: SchemaGenerator = settings.into_generator();
-    let root = gen.into_root_schema_for::<CategorizationBatchOut>();
-    let mut value = serde_json::to_value(root).unwrap_or_else(|_| json!({"type":"object"}));
-    // schemars 0.8 emits `"definitions"` map even with `#/$defs/` ref paths; align map key with refs.
-    if let Some(obj) = value.as_object_mut() {
-        if let Some(defs) = obj.remove("definitions") {
-            obj.insert("$defs".to_string(), defs);
-        }
+    schemars_value_for::<CategorizationBatchOut>()
+}
+
+pub fn validated_structured_result(
+    value: Value,
+    schema: &Value,
+    prompt_tokens: Option<u32>,
+    completion_tokens: Option<u32>,
+    finish_reason: Option<String>,
+) -> Result<super::StructuredResult, super::AiError> {
+    if let Err(detail) = validate_json_against_schema(schema, &value) {
+        return Err(super::AiError::StructuredOutputFailed { detail });
     }
-    strip_unsupported_schema_keys(&mut value);
-    // Ensure every object denies unknown keys (matches #[serde(deny_unknown_fields)]).
-    deny_unknown_recursive(&mut value);
-    value
+    Ok(super::StructuredResult {
+        value_json: value,
+        prompt_tokens,
+        completion_tokens,
+        finish_reason,
+        truncated: false,
+    })
 }
 
 /// OpenAI `strict: true` requires every property key present in `required` (optional fields are nullable).
@@ -129,6 +128,16 @@ pub fn schema_for_task(task: &str) -> Value {
     }
 }
 
+pub fn probe_ping_schema() -> Value {
+    json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": { "ok": { "type": "boolean" } },
+        "required": ["ok"]
+    })
+}
+
 pub fn schemars_value_for<T: schemars::JsonSchema>() -> Value {
     let settings = SchemaSettings::draft2019_09().with(|s| {
         s.definitions_path = "#/$defs/".to_string();
@@ -147,16 +156,6 @@ pub fn schemars_value_for<T: schemars::JsonSchema>() -> Value {
     strip_unsupported_schema_keys(&mut value);
     deny_unknown_recursive(&mut value);
     value
-}
-
-pub fn probe_ping_schema() -> Value {
-    json!({
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "type": "object",
-        "additionalProperties": false,
-        "properties": { "ok": { "type": "boolean" } },
-        "required": ["ok"]
-    })
 }
 
 pub fn validate_json_against_schema(schema: &Value, instance: &Value) -> Result<(), String> {
@@ -248,13 +247,6 @@ fn longest_balanced_object(text: &str) -> Option<Value> {
         }
     }
     best.map(|(_, v)| v)
-}
-
-pub fn validation_error_detail(err: &AiError) -> String {
-    match err {
-        AiError::StructuredOutputFailed { detail } => detail.clone(),
-        other => other.to_string(),
-    }
 }
 
 #[cfg(test)]

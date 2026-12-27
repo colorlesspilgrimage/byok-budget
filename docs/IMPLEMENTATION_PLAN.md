@@ -1,6 +1,6 @@
 # Implementation Plan: byok-budget (Local Desktop + Plaid + BYOK)
 
-*Planning baseline — December 27, 2026. All major v1 decisions are locked in (see §10): **local Tauri desktop app** (`com.byokbudget.app`, MIT, unsigned OS installers) with **Plaid** bank sync and **BYOK** LLM inference. Repository currently contains planning docs only — start Milestone 0 when ready to build.*
+*Historical planning document (baseline December 27, 2026). Milestones M0–M6 are implemented in v1.0.0; see [`../README.md`](../README.md) and [`USER_GUIDE.md`](./USER_GUIDE.md) for current product status and usage. All major v1 decisions are locked in (see §10): **local Tauri desktop app** (`com.byokbudget.app`, MIT, unsigned OS installers) with **Plaid** bank sync and **BYOK** LLM inference.*
 
 Companion document: [`PLAID_DESKTOP.md`](./PLAID_DESKTOP.md) details the Plaid Hosted Link + cursor-sync design and compliance notes.
 

@@ -185,17 +185,11 @@ export function AiReviewPage({
     }
   }
 
-  async function acceptIds(ids: string[]) {
+  async function runReviewBatch(ids: string[], actionFn: () => Promise<string>) {
     if (!budgetId || ids.length === 0) return;
     setBusy(true);
     try {
-      const res = await ipc.aiAcceptSuggestions({
-        budgetId,
-        transactionIds: ids,
-        applyCleanedPayee,
-        categoryOverrides,
-      });
-      setNotice(`Accepted ${res.acceptedCount} suggestion(s).`);
+      setNotice(await actionFn());
       setSelected((prev) => {
         const next = new Set(prev);
         for (const id of ids) next.delete(id);
@@ -210,24 +204,25 @@ export function AiReviewPage({
     }
   }
 
-  async function rejectIds(ids: string[]) {
-    if (!budgetId || ids.length === 0) return;
-    setBusy(true);
-    try {
-      const n = await ipc.aiRejectSuggestions(budgetId, ids);
-      setNotice(`Dismissed ${n} suggestion(s).`);
-      setSelected((prev) => {
-        const next = new Set(prev);
-        for (const id of ids) next.delete(id);
-        return next;
+  async function acceptIds(ids: string[]) {
+    if (!budgetId) return;
+    await runReviewBatch(ids, async () => {
+      const res = await ipc.aiAcceptSuggestions({
+        budgetId,
+        transactionIds: ids,
+        applyCleanedPayee,
+        categoryOverrides,
       });
-      await loadAll();
-      onDataChanged?.();
-    } catch (err) {
-      setError(formatIpcError(err));
-    } finally {
-      setBusy(false);
-    }
+      return `Accepted ${res.acceptedCount} suggestion(s).`;
+    });
+  }
+
+  async function rejectIds(ids: string[]) {
+    if (!budgetId) return;
+    await runReviewBatch(ids, async () => {
+      const n = await ipc.aiRejectSuggestions(budgetId, ids);
+      return `Dismissed ${n} suggestion(s).`;
+    });
   }
 
   async function resetDismissals() {

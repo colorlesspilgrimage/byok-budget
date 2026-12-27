@@ -174,17 +174,6 @@ function validateCategoryAction(s: MockBudgetState, categoryId: string | null | 
   }
 }
 
-export function describeRuleSummary(cond: RuleConditions, act: RuleActions, catName: (id?: string | null) => string): string {
-  const condText = cond.conditions
-    .map((c) => `${c.field} ${c.op} ${c.field === 'amount' ? String(Number(c.value) / 100) : strVal(c.value)}`)
-    .join(cond.match === 'all' ? ' AND ' : ' OR ');
-  const actions: string[] = [];
-  if (act.category_id) actions.push(`set category ${catName(act.category_id)}`);
-  if (act.payee_name) actions.push(`rename payee to "${act.payee_name}"`);
-  if (act.memo !== undefined && act.memo !== null) actions.push(`set memo`);
-  if (typeof act.mark_cleared === 'boolean') actions.push(act.mark_cleared ? 'mark cleared' : 'mark uncleared');
-  return `When ${condText} -> ${actions.join(', ')}`;
-}
 
 interface RuleSubject {
   payeeDisplay: string;

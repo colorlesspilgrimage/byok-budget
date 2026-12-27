@@ -57,7 +57,7 @@ pub fn csv_presets_inner() -> Vec<CsvPreset> {
 }
 
 // ---------------------------------------------------------------------------
-// Thin Tauri commands (including narrow native file dialogs with CSV/backup filters).
+// Thin Tauri command wrappers over importer and rule services.
 // ---------------------------------------------------------------------------
 
 #[tauri::command]

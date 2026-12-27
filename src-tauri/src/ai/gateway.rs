@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
 use super::privacy::untrusted_user_message;
-use super::schema::{openai_strict_schema, probe_ping_schema, schema_for_task};
+use super::schema::{openai_strict_schema, schema_for_task};
 use super::{
     AiError, ChatMessage, ProbeOptions, ProbeResult, StructuredResult, ToolCall, ToolSpec,
 };
@@ -94,7 +94,6 @@ pub struct ChatRequest {
     pub stream: bool,
 }
 
-pub type ChatToolSpec = ToolSpec;
 pub type ModelToolCall = ToolCall;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -498,10 +497,6 @@ pub fn extract_openai_chat(value: &Value) -> Result<OpenAiChatExtract, AiError> 
             .and_then(Value::as_u64)
             .map(|n| n as u32),
     })
-}
-
-pub fn default_probe_schema() -> Value {
-    probe_ping_schema()
 }
 
 #[cfg(test)]

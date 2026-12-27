@@ -150,7 +150,6 @@ import {
   isValidYm,
   MockIpcError,
   normalizePayeeName,
-  parseMoneyToMinor,
   shiftMonth,
   toMonthYm,
   todayIsoDate,
@@ -3212,6 +3211,4 @@ function isValidLabel(label: string): boolean {
   return /^[A-Za-z0-9_.-]{1,64}$/.test(label.trim());
 }
 
-// Re-export parseMoneyToMinor for convenience in consumers/tests.
-export { parseMoneyToMinor };
 

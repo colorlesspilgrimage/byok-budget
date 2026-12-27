@@ -96,14 +96,10 @@ pub async fn set_app_flag_inner(
     .await?;
 
     let enabled = value == "true";
-    match key {
-        MINIMIZE_TO_TRAY_ON_CLOSE => state
+    if key == MINIMIZE_TO_TRAY_ON_CLOSE {
+        state
             .minimize_to_tray_on_close
-            .store(enabled, Ordering::Relaxed),
-        NOTIFICATIONS_ENABLED => state
-            .notifications_enabled
-            .store(enabled, Ordering::Relaxed),
-        _ => {}
+            .store(enabled, Ordering::Relaxed);
     }
 
     get_app_flags_inner(state.db.pool()).await
@@ -147,7 +143,6 @@ mod tests {
             chat_cancels: Default::default(),
             plaid_runtime,
             minimize_to_tray_on_close: AtomicBool::new(false),
-            notifications_enabled: AtomicBool::new(false),
         }
     }
 
@@ -193,9 +188,9 @@ mod tests {
         assert!(state.minimize_to_tray_on_close.load(Ordering::Relaxed));
 
         set_app_flag_inner(&state, NOTIFICATIONS_ENABLED, "true").await?;
-        assert!(state.notifications_enabled.load(Ordering::Relaxed));
+        assert!(read_bool_flag(state.db.pool(), NOTIFICATIONS_ENABLED, false).await);
         set_app_flag_inner(&state, NOTIFICATIONS_ENABLED, "false").await?;
-        assert!(!state.notifications_enabled.load(Ordering::Relaxed));
+        assert!(!read_bool_flag(state.db.pool(), NOTIFICATIONS_ENABLED, true).await);
 
         let reloaded = get_app_flags_inner(state.db.pool()).await?;
         assert_eq!(

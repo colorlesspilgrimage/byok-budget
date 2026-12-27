@@ -7,7 +7,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::gateway::{build_structured_body, ProviderRuntime, MAX_STREAM_ACCUMULATED_BYTES};
 use super::probe::run_models_probe;
-use super::schema::{schema_for_task, validate_json_against_schema};
+use super::schema::schema_for_task;
 use super::sse::{parse_openai_sse_data, stream_sse_events};
 use super::{
     AiError, ChatCompletionOut, ChatCompletionRequest, ChatCompletionResponse, ChatRequest,
@@ -21,29 +21,6 @@ pub struct AnthropicGateway {
 impl AnthropicGateway {
     pub fn new(runtime: ProviderRuntime) -> Self {
         Self { runtime }
-    }
-
-    pub fn preview_body(
-        &self,
-        task: &str,
-        system_prompt: &str,
-        payload: &Value,
-        max_tokens: u32,
-    ) -> Value {
-        build_structured_body(
-            "anthropic",
-            &self.runtime.model,
-            task,
-            system_prompt,
-            payload,
-            max_tokens,
-            "tool",
-            false,
-        )
-    }
-
-    pub fn endpoint_url(&self) -> String {
-        super::gateway::endpoint_request_url("anthropic", &self.runtime.base_url)
     }
 }
 
@@ -145,16 +122,13 @@ impl InferenceGateway for AnthropicGateway {
             .ok_or_else(|| AiError::StructuredOutputFailed {
                 detail: "Anthropic response contained no tool_use block".to_string(),
             })?;
-        if let Err(detail) = validate_json_against_schema(&schema, &value) {
-            return Err(AiError::StructuredOutputFailed { detail });
-        }
-        Ok(StructuredResult {
-            value_json: value,
-            prompt_tokens: parsed.prompt_tokens,
-            completion_tokens: parsed.completion_tokens,
-            finish_reason: parsed.stop_reason,
-            truncated: false,
-        })
+        super::schema::validated_structured_result(
+            value,
+            &schema,
+            parsed.prompt_tokens,
+            parsed.completion_tokens,
+            parsed.stop_reason,
+        )
     }
 
     async fn complete_with_tools(

@@ -595,11 +595,3 @@ pub async fn get_overspending_policy_info(
         .await?;
     Ok(parse_overspending_policy_info(&s))
 }
-
-pub async fn current_local_month() -> String {
-    chrono::Local::now().format("%Y-%m").to_string()
-}
-
-pub fn is_on_budget_cash(include_in_budget: i64, account_type: &str) -> bool {
-    include_in_budget == 1 && is_cash_account_type(account_type)
-}

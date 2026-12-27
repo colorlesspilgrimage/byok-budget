@@ -1,8 +1,7 @@
 pub mod service;
 
 use regex::RegexBuilder;
-use rust_decimal::prelude::ToPrimitive;
-use rust_decimal::{Decimal, RoundingStrategy};
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::FromRow;
@@ -123,10 +122,7 @@ pub fn amount_value_to_minor(v: &Value) -> Result<i64, LedgerError> {
     let dec: Decimal = trimmed
         .parse::<Decimal>()
         .map_err(|_| LedgerError::validation(format!("invalid amount value '{trimmed}'")))?;
-    let cents = (dec.abs() * Decimal::from(100))
-        .round_dp_with_strategy(0, RoundingStrategy::MidpointAwayFromZero);
-    cents
-        .to_i64()
+    crate::ledger::decimal_cents_rounded(dec.abs())
         .ok_or_else(|| LedgerError::validation("amount value out of range"))
 }
 

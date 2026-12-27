@@ -2,8 +2,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::str::FromStr;
 use std::time::Instant;
 
-use rust_decimal::prelude::ToPrimitive;
-use rust_decimal::{Decimal, RoundingStrategy};
+use rust_decimal::Decimal;
 use serde_json::Number;
 use sqlx::Row;
 
@@ -33,9 +32,7 @@ impl Drop for SyncLockGuard {
 
 pub fn plaid_amount_to_minor(num: &Number) -> Option<i64> {
     let dec = Decimal::from_str(&num.to_string()).ok()?;
-    let signed = (dec * Decimal::from(100))
-        .round_dp_with_strategy(0, RoundingStrategy::MidpointAwayFromZero);
-    signed.to_i64().map(|v| -v)
+    crate::ledger::decimal_cents_rounded(dec).map(|v| -v)
 }
 
 #[derive(Clone)]

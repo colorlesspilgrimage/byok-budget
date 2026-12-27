@@ -1,5 +1,3 @@
-import type { OverspendingPolicy } from '../types';
-
 /**
  * Parse a user-entered decimal string (e.g. "-1,234.56", "(25.10)", "40") into integer minor units.
  * Exact string arithmetic — never floating point. Returns null if invalid.
@@ -162,9 +160,6 @@ export function normalizePayeeName(name: string): string {
   return name.trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
-export function isOverspendingPolicy(v: string): v is OverspendingPolicy {
-  return v === 'subtract-from-next-month-to-budget' || v === 'rollover-negative';
-}
 
 export class MockIpcError extends Error {
   code: string;

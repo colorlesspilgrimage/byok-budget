@@ -9,7 +9,7 @@ use super::gateway::{
     build_structured_body, extract_openai_chat, ProviderRuntime, MAX_STREAM_ACCUMULATED_BYTES,
 };
 use super::probe::run_models_probe;
-use super::schema::{extract_balanced_json_object, schema_for_task, validate_json_against_schema};
+use super::schema::{extract_balanced_json_object, schema_for_task};
 use super::sse::{parse_openai_sse_data, stream_sse_events};
 use super::{
     AiError, ChatCompletionOut, ChatCompletionRequest, ChatCompletionResponse, ChatRequest,
@@ -23,29 +23,6 @@ pub struct OpenAiGateway {
 impl OpenAiGateway {
     pub fn new(runtime: ProviderRuntime) -> Self {
         Self { runtime }
-    }
-
-    pub fn preview_body(
-        &self,
-        task: &str,
-        system_prompt: &str,
-        payload: &Value,
-        max_tokens: u32,
-    ) -> Value {
-        build_structured_body(
-            "openai",
-            &self.runtime.model,
-            task,
-            system_prompt,
-            payload,
-            max_tokens,
-            "json_schema",
-            false,
-        )
-    }
-
-    pub fn endpoint_url(&self) -> String {
-        super::gateway::endpoint_request_url("openai", &self.runtime.base_url)
     }
 }
 
@@ -106,16 +83,13 @@ impl InferenceGateway for OpenAiGateway {
         let value = parsed.ok_or_else(|| AiError::StructuredOutputFailed {
             detail: "OpenAI message content did not contain valid JSON".to_string(),
         })?;
-        if let Err(detail) = validate_json_against_schema(&schema, &value) {
-            return Err(AiError::StructuredOutputFailed { detail });
-        }
-        Ok(StructuredResult {
-            value_json: value,
-            prompt_tokens: extracted.prompt_tokens,
-            completion_tokens: extracted.completion_tokens,
-            finish_reason: extracted.finish_reason,
-            truncated: false,
-        })
+        super::schema::validated_structured_result(
+            value,
+            &schema,
+            extracted.prompt_tokens,
+            extracted.completion_tokens,
+            extracted.finish_reason,
+        )
     }
 
     async fn complete_with_tools(

@@ -6,8 +6,8 @@ use crate::budget::allocations::{
     AllocationAmountInput,
 };
 use crate::budget::engine::{
-    get_budget_month as get_budget_month_pool, get_budget_month_tx, get_overspending_policy_info,
-    BudgetMonthSummary, OverspendingPolicyInfo,
+    get_budget_month as get_budget_month_pool, get_overspending_policy_info, BudgetMonthSummary,
+    OverspendingPolicyInfo,
 };
 use crate::budget::reports::{
     get_cash_flow_report as get_cash_flow_report_pool,
@@ -462,17 +462,6 @@ pub async fn get_budget_month_inner(
     month: &str,
 ) -> Result<BudgetMonthSummary, CommandError> {
     Ok(get_budget_month_pool(state.db.pool(), budget_id, month).await?)
-}
-
-pub async fn get_budget_month_tx_inner(
-    state: &AppState,
-    budget_id: &str,
-    month: &str,
-) -> Result<BudgetMonthSummary, CommandError> {
-    let mut tx = state.db.pool().begin().await?;
-    let s = get_budget_month_tx(&mut tx, budget_id, month).await?;
-    tx.commit().await?;
-    Ok(s)
 }
 
 pub async fn set_allocation_inner(

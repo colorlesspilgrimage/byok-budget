@@ -11,6 +11,37 @@ use thiserror::Error;
 
 pub use migrations::MIGRATOR;
 
+pub(crate) fn sqlite_row_to_json(
+    row: &sqlx::sqlite::SqliteRow,
+    cols: &[&str],
+) -> Result<serde_json::Value, sqlx::Error> {
+    use serde_json::{Map, Value};
+    use sqlx::{Row, TypeInfo, ValueRef};
+    let mut map = Map::new();
+    for &col in cols {
+        let raw = row.try_get_raw(col)?;
+        let type_name = raw.type_info().name().to_string();
+        if raw.is_null() {
+            map.insert(col.to_string(), Value::Null);
+        } else if type_name == "INTEGER" {
+            let n: i64 = row.try_get(col)?;
+            map.insert(col.to_string(), serde_json::json!(n));
+        } else if type_name == "REAL" || type_name == "FLOAT" || type_name == "DOUBLE" {
+            let v: f64 = row.try_get(col)?;
+            map.insert(
+                col.to_string(),
+                serde_json::Number::from_f64(v)
+                    .map(Value::Number)
+                    .unwrap_or(Value::Null),
+            );
+        } else {
+            let s: String = row.try_get(col)?;
+            map.insert(col.to_string(), Value::String(s));
+        }
+    }
+    Ok(Value::Object(map))
+}
+
 #[derive(Debug, Error)]
 pub enum DbError {
     #[error("database error: {0}")]

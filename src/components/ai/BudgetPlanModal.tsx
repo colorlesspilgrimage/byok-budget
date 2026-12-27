@@ -198,16 +198,12 @@ export function BudgetPlanModal({
     }
   }
 
-  async function handleReject() {
-    if (!preview) return;
-    setBusyAction('reject');
+  async function runProposalAction(action: string, body: () => Promise<void>) {
+    setBusyAction(action);
     setError(null);
     setNotice(null);
     try {
-      const rejected = await ipc.aiRejectProposal(preview.proposalId);
-      setProposal(rejected);
-      await refreshProposal(rejected.id);
-      setNotice('Proposal rejected.');
+      await body();
     } catch (err) {
       setError(formatIpcError(err));
     } finally {
@@ -215,21 +211,25 @@ export function BudgetPlanModal({
     }
   }
 
+  async function handleReject() {
+    if (!preview) return;
+    await runProposalAction('reject', async () => {
+      const rejected = await ipc.aiRejectProposal(preview.proposalId);
+      setProposal(rejected);
+      await refreshProposal(rejected.id);
+      setNotice('Proposal rejected.');
+    });
+  }
+
   async function handleUndo() {
     if (!proposal?.appliedBatchId) return;
-    setBusyAction('undo');
-    setError(null);
-    setNotice(null);
-    try {
-      await ipc.undoChangeBatch(budgetId, proposal.appliedBatchId);
+    const batchId = proposal.appliedBatchId;
+    await runProposalAction('undo', async () => {
+      await ipc.undoChangeBatch(budgetId, batchId);
       const fresh = await refreshProposal(proposal.id);
       setNotice('Undo complete — previous allocations restored.');
-      onApplied?.(fresh?.appliedBatchId ?? proposal.appliedBatchId);
-    } catch (err) {
-      setError(formatIpcError(err));
-    } finally {
-      setBusyAction(null);
-    }
+      onApplied?.(fresh?.appliedBatchId ?? batchId);
+    });
   }
 
   const showStaleWarning =

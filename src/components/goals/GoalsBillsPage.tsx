@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Archive, Plus, Target, Trash2 } from 'lucide-react';
 import type { IpcBridge } from '../../lib/ipc';
 import { formatIpcError } from '../../lib/ipc';
-import { formatMoneyMinor, parsePositiveMoneyToMinor } from '../../lib/money';
+import { formatMoneyMinor, minorToDecimalString, parsePositiveMoneyToMinor } from '../../lib/money';
 import type { CategoryTree, PlaidItemView, PlaidRecurringPreview, RecurringBill, SavingsGoalView } from '../../types';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
@@ -78,7 +78,7 @@ export function GoalsBillsPage({
     setEditingGoal(g);
     setName(g.name);
     setCategoryId(g.categoryId);
-    setTargetDollars((g.targetMinor / 100).toFixed(2));
+    setTargetDollars(minorToDecimalString(g.targetMinor));
     setTargetDate(g.targetDate ?? '');
     setGoalModalOpen(true);
   }

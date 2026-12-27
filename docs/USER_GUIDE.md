@@ -320,6 +320,11 @@ Stored in `budgets.settings_json` as `"overspendingPolicy"`:
 - **Pre-existing credit card debt (opening balance):** if you add a card with a `-50000` (-$500.00) opening balance, Rust writes an opening transaction with `is_opening_balance = 1` and `category_id = NULL` — it is excluded from `CCSpend` and does **not** auto-fund the payment envelope. **You must budget money from Ready to Assign into the credit card payment envelope (`p_k`)** to reserve cash for that old statement balance.
 - **Overpayment / credit balance on a card:** paying more than `Available(p_k)` is allowed and makes `p_k` negative (handled by the active overspending policy) while `CCBal` becomes positive and `Debt` becomes `0`.
 
+### Ledger list pagination and search
+
+- The Transactions list loads **100 rows per page** (Previous / Next page controls with `"Showing X–Y of N transactions"`), rather than pulling thousands of rows at once. Changing account, month, source, uncategorized, or search filters resets to page 1.
+- The search box debounces input by **300 ms** before querying the database so keystrokes stay instant without firing a query per character.
+
 ### Transfers (linked two-leg pairs)
 
 Transfers have two linked legs sharing `transfer_pair_id`, equal magnitude and opposite signs, `category_id = NULL` on ordinary on-budget legs, and no splits:
@@ -359,7 +364,7 @@ Four steps, also reachable via **File → Import CSV…** (`Ctrl/Cmd+I`):
 
 - **Target account**: pick an open account in the active budget.
 - **Bank preset**: built-in presets include **Chase Checking**, **Chase Credit Card**, **American Express**, **Bank of America**, **Capital One**, **Wells Fargo**, **Discover**, **YNAB / SimpleFIN** (`Date, Payee, Outflow, Inflow` debit/credit mapping), and **Generic CSV** (auto-detect headers, delimiter, date format, signs). Presets pre-fill mappings that you can still edit in Step 2.
-- **Choose CSV file…** (native file picker) or paste CSV into **Or paste CSV text (UTF-8)** and click **Preview pasted CSV**. Encoding/BOM and delimiter (comma, semicolon, tab, etc.) are sniffed automatically.
+- **Choose CSV file…** (native file picker) or paste CSV into **Or paste CSV text (UTF-8)** and click **Preview pasted CSV**. Encoding/BOM and delimiter (comma, semicolon, tab, etc.) are sniffed automatically. CSV files are capped at **64 MB** and **200,000 rows**; file reading and parsing run outside database transactions.
 
 #### Step 2 · Map & preview
 
@@ -606,7 +611,7 @@ Click **`Data Egress Preview`** (opens the **Data Egress Preview** modal) to ins
 ### AI Budget Plan and AI Chat (propose, never auto-apply)
 
 - **AI Chat** (`AI Chat` page):
-  - Streams responses via Tauri's `Channel` with a cap of **8 tool-call iterations** per turn and renders native UI cards (tables, bar/line charts, budget summaries) with clickable transaction drill-downs.
+  - Streams responses via Tauri's `Channel` with a cap of **8 tool-call iterations** per turn and renders native UI cards (tables, bar/line charts, budget summaries) with clickable transaction drill-downs. A single user chat message is limited to **32,000 characters**.
   - The assistant has **read-only tools** only:
     `get_budget_summary`, `get_category_spending`, `search_transactions`, `get_upcoming_bills`, and `simulate_budget_change` (dry-run what-if calculations).
   - Any change it wants to make to your budget (recategorization, new rules, budget allocation changes) is emitted as a **proposal** rendered in an **Apply / Reject proposal card** (or diff table). Nothing writes to the ledger until you click **Apply**.
@@ -640,15 +645,17 @@ Exports the **active** budget to paths you type or pick via **Browse…**:
 | Categories CSV | **Export categories** | Category list |
 | Full budget JSON (format_version 1, no secrets) | **Export full JSON** | Complete machine-readable snapshot of one budget |
 
+CSV exports neutralize spreadsheet formula injection on text columns (payee, memo, account, category, notes, etc.): cells beginning with `=`, `+`, `-`, `@`, tab, or CR (or whitespace followed by those characters) are prefixed with `'` so spreadsheet apps open them as literal text. Numeric amount cells are never prefixed.
+
 **Importing full JSON (`Import full JSON as a new budget`):**
 1. Enter the `.json` path → click **Preview**.
 2. Review the summary (budget name, currency, account/category/transaction/split/rule counts), edit **New budget name** (defaults to `<source name> (Restored)`), and click **Import as new budget**.
 3. Import **always creates a brand-new budget with remapped internal IDs** — it never merges into or overwrites an existing budget.
-4. **Secrets are never in JSON exports.** OS keychain secrets and Plaid `access_token`s are excluded, so imported Plaid account links have no local tokens and require re-linking before syncing.
+4. **Secrets are never in JSON exports.** OS keychain secrets and Plaid `access_token`s are excluded, so imported Plaid account links have no local tokens and require re-linking before syncing. JSON backup files are limited to **128 MiB** on import.
 
 ### `Backup & restore` (encrypted whole-database backups)
 
-- Format: **`BBKP0001`**, encrypted with **Argon2id + AES-256-GCM**. Backups include **every budget** in the database and **never contain keyring secrets** (no Plaid `access_token`s, Plaid `secret`, or AI API keys). Files are written atomically with `0600` permissions.
+- Format: **`BBKP0001`**, encrypted with **Argon2id + AES-256-GCM**. Backups include **every budget** in the database and **never contain keyring secrets** (no Plaid `access_token`s, Plaid `secret`, or AI API keys). Files are written atomically with `0600` permissions. Encrypted backup files are capped at **512 MiB** (create, inspect, and restore).
 
 **Create an encrypted backup:**
 1. Choose a **Backup file path (.bbkp)** (default filename `byok-budget-backup.bbkp`).

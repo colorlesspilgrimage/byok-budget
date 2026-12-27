@@ -19,7 +19,7 @@ use super::tools::{
     execute_tool, is_allowed_tool_name, is_proposal_tool, model_tool_content, tool_label,
     tool_specs, ToolContext, UiCard, MAX_PROPOSE_CALLS_PER_TURN, PROPOSAL_LIMIT_ERROR,
 };
-use super::{AiError, ChatRequest, ChatTurnMessage, InferenceGateway};
+use super::{AiError, ChatRequest, ChatTurnMessage};
 
 pub const MAX_TOOL_ROUNDS: u32 = 8;
 const MAX_USER_CHAT_MESSAGE_CHARS: usize = 32_000;
@@ -220,7 +220,7 @@ pub async fn rename_conversation_inner(
 }
 
 fn now_iso() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    crate::ledger::now_iso_millis_z()
 }
 
 fn make_title(message: &str) -> String {
@@ -810,9 +810,6 @@ pub async fn run_chat_turn(
         "chat turn exceeded tool loop budget".to_string(),
     ))
 }
-
-/// Reference to InferenceGateway type retained for callers that pass custom trait objects.
-pub type SharedGateway = Arc<dyn InferenceGateway>;
 
 #[allow(clippy::too_many_arguments)]
 async fn handle_cancellation(

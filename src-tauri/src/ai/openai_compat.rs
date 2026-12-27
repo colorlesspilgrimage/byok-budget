@@ -56,31 +56,6 @@ impl OpenAiCompatibleGateway {
         }
     }
 
-    pub fn preview_body(
-        &self,
-        task: &str,
-        system_prompt: &str,
-        payload: &Value,
-        max_tokens: u32,
-        mode: &str,
-        include_schema: bool,
-    ) -> Value {
-        build_structured_body(
-            "openai_compatible",
-            &self.runtime.model,
-            task,
-            system_prompt,
-            payload,
-            max_tokens,
-            mode,
-            include_schema,
-        )
-    }
-
-    pub fn endpoint_url(&self) -> String {
-        super::gateway::endpoint_request_url("openai_compatible", &self.runtime.base_url)
-    }
-
     #[allow(clippy::too_many_arguments)]
     async fn send_mode(
         &self,

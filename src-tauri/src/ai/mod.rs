@@ -22,8 +22,8 @@ use serde_json::Value;
 use thiserror::Error;
 
 pub use gateway::{
-    ChatCompletionOut, ChatCompletionRequest, ChatCompletionResponse, ChatRequest, ChatToolSpec,
-    ChatTurnMessage, InferenceGateway, ModelToolCall,
+    ChatCompletionOut, ChatCompletionRequest, ChatCompletionResponse, ChatRequest, ChatTurnMessage,
+    InferenceGateway, ModelToolCall,
 };
 
 pub fn api_key_secret_name(provider_id: &str) -> String {
@@ -69,14 +69,6 @@ impl AiError {
     pub fn is_transient(&self) -> bool {
         match self {
             Self::Http { status, .. } => *status == 429 || (500..600).contains(status),
-            Self::Network(_) | Self::Timeout => true,
-            _ => false,
-        }
-    }
-
-    pub fn is_circuit_trip(&self) -> bool {
-        match self {
-            Self::Http { status, .. } => (500..600).contains(status),
             Self::Network(_) | Self::Timeout => true,
             _ => false,
         }
@@ -146,11 +138,4 @@ pub struct ToolCall {
     pub id: String,
     pub name: String,
     pub arguments: Value,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct GatewaySettings {
-    pub context_window: u32,
-    pub allow_private_network: bool,
-    pub local_only_mode: bool,
 }

@@ -333,7 +333,7 @@ mod tests {
             "INSERT INTO budget_months (id, budget_id, month, income_held_minor, notes) VALUES (?1, ?2, ?3, 0, '') \
              ON CONFLICT(budget_id, month) DO NOTHING",
         )
-        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(crate::ledger::new_id())
         .bind(&budget.id)
         .bind(&ym)
         .execute(db.pool())

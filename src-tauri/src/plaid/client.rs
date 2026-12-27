@@ -152,9 +152,8 @@ impl PlaidCredentials for StaticPlaidCredentials {
 
 #[async_trait]
 pub trait PlaidApi: Send + Sync {
-    fn environment(&self) -> PlaidEnvironment;
-
     async fn institutions_get_sample(&self) -> Result<InstitutionsGetResponse, PlaidError>;
+
     async fn create_link_token(
         &self,
         req: &LinkTokenCreateRequest,
@@ -378,10 +377,6 @@ impl PlaidClient {
 
 #[async_trait]
 impl PlaidApi for PlaidClient {
-    fn environment(&self) -> PlaidEnvironment {
-        self.environment
-    }
-
     async fn institutions_get_sample(&self) -> Result<InstitutionsGetResponse, PlaidError> {
         self.post(
             "/institutions/get",
@@ -539,9 +534,7 @@ impl PlaidApi for PlaidClient {
 
 pub fn balance_number_to_minor(num: &serde_json::Number, is_credit: bool) -> Option<i64> {
     let dec = Decimal::from_str(&num.to_string()).ok()?;
-    let minor = (dec * Decimal::from(100))
-        .round_dp_with_strategy(0, rust_decimal::RoundingStrategy::MidpointAwayFromZero);
-    let v: i64 = rust_decimal::prelude::ToPrimitive::to_i64(&minor)?;
+    let v: i64 = crate::ledger::decimal_cents_rounded(dec)?;
     Some(if is_credit { -v } else { v })
 }
 

@@ -107,10 +107,6 @@ impl PlaidError {
             _ => false,
         }
     }
-
-    pub fn is_product_not_ready(&self) -> bool {
-        self.api_error_code() == Some("PRODUCT_NOT_READY")
-    }
 }
 
 impl From<crate::secrets::SecretError> for PlaidError {
@@ -153,12 +149,14 @@ pub fn sanitize_display_message(raw: &str, secrets_to_redact: &[&str]) -> String
             s = s.replace(*sec, "[redacted]");
         }
     }
-    let re = regex::Regex::new(
-        r#"(?i)(access_token|client_secret|"secret"|secret)\s*("?\s*[:=]\s*"?)[^\s,"'}]+"#,
-    );
-    if let Ok(re) = re {
-        s = re.replace_all(&s, "${1}=${2}[redacted]").to_string();
-    }
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(
+            r#"(?i)(access_token|client_secret|"secret"|secret)\s*("?\s*[:=]\s*"?)[^\s,"'}]+"#,
+        )
+        .expect("static sanitizer regex compiles")
+    });
+    s = re.replace_all(&s, "${1}=${2}[redacted]").to_string();
     // Avoid dumping URLs with query parameters that might contain tokens.
     if s.len() > 300 {
         let truncated: String = s.chars().take(297).collect();

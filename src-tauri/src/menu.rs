@@ -159,15 +159,6 @@ pub fn build_app_menu(app: &App) -> tauri::Result<Menu<tauri::Wry>> {
     Ok(menu)
 }
 
-/// Ensure a tray icon menu "Open settings" action can reuse the same emitter.
-pub fn emit_action_to_main(app: &AppHandle, action: &str) {
-    if let Err(err) = app.emit_to("main", "menu-action", action.to_string()) {
-        // Fall back to broadcast so any window label works.
-        tracing::debug!("emit_to main failed ({err}); broadcasting menu-action");
-        let _ = app.emit("menu-action", action.to_string());
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

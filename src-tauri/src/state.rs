@@ -21,7 +21,6 @@ pub struct AppState {
     /// Cached opt-in flags updated synchronously by `set_app_flag` so window event
     /// handlers never need to block on async DB reads.
     pub minimize_to_tray_on_close: AtomicBool,
-    pub notifications_enabled: AtomicBool,
 }
 
 impl AppState {
