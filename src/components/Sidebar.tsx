@@ -68,7 +68,7 @@ export function Sidebar({
         })}
       </nav>
       <div className="mt-auto px-4 py-4 text-[11px] leading-relaxed text-slate-400 dark:text-slate-500">
-        Secrets never leave the Rust core. Envelope engine arrives in M1.
+        Secrets never leave the Rust core. Envelope budget engine · Milestone M1.
       </div>
     </aside>
   );

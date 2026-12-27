@@ -6,7 +6,7 @@ describe('ipc bridge', () => {
     const ipc = new MockIpc();
     const health = await ipc.getAppHealth();
     expect(health.dbReady).toBe(true);
-    expect(health.migrationCount).toBe(1);
+    expect(health.migrationCount).toBe(2);
     expect(health.secretBackend).toBe('keyring');
 
     const initial = await ipc.listBudgets();

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Database, Lock, Moon, Plus, ShieldCheck, Sun } from 'lucide-react';
+import { History, Moon, Plus, Sun } from 'lucide-react';
 import type { IpcBridge } from './lib/ipc';
 import { formatIpcError, getDefaultIpc } from './lib/ipc';
 import type { AppHealth, Budget } from './types';
@@ -9,6 +9,11 @@ import { Card, CardContent, CardHeader } from './components/ui/card';
 import { Input, Select } from './components/ui/input';
 import { Sidebar, type TabId } from './components/Sidebar';
 import { SettingsPage } from './components/SettingsPage';
+import { BudgetGrid } from './components/budget/BudgetGrid';
+import { AccountsView } from './components/ledger/AccountsView';
+import { TransactionsView } from './components/ledger/TransactionsView';
+import { UndoHistoryPanel } from './components/ledger/UndoHistoryPanel';
+import { ReportsView } from './components/reports/ReportsView';
 
 const TAB_TITLES: Record<TabId, string> = {
   budget: 'Budget',
@@ -17,6 +22,8 @@ const TAB_TITLES: Record<TabId, string> = {
   reports: 'Reports',
   settings: 'Settings',
 };
+
+const CURRENCIES = ['USD', 'EUR', 'GBP', 'CAD', 'AUD', 'JPY'];
 
 export function App({ ipc = getDefaultIpc() }: { ipc?: IpcBridge }) {
   const [activeTab, setActiveTab] = useState<TabId>('budget');
@@ -32,6 +39,12 @@ export function App({ ipc = getDefaultIpc() }: { ipc?: IpcBridge }) {
   const [health, setHealth] = useState<AppHealth | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
   const [budgetError, setBudgetError] = useState<string | null>(null);
+  const [newBudgetOpen, setNewBudgetOpen] = useState(false);
+  const [uncatOnly, setUncatOnly] = useState(false);
+  const [txnAccountFilter, setTxnAccountFilter] = useState<string | null>(null);
+  const [budgetRefreshKey, setBudgetRefreshKey] = useState(0);
+  const [ledgerRefreshKey, setLedgerRefreshKey] = useState(0);
+  const [showBudgetHistory, setShowBudgetHistory] = useState(false);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
@@ -71,14 +84,25 @@ export function App({ ipc = getDefaultIpc() }: { ipc?: IpcBridge }) {
   }, [refreshHealth, refreshBudgets]);
 
   const activeBudget = budgets.find((b) => b.id === activeBudgetId) ?? null;
+  const currencyCode = activeBudget?.currencyCode ?? 'USD';
+
+  function selectTab(tab: TabId) {
+    setActiveTab(tab);
+    if (tab !== 'transactions') {
+      setTxnAccountFilter(null);
+    }
+    if (tab === 'budget') {
+      setBudgetRefreshKey((k) => k + 1);
+    }
+  }
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-white text-slate-900 dark:bg-slate-950 dark:text-slate-100">
-      <Sidebar activeTab={activeTab} onSelect={setActiveTab} />
+      <Sidebar activeTab={activeTab} onSelect={selectTab} />
 
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-6 py-3 dark:border-slate-800">
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <span className="text-xs font-medium uppercase tracking-wide text-slate-400">
               {TAB_TITLES[activeTab]}
             </span>
@@ -89,7 +113,13 @@ export function App({ ipc = getDefaultIpc() }: { ipc?: IpcBridge }) {
               id="budget-selector"
               aria-label="Active budget"
               value={activeBudgetId}
-              onChange={(e) => setActiveBudgetId(e.target.value)}
+              onChange={(e) => {
+                setActiveBudgetId(e.target.value);
+                setUncatOnly(false);
+                setTxnAccountFilter(null);
+                setBudgetRefreshKey((k) => k + 1);
+                setLedgerRefreshKey((k) => k + 1);
+              }}
               className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium dark:border-slate-700 dark:bg-slate-900"
             >
               {budgets.length === 0 && <option value="">No budgets yet</option>}
@@ -102,51 +132,102 @@ export function App({ ipc = getDefaultIpc() }: { ipc?: IpcBridge }) {
             {activeBudget && <Badge variant="accent">{activeBudget.currencyCode}</Badge>}
           </div>
 
-          <button
-            type="button"
-            onClick={() => setDark((d) => !d)}
-            aria-label={dark ? 'Switch to light theme' : 'Switch to dark theme'}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-900 cursor-pointer"
-          >
-            {dark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-            {dark ? 'Light' : 'Dark'}
-          </button>
+          <div className="flex items-center gap-2">
+            <Button size="sm" variant="secondary" onClick={() => setNewBudgetOpen(true)}>
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" /> New budget
+            </Button>
+            <button
+              type="button"
+              onClick={() => setDark((d) => !d)}
+              aria-label={dark ? 'Switch to light theme' : 'Switch to dark theme'}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-900"
+            >
+              {dark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+              {dark ? 'Light' : 'Dark'}
+            </button>
+          </div>
         </header>
 
         <main className="flex-1 overflow-y-auto bg-slate-50/70 p-6 dark:bg-slate-950">
+          {budgetError && (
+            <div
+              role="alert"
+              className="mx-auto mb-4 max-w-6xl rounded-lg bg-red-50 p-3 text-sm text-red-700 dark:bg-red-950 dark:text-red-300"
+            >
+              {budgetError}
+            </div>
+          )}
+
           {activeTab === 'budget' && (
-            <BudgetOverview
-              budget={activeBudget}
-              budgetCount={budgets.length}
-              error={budgetError}
-              onCreateBudget={async (name, currency) => {
-                const created = await ipc.createBudget(name, currency);
-                await refreshBudgets();
-                setActiveBudgetId(created.id);
-              }}
+            <div className="space-y-4">
+              <BudgetGrid
+                ipc={ipc}
+                budgetId={activeBudgetId}
+                currencyCode={currencyCode}
+                refreshKey={budgetRefreshKey}
+                onOpenUncategorized={() => {
+                  setUncatOnly(true);
+                  setTxnAccountFilter(null);
+                  setActiveTab('transactions');
+                }}
+              />
+              {activeBudgetId && (
+                <div className="mx-auto max-w-6xl">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      setShowBudgetHistory((s) => !s);
+                      setLedgerRefreshKey((k) => k + 1);
+                    }}
+                    aria-expanded={showBudgetHistory}
+                  >
+                    <History className="h-3.5 w-3.5" aria-hidden="true" />
+                    {showBudgetHistory ? 'Hide undo history' : 'Show undo history'}
+                  </Button>
+                  {showBudgetHistory && (
+                    <UndoHistoryPanel
+                      ipc={ipc}
+                      budgetId={activeBudgetId}
+                      refreshKey={ledgerRefreshKey}
+                      onChanged={async () => {
+                        setBudgetRefreshKey((k) => k + 1);
+                        setLedgerRefreshKey((k) => k + 1);
+                      }}
+                    />
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeTab === 'transactions' && activeBudgetId && (
+            <TransactionsView
+              ipc={ipc}
+              budgetId={activeBudgetId}
+              currencyCode={currencyCode}
+              initialAccountId={txnAccountFilter}
+              uncategorizedOnly={uncatOnly}
+              onClearUncategorizedFilter={() => setUncatOnly(false)}
             />
           )}
 
-          {activeTab === 'transactions' && (
-            <MilestonePlaceholder
-              title="Transactions"
-              milestone="Arrives in Milestone M1 & M2"
-              description="Manual ledger entries, splits, linked transfers, and reconciliation land in M1. CSV import, dedupe, and rules land in M2."
+          {activeTab === 'accounts' && activeBudgetId && (
+            <AccountsView
+              ipc={ipc}
+              budgetId={activeBudgetId}
+              currencyCode={currencyCode}
+              onOpenAccountTransactions={(accountId) => {
+                setTxnAccountFilter(accountId);
+                setUncatOnly(false);
+                setActiveTab('transactions');
+              }}
+              onNavigateToBudget={() => selectTab('budget')}
             />
           )}
-          {activeTab === 'accounts' && (
-            <MilestonePlaceholder
-              title="Accounts"
-              milestone="Arrives in Milestone M1"
-              description="On-budget and off-budget account balances, credit-card liability tracking, and Plaid account linking (M5) build on the ledger schema arriving in M1."
-            />
-          )}
-          {activeTab === 'reports' && (
-            <MilestonePlaceholder
-              title="Reports"
-              milestone="Arrives in Milestone M4"
-              description="Budget-vs-actual and spending reports are computed deterministically by Rust from envelope data (M1) and visualized once the ledger is live."
-            />
+
+          {activeTab === 'reports' && activeBudgetId && (
+            <ReportsView ipc={ipc} budgetId={activeBudgetId} currencyCode={currencyCode} />
           )}
 
           {activeTab === 'settings' && (
@@ -159,97 +240,42 @@ export function App({ ipc = getDefaultIpc() }: { ipc?: IpcBridge }) {
           )}
         </main>
       </div>
-    </div>
-  );
-}
 
-function BudgetOverview({
-  budget,
-  budgetCount,
-  error,
-  onCreateBudget,
-}: {
-  budget: Budget | null;
-  budgetCount: number;
-  error: string | null;
-  onCreateBudget: (name: string, currency: string) => Promise<void>;
-}) {
-  return (
-    <div className="mx-auto max-w-3xl space-y-6">
-      <div>
-        <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">
-          {budget ? budget.name : 'Budget'}
-        </h1>
-        <p className="text-sm text-slate-500 dark:text-slate-400">
-          Milestone M0 foundation — local SQLite persistence, budgets table, and OS secret storage.
-        </p>
-      </div>
-
-      {error && (
-        <div role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700 dark:bg-red-950 dark:text-red-300">
-          {error}
+      {newBudgetOpen && (
+        <div
+          role="dialog"
+          aria-label="Create budget"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+        >
+          <Card className="w-full max-w-md">
+            <CardHeader
+              title="Create budget"
+              description="Each budget has its own accounts, categories, and envelope history."
+            />
+            <CardContent>
+              <NewBudgetForm
+                onCancel={() => setNewBudgetOpen(false)}
+                onCreate={async (name, currency) => {
+                  const created = await ipc.createBudget(name, currency);
+                  await refreshBudgets();
+                  setActiveBudgetId(created.id);
+                  setNewBudgetOpen(false);
+                }}
+              />
+            </CardContent>
+          </Card>
         </div>
       )}
-
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-        <Card>
-          <CardContent className="flex items-start gap-3">
-            <Database className="mt-0.5 h-5 w-5 text-teal-600" aria-hidden="true" />
-            <div>
-              <div className="text-xs text-slate-500 dark:text-slate-400">Budgets in DB</div>
-              <div className="text-lg font-semibold">{budgetCount}</div>
-            </div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent className="flex items-start gap-3">
-            <ShieldCheck className="mt-0.5 h-5 w-5 text-emerald-600" aria-hidden="true" />
-            <div>
-              <div className="text-xs text-slate-500 dark:text-slate-400">Storage safety</div>
-              <div className="text-lg font-semibold">WAL · FK · 0600</div>
-            </div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent className="flex items-start gap-3">
-            <Lock className="mt-0.5 h-5 w-5 text-indigo-500" aria-hidden="true" />
-            <div>
-              <div className="text-xs text-slate-500 dark:text-slate-400">Secret boundary</div>
-              <div className="text-lg font-semibold">Rust-only</div>
-            </div>
-          </CardContent>
-        </Card>
-      </div>
-
-      <Card>
-        <CardHeader
-          title="Envelope budget grid"
-          action={<Badge>Arrives in Milestone M1</Badge>}
-          description="Deterministic envelope Available, Ready to Assign, credit-card envelopes, and month rollover are specified in docs/ACCOUNTING.md and implemented in M1."
-        />
-        <CardContent className="text-sm text-slate-600 dark:text-slate-300">
-          {budget ? (
-            <p>
-              Active budget <strong>{budget.name}</strong> ({budget.currencyCode}) is persisted in
-              SQLite. Use the selector above to switch between budgets, or create another below.
-            </p>
-          ) : (
-            <p>Create your first budget below to get started.</p>
-          )}
-        </CardContent>
-      </Card>
-
-      <NewBudgetCard onCreate={onCreateBudget} />
     </div>
   );
 }
 
-const CURRENCIES = ['USD', 'EUR', 'GBP', 'CAD', 'AUD', 'JPY'];
-
-function NewBudgetCard({
+function NewBudgetForm({
   onCreate,
+  onCancel,
 }: {
   onCreate: (name: string, currency: string) => Promise<void>;
+  onCancel: () => void;
 }) {
   const [name, setName] = useState('');
   const [currency, setCurrency] = useState('USD');
@@ -257,12 +283,11 @@ function NewBudgetCard({
   const [busy, setBusy] = useState(false);
 
   async function submit(e: FormEvent) {
-    e.preventDefault()
+    e.preventDefault();
     setError(null);
     setBusy(true);
     try {
       await onCreate(name, currency);
-      setName('');
     } catch (err) {
       setError(formatIpcError(err));
     } finally {
@@ -271,69 +296,57 @@ function NewBudgetCard({
   }
 
   return (
-    <Card>
-      <CardHeader title="Create budget" />
-      <CardContent>
-        <form onSubmit={(e) => void submit(e)} className="flex flex-wrap items-end gap-3">
-          <div className="min-w-48 flex-1">
-            <label htmlFor="new-budget-name" className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
-              Budget name
-            </label>
-            <Input
-              id="new-budget-name"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="e.g. Household"
-              maxLength={100}
-            />
-          </div>
-          <div>
-            <label htmlFor="new-budget-currency" className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
-              Currency
-            </label>
-            <Select
-              id="new-budget-currency"
-              value={currency}
-              onChange={(e) => setCurrency(e.target.value)}
-            >
-              {CURRENCIES.map((c) => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
-              ))}
-            </Select>
-          </div>
-          <Button type="submit" disabled={busy || !name.trim()}>
-            <Plus className="h-4 w-4" aria-hidden="true" /> Create
-          </Button>
-        </form>
-        {error && (
-          <p role="alert" className="mt-3 text-sm text-red-600 dark:text-red-400">
-            {error}
-          </p>
-        )}
-      </CardContent>
-    </Card>
-  );
-}
-
-function MilestonePlaceholder({
-  title,
-  milestone,
-  description,
-}: {
-  title: string;
-  milestone: string;
-  description: string;
-}) {
-  return (
-    <div className="mx-auto max-w-xl py-16 text-center">
-      <Badge variant="accent" className="mb-4">
-        {milestone}
-      </Badge>
-      <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">{title}</h1>
-      <p className="mt-3 text-sm leading-relaxed text-slate-500 dark:text-slate-400">{description}</p>
-    </div>
+    <form onSubmit={(e) => void submit(e)} className="space-y-4">
+      {error && (
+        <p role="alert" className="text-sm text-red-600 dark:text-red-400">
+          {error}
+        </p>
+      )}
+      <div>
+        <label
+          htmlFor="new-budget-name"
+          className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300"
+        >
+          Budget name
+        </label>
+        <Input
+          id="new-budget-name"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          placeholder="e.g. Household"
+          maxLength={100}
+          autoFocus
+        />
+      </div>
+      <div>
+        <label
+          htmlFor="new-budget-currency"
+          className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300"
+        >
+          Currency
+        </label>
+        <Select
+          id="new-budget-currency"
+          value={currency}
+          onChange={(e) => setCurrency(e.target.value)}
+          className="w-full"
+        >
+          {CURRENCIES.map((c) => (
+            <option key={c} value={c}>
+              {c}
+            </option>
+          ))}
+        </Select>
+      </div>
+      <div className="flex justify-end gap-2">
+        <Button type="button" variant="secondary" onClick={onCancel}>
+          Cancel
+        </Button>
+        <Button type="submit" disabled={busy || !name.trim()}>
+          <Plus className="h-4 w-4" aria-hidden="true" /> Create budget
+        </Button>
+      </div>
+    </form>
   );
 }
 

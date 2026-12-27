@@ -1,5 +1,43 @@
 import { invoke } from '@tauri-apps/api/core';
-import type { AppHealth, Budget, SecretPutStatus } from '../types';
+import type {
+  Account,
+  AccountWithBalance,
+  AllocationAmountInput,
+  AppHealth,
+  AssignStrategy,
+  Budget,
+  BudgetMonthSummary,
+  CashFlowMonthPoint,
+  Category,
+  CategoryGroup,
+  CategoryGroupPatch,
+  CategoryPatch,
+  CategorySpendingRow,
+  CategoryTree,
+  ChangeBatch,
+  CreateAccountInput,
+  CreateCategoryGroupInput,
+  CreateCategoryInput,
+  CreateTransactionInput,
+  CreateTransferInput,
+  OverspendingPolicy,
+  OverspendingPolicyInfo,
+  Payee,
+  QuickFillMode,
+  ReconcileOutcome,
+  ReconcilePreview,
+  SecretPutStatus,
+  TransactionFilter,
+  TransactionPage,
+  TransactionRow,
+  TransferPairResult,
+  UndoResult,
+  UpdateAccountInput,
+  UpdateTransactionInput,
+} from '../types';
+import { MockIpc } from './mockIpc';
+
+export { MockIpc };
 
 export interface IpcBridge {
   getAppHealth(): Promise<AppHealth>;
@@ -9,9 +47,106 @@ export interface IpcBridge {
   secretHas(label: string): Promise<boolean>;
   secretDelete(label: string): Promise<void>;
   unlockVault(passphrase: string): Promise<void>;
+
+  // Accounts
+  listAccounts(budgetId: string): Promise<AccountWithBalance[]>;
+  createAccount(input: CreateAccountInput): Promise<Account>;
+  updateAccount(accountId: string, input: UpdateAccountInput): Promise<Account>;
+  setAccountClosed(accountId: string, isClosed: boolean): Promise<Account>;
+  deleteAccount(accountId: string): Promise<void>;
+
+  // Categories & groups
+  listCategoryTree(budgetId: string): Promise<CategoryTree>;
+  createCategoryGroup(input: CreateCategoryGroupInput): Promise<CategoryGroup>;
+  updateCategoryGroup(groupId: string, patch: CategoryGroupPatch): Promise<CategoryGroup>;
+  createCategory(input: CreateCategoryInput): Promise<Category>;
+  updateCategory(categoryId: string, patch: CategoryPatch): Promise<Category>;
+  deleteCategory(categoryId: string): Promise<void>;
+
+  // Payees
+  listPayees(budgetId: string): Promise<Payee[]>;
+  deletePayee(payeeId: string): Promise<void>;
+
+  // Transactions & transfers
+  listTransactions(budgetId: string, filter?: TransactionFilter): Promise<TransactionPage>;
+  createTransaction(input: CreateTransactionInput): Promise<TransactionRow>;
+  updateTransaction(transactionId: string, input: UpdateTransactionInput): Promise<TransactionRow>;
+  deleteTransaction(transactionId: string): Promise<string[]>;
+  setTransactionCleared(transactionId: string, isCleared: boolean): Promise<void>;
+  createTransfer(input: CreateTransferInput): Promise<TransferPairResult>;
+
+  // Reconciliation
+  getReconcilePreview(
+    accountId: string,
+    statementDate: string,
+    statementBalanceMinor: number,
+  ): Promise<ReconcilePreview>;
+  reconcileAccount(
+    accountId: string,
+    statementDate: string,
+    statementBalanceMinor: number,
+    createAdjustment: boolean,
+  ): Promise<ReconcileOutcome>;
+  unreconcileAccount(accountId: string, fromDate?: string | null): Promise<number>;
+  unreconcileTransaction(transactionId: string): Promise<void>;
+
+  // Budget engine
+  getBudgetMonth(budgetId: string, month: string): Promise<BudgetMonthSummary>;
+  setAllocation(
+    budgetId: string,
+    month: string,
+    categoryId: string,
+    budgetedMinor: number,
+  ): Promise<BudgetMonthSummary>;
+  moveBudgetMoney(
+    budgetId: string,
+    month: string,
+    fromCategoryId: string | null,
+    toCategoryId: string | null,
+    amountMinor: number,
+  ): Promise<BudgetMonthSummary>;
+  assignReadyToAssign(
+    budgetId: string,
+    month: string,
+    strategy: AssignStrategy,
+    categoryIds?: string[] | null,
+    amounts?: AllocationAmountInput[] | null,
+  ): Promise<BudgetMonthSummary>;
+  holdForNextMonth(
+    budgetId: string,
+    month: string,
+    amountMinor: number,
+  ): Promise<BudgetMonthSummary>;
+  setHold(budgetId: string, month: string, heldMinor: number): Promise<BudgetMonthSummary>;
+  copyLastMonth(budgetId: string, month: string): Promise<BudgetMonthSummary>;
+  quickFill(
+    budgetId: string,
+    month: string,
+    mode: QuickFillMode,
+    categoryIds?: string[] | null,
+  ): Promise<BudgetMonthSummary>;
+  setOverspendingPolicy(
+    budgetId: string,
+    policy: OverspendingPolicy,
+    currentMonth?: string | null,
+  ): Promise<OverspendingPolicyInfo>;
+  getOverspendingPolicy(budgetId: string): Promise<OverspendingPolicyInfo>;
+
+  // Reports
+  getCashFlowReport(
+    budgetId: string,
+    endMonth: string,
+    months: number,
+  ): Promise<CashFlowMonthPoint[]>;
+  getSpendingByCategory(budgetId: string, month: string): Promise<CategorySpendingRow[]>;
+
+  // Undo history
+  listChangeBatches(budgetId: string, limit?: number): Promise<ChangeBatch[]>;
+  undoChangeBatch(budgetId: string, batchId?: string | null): Promise<UndoResult>;
+  getBudgetRevision(budgetId: string): Promise<number>;
 }
 
-class TauriIpc implements IpcBridge {
+export class TauriIpc implements IpcBridge {
   getAppHealth(): Promise<AppHealth> {
     return invoke<AppHealth>('get_app_health');
   }
@@ -39,99 +174,250 @@ class TauriIpc implements IpcBridge {
   unlockVault(passphrase: string): Promise<void> {
     return invoke<void>('unlock_vault', { passphrase });
   }
-}
 
-/**
- * In-memory mock bridge for browser `vite dev` and automated UI tests.
- * Like the Rust command boundary, it never retains the secret value — only last4 metadata.
- */
-export class MockIpc implements IpcBridge {
-  private budgets: Budget[] = [
-    {
-      id: 'mock-budget-personal',
-      name: 'Personal',
-      currencyCode: 'USD',
-      createdAt: new Date().toISOString(),
-      settingsJson: '{}',
-    },
-  ];
-  private storedLabels = new Set<string>();
-  private vaultLocked = false;
-  private nextId = 1;
-
-  async getAppHealth(): Promise<AppHealth> {
-    return {
-      version: '0.1.0 (browser mock)',
-      dbPath: '/mock/app-data/byok-budget/budget.db',
-      dbReady: true,
-      secretBackend: 'keyring',
-      migrationCount: 1,
-      secretVaultLocked: this.vaultLocked,
-    };
+  listAccounts(budgetId: string): Promise<AccountWithBalance[]> {
+    return invoke<AccountWithBalance[]>('list_accounts', { budgetId });
   }
 
-  async listBudgets(): Promise<Budget[]> {
-    return [...this.budgets];
+  createAccount(input: CreateAccountInput): Promise<Account> {
+    return invoke<Account>('create_account', { input });
   }
 
-  async createBudget(name: string, currencyCode: string): Promise<Budget> {
-    const trimmed = name.trim();
-    const currency = currencyCode.trim().toUpperCase();
-    if (!trimmed || trimmed.length > 100) {
-      throw new Error('Budget name must be between 1 and 100 characters');
-    }
-    if (!/^[A-Z]{3}$/.test(currency)) {
-      throw new Error('Currency must be a 3-letter ISO code');
-    }
-    const budget: Budget = {
-      id: `mock-budget-${this.nextId++}`,
-      name: trimmed,
-      currencyCode: currency,
-      createdAt: new Date().toISOString(),
-      settingsJson: '{}',
-    };
-    this.budgets.push(budget);
-    return budget;
+  updateAccount(accountId: string, input: UpdateAccountInput): Promise<Account> {
+    return invoke<Account>('update_account', { accountId, input });
   }
 
-  async secretPutStatus(label: string, secret: string): Promise<SecretPutStatus> {
-    if (!isValidLabel(label)) {
-      throw new Error(
-        "Label must be 1-64 characters using letters, digits, '_', '-', '.'",
-      );
-    }
-    if (!secret) {
-      throw new Error('Secret value must not be empty');
-    }
-    const normalized = label.trim();
-    const chars = [...secret];
-    const last4 = chars.slice(-4).join('');
-    this.storedLabels.add(normalized);
-    return { stored: true, last4 };
+  setAccountClosed(accountId: string, isClosed: boolean): Promise<Account> {
+    return invoke<Account>('set_account_closed', { accountId, isClosed });
   }
 
-  async secretHas(label: string): Promise<boolean> {
-    if (!isValidLabel(label)) {
-      return false;
-    }
-    return this.storedLabels.has(label.trim());
+  deleteAccount(accountId: string): Promise<void> {
+    return invoke<void>('delete_account', { accountId });
   }
 
-  async secretDelete(label: string): Promise<void> {
-    const normalized = label.trim();
-    this.storedLabels.delete(normalized);
+  listCategoryTree(budgetId: string): Promise<CategoryTree> {
+    return invoke<CategoryTree>('list_category_tree', { budgetId });
   }
 
-  async unlockVault(passphrase: string): Promise<void> {
-    if (passphrase.length < 8) {
-      throw new Error('Passphrase must be at least 8 characters');
-    }
-    this.vaultLocked = false;
+  createCategoryGroup(input: CreateCategoryGroupInput): Promise<CategoryGroup> {
+    return invoke<CategoryGroup>('create_category_group', { input });
   }
-}
 
-function isValidLabel(label: string): boolean {
-  return /^[A-Za-z0-9_.-]{1,64}$/.test(label.trim());
+  updateCategoryGroup(groupId: string, patch: CategoryGroupPatch): Promise<CategoryGroup> {
+    return invoke<CategoryGroup>('update_category_group', {
+      groupId,
+      name: patch.name ?? null,
+      sortOrder: patch.sortOrder ?? null,
+      isArchived: patch.isArchived ?? null,
+    });
+  }
+
+  createCategory(input: CreateCategoryInput): Promise<Category> {
+    return invoke<Category>('create_category', { input });
+  }
+
+  updateCategory(categoryId: string, patch: CategoryPatch): Promise<Category> {
+    return invoke<Category>('update_category', {
+      categoryId,
+      name: patch.name ?? null,
+      groupId: patch.groupId ?? null,
+      sortOrder: patch.sortOrder ?? null,
+      isArchived: patch.isArchived ?? null,
+    });
+  }
+
+  deleteCategory(categoryId: string): Promise<void> {
+    return invoke<void>('delete_category', { categoryId });
+  }
+
+  listPayees(budgetId: string): Promise<Payee[]> {
+    return invoke<Payee[]>('list_payees', { budgetId });
+  }
+
+  deletePayee(payeeId: string): Promise<void> {
+    return invoke<void>('delete_payee', { payeeId });
+  }
+
+  listTransactions(budgetId: string, filter: TransactionFilter = {}): Promise<TransactionPage> {
+    return invoke<TransactionPage>('list_transactions', { budgetId, filter });
+  }
+
+  createTransaction(input: CreateTransactionInput): Promise<TransactionRow> {
+    return invoke<TransactionRow>('create_transaction', { input });
+  }
+
+  updateTransaction(
+    transactionId: string,
+    input: UpdateTransactionInput,
+  ): Promise<TransactionRow> {
+    return invoke<TransactionRow>('update_transaction', { transactionId, input });
+  }
+
+  deleteTransaction(transactionId: string): Promise<string[]> {
+    return invoke<string[]>('delete_transaction', { transactionId });
+  }
+
+  setTransactionCleared(transactionId: string, isCleared: boolean): Promise<void> {
+    return invoke<void>('set_transaction_cleared', { transactionId, isCleared });
+  }
+
+  createTransfer(input: CreateTransferInput): Promise<TransferPairResult> {
+    return invoke<TransferPairResult>('create_transfer', { input });
+  }
+
+  getReconcilePreview(
+    accountId: string,
+    statementDate: string,
+    statementBalanceMinor: number,
+  ): Promise<ReconcilePreview> {
+    return invoke<ReconcilePreview>('get_reconcile_preview', {
+      accountId,
+      statementDate,
+      statementBalanceMinor,
+    });
+  }
+
+  reconcileAccount(
+    accountId: string,
+    statementDate: string,
+    statementBalanceMinor: number,
+    createAdjustment: boolean,
+  ): Promise<ReconcileOutcome> {
+    return invoke<ReconcileOutcome>('reconcile_account', {
+      accountId,
+      statementDate,
+      statementBalanceMinor,
+      createAdjustment,
+    });
+  }
+
+  unreconcileAccount(accountId: string, fromDate?: string | null): Promise<number> {
+    return invoke<number>('unreconcile_account', { accountId, fromDate: fromDate ?? null });
+  }
+
+  unreconcileTransaction(transactionId: string): Promise<void> {
+    return invoke<void>('unreconcile_transaction', { transactionId });
+  }
+
+  getBudgetMonth(budgetId: string, month: string): Promise<BudgetMonthSummary> {
+    return invoke<BudgetMonthSummary>('get_budget_month', { budgetId, month });
+  }
+
+  setAllocation(
+    budgetId: string,
+    month: string,
+    categoryId: string,
+    budgetedMinor: number,
+  ): Promise<BudgetMonthSummary> {
+    return invoke<BudgetMonthSummary>('set_allocation', {
+      budgetId,
+      month,
+      categoryId,
+      budgetedMinor,
+    });
+  }
+
+  moveBudgetMoney(
+    budgetId: string,
+    month: string,
+    fromCategoryId: string | null,
+    toCategoryId: string | null,
+    amountMinor: number,
+  ): Promise<BudgetMonthSummary> {
+    return invoke<BudgetMonthSummary>('move_budget_money', {
+      budgetId,
+      month,
+      fromCategoryId,
+      toCategoryId,
+      amountMinor,
+    });
+  }
+
+  assignReadyToAssign(
+    budgetId: string,
+    month: string,
+    strategy: AssignStrategy,
+    categoryIds?: string[] | null,
+    amounts?: AllocationAmountInput[] | null,
+  ): Promise<BudgetMonthSummary> {
+    return invoke<BudgetMonthSummary>('assign_ready_to_assign', {
+      budgetId,
+      month,
+      strategy,
+      categoryIds: categoryIds ?? null,
+      amounts: amounts ?? null,
+    });
+  }
+
+  holdForNextMonth(
+    budgetId: string,
+    month: string,
+    amountMinor: number,
+  ): Promise<BudgetMonthSummary> {
+    return invoke<BudgetMonthSummary>('hold_for_next_month', { budgetId, month, amountMinor });
+  }
+
+  setHold(budgetId: string, month: string, heldMinor: number): Promise<BudgetMonthSummary> {
+    return invoke<BudgetMonthSummary>('set_hold', { budgetId, month, heldMinor });
+  }
+
+  copyLastMonth(budgetId: string, month: string): Promise<BudgetMonthSummary> {
+    return invoke<BudgetMonthSummary>('copy_last_month', { budgetId, month });
+  }
+
+  quickFill(
+    budgetId: string,
+    month: string,
+    mode: QuickFillMode,
+    categoryIds?: string[] | null,
+  ): Promise<BudgetMonthSummary> {
+    return invoke<BudgetMonthSummary>('quick_fill', {
+      budgetId,
+      month,
+      mode,
+      categoryIds: categoryIds ?? null,
+    });
+  }
+
+  setOverspendingPolicy(
+    budgetId: string,
+    policy: OverspendingPolicy,
+    currentMonth?: string | null,
+  ): Promise<OverspendingPolicyInfo> {
+    return invoke<OverspendingPolicyInfo>('set_overspending_policy', {
+      budgetId,
+      policy,
+      currentMonth: currentMonth ?? null,
+    });
+  }
+
+  getOverspendingPolicy(budgetId: string): Promise<OverspendingPolicyInfo> {
+    return invoke<OverspendingPolicyInfo>('get_overspending_policy', { budgetId });
+  }
+
+  getCashFlowReport(
+    budgetId: string,
+    endMonth: string,
+    months: number,
+  ): Promise<CashFlowMonthPoint[]> {
+    return invoke<CashFlowMonthPoint[]>('get_cash_flow_report', { budgetId, endMonth, months });
+  }
+
+  getSpendingByCategory(budgetId: string, month: string): Promise<CategorySpendingRow[]> {
+    return invoke<CategorySpendingRow[]>('get_spending_by_category', { budgetId, month });
+  }
+
+  listChangeBatches(budgetId: string, limit = 50): Promise<ChangeBatch[]> {
+    return invoke<ChangeBatch[]>('list_change_batches', { budgetId, limit });
+  }
+
+  undoChangeBatch(budgetId: string, batchId?: string | null): Promise<UndoResult> {
+    return invoke<UndoResult>('undo_change_batch', { budgetId, batchId: batchId ?? null });
+  }
+
+  getBudgetRevision(budgetId: string): Promise<number> {
+    return invoke<number>('get_budget_revision', { budgetId });
+  }
 }
 
 export function isTauriRuntime(): boolean {
