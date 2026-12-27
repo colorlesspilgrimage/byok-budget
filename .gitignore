@@ -29,7 +29,8 @@ data/
 *.sqlite-shm
 *.db
 
-# Logs and editor files
+# Logs, build metadata, and editor files
+*.tsbuildinfo
 *.log
 .DS_Store
 .idea/
