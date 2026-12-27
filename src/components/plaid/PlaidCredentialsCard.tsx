@@ -177,7 +177,7 @@ export function PlaidCredentialsCard({
         </div>
 
         <div className="flex items-start gap-2 rounded-lg bg-slate-50 p-3 text-xs text-slate-600 dark:bg-slate-950 dark:text-slate-400">
-          <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-teal-600" aria-hidden="true" />
+          <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-accent-600" aria-hidden="true" />
           <p>
             Plaid secret and Item access tokens are kept in the OS keychain only — never in SQLite, logs, or the webview.
             Bank linking uses Hosted Link in your system browser so our Content Security Policy stays locked down.

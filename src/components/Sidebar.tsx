@@ -58,9 +58,9 @@ export function Sidebar({
   onSelect: (tab: TabId) => void;
 }) {
   return (
-    <aside className="flex w-56 shrink-0 flex-col border-r border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-950/60">
+    <aside className="flex w-56 shrink-0 flex-col border-r border-slate-200 bg-slate-50 transition-colors duration-200 dark:border-slate-800 dark:bg-slate-950/60">
       <div className="flex items-center gap-2.5 px-5 py-5">
-        <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-teal-700 text-sm font-bold text-white dark:bg-teal-600">
+        <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-accent-500 to-accent-700 text-sm font-bold text-white shadow-sm shadow-accent-600/25 transition-transform duration-200 hover:scale-105 dark:from-accent-500 dark:to-accent-700">
           B
         </div>
         <div>
@@ -81,13 +81,27 @@ export function Sidebar({
               onClick={() => onSelect(item.id)}
               aria-current={active ? 'page' : undefined}
               className={clsx(
-                'flex items-center gap-3 rounded-lg px-3 py-2 text-left text-sm font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-teal-600',
+                'group relative flex items-center gap-3 overflow-hidden rounded-lg px-3 py-2 text-left text-sm font-medium transition-all duration-200 ease-out cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent-600',
                 active
-                  ? 'bg-teal-100 text-teal-900 dark:bg-teal-950 dark:text-teal-200'
-                  : 'text-slate-600 hover:bg-slate-200/70 dark:text-slate-300 dark:hover:bg-slate-800',
+                  ? 'bg-accent-100 text-accent-900 shadow-xs dark:bg-accent-950/80 dark:text-accent-200'
+                  : 'text-slate-600 hover:translate-x-0.5 hover:bg-slate-200/70 dark:text-slate-300 dark:hover:bg-slate-800',
               )}
             >
-              <Icon className="h-4 w-4" aria-hidden="true" />
+              {active && (
+                <span
+                  aria-hidden="true"
+                  className="animate-nav-pill absolute inset-y-1.5 left-0 w-1 rounded-full bg-accent-600 dark:bg-accent-400"
+                />
+              )}
+              <Icon
+                className={clsx(
+                  'h-4 w-4 shrink-0 transition-all duration-200',
+                  active
+                    ? 'text-accent-700 dark:text-accent-300'
+                    : 'group-hover:scale-110 group-hover:text-accent-600 dark:group-hover:text-accent-400',
+                )}
+                aria-hidden="true"
+              />
               {item.label}
             </button>
           );

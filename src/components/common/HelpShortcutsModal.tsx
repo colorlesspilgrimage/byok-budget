@@ -20,12 +20,12 @@ export function HelpShortcutsModal({ open, onClose }: { open: boolean; onClose: 
       role="dialog"
       aria-modal="true"
       aria-label="Keyboard shortcuts and help"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+      className="fixed inset-0 animate-backdrop-in z-50 flex items-center justify-center bg-black/40 p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-2xl rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
+      <div className="animate-modal-in w-full max-w-2xl rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
         <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4 dark:border-slate-800">
           <div>
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
@@ -55,7 +55,7 @@ export function HelpShortcutsModal({ open, onClose }: { open: boolean; onClose: 
             <tbody>
               {SHORTCUTS.map((s) => (
                 <tr key={s.keys} className="border-b border-slate-100 last:border-0 dark:border-slate-800">
-                  <td className="py-2.5 pr-4 align-top font-mono text-xs text-teal-700 dark:text-teal-300">
+                  <td className="py-2.5 pr-4 align-top font-mono text-xs text-accent-700 dark:text-accent-300">
                     {s.keys}
                   </td>
                   <td className="py-2.5 text-slate-700 dark:text-slate-200">{s.action}</td>
@@ -72,7 +72,7 @@ export function HelpShortcutsModal({ open, onClose }: { open: boolean; onClose: 
               href="https://github.com/colorlesspilgrimage/byok-budget/blob/main/docs/USER_GUIDE.md"
               target="_blank"
               rel="noreferrer"
-              className="inline-flex items-center gap-1 font-medium text-teal-700 hover:underline dark:text-teal-300"
+              className="inline-flex items-center gap-1 font-medium text-accent-700 hover:underline dark:text-accent-300"
             >
               Open online guide <ExternalLink className="h-3 w-3" aria-hidden="true" />
             </a>

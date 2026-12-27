@@ -240,7 +240,9 @@ Available palette commands:
 - **Open AI Budget Plan** — opens the AI Budget Plan modal for the active budget (also available via the `byok:open-budget-plan` window event).
 - **Export transactions CSV** — navigates to the Settings export card.
 - **Undo last change** — runs the budget undo batch.
-- **Toggle theme** — light/dark mode.
+- **Theme & accent (Appearance)** — open **Settings → Appearance** to choose **Light** or **Dark** mode, pick one of 10 curated accent presets (Teal default, Cyan, Blue, Indigo, Violet, Fuchsia, Rose, Orange, Amber, Emerald), or choose any **Custom hex color** with the color picker. Accent choices immediately recolor primary buttons, active sidebar items, links, focus rings, and badges across the whole app (Reports income series stays teal for semantic consistency). Both theme and accent are saved on the device (`byok-theme`, `byok-accent`), applied before first paint by `/theme-init.js` so there is no light-mode flash on launch, and respected by OS **reduce motion** settings.
+- **Motion & transitions** — pages fade/slide in on navigation, modals and the command palette pop in with spring-like easing, sidebar items animate an active accent pill and icon hover, buttons lift/press subtly, and toasts animate in. All animations are disabled automatically when `prefers-reduced-motion: reduce` is enabled.
+- **Toggle theme** — light/dark mode via the header moon/sun button (synced with Settings → Appearance) or `Cmd/Ctrl+K` → Toggle Dark Mode.
 - **Open Plaid connect** — navigates to Banks & Sync to start the Plaid bank connection flow.
 - **Check for updates** — opens Settings Updates card and checks.
 - **Keyboard shortcuts help** — opens the Help modal.

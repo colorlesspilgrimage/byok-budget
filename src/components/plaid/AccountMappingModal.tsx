@@ -102,8 +102,8 @@ export function AccountMappingModal({
   }
 
   return (
-    <div role="dialog" aria-modal="true" aria-label="Map bank accounts" className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-      <Card className="max-h-[90vh] w-full max-w-4xl overflow-y-auto">
+    <div role="dialog" aria-modal="true" aria-label="Map bank accounts" className="fixed inset-0 animate-backdrop-in z-50 flex items-center justify-center bg-black/40 p-4">
+      <Card className="animate-modal-in max-h-[90vh] w-full max-w-4xl overflow-y-auto">
         <CardHeader
           title={`Map bank accounts — ${institutionName ?? itemId}`}
           description="Choose which local accounts correspond to each bank account. Balances are asset-positive (credit card debt negative)."

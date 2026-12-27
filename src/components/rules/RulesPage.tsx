@@ -519,8 +519,8 @@ function RuleEditorModal({
   }
 
   return (
-    <div role="dialog" aria-modal="true" aria-label={rule ? 'Edit rule' : 'Create rule'} className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-      <form onSubmit={(e) => void submit(e)} className="max-h-[92vh] w-full max-w-2xl space-y-4 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
+    <div role="dialog" aria-modal="true" aria-label={rule ? 'Edit rule' : 'Create rule'} className="fixed inset-0 animate-backdrop-in z-50 flex items-center justify-center bg-black/50 p-4">
+      <form onSubmit={(e) => void submit(e)} className="animate-modal-in max-h-[92vh] w-full max-w-2xl space-y-4 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
         <div className="flex items-center justify-between">
           <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">{rule ? 'Edit rule' : 'Create rule'}</h2>
           <Button type="button" size="sm" variant="ghost" aria-label="Close rule editor" onClick={onClose}>

@@ -286,7 +286,7 @@ export function UpdatesAboutCard({
           </p>
         )}
         {status === 'available' && info?.available && (
-          <div role="status" className="space-y-2 rounded-lg border border-teal-200 bg-teal-50/60 p-3 dark:border-teal-900 dark:bg-teal-950/40">
+          <div role="status" className="space-y-2 rounded-lg border border-accent-200 bg-accent-50/60 p-3 dark:border-accent-900 dark:bg-accent-950/40">
             <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
               Update available: {info.version}
             </p>
@@ -310,7 +310,7 @@ export function UpdatesAboutCard({
               aria-valuemax={100}
               className="h-2.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800"
             >
-              <div className="h-full bg-teal-600 transition-all" style={{ width: `${pct}%` }} />
+              <div className="h-full bg-accent-600 transition-all" style={{ width: `${pct}%` }} />
             </div>
           </div>
         )}

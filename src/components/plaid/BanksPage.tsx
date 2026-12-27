@@ -601,8 +601,8 @@ export function BanksPage({
       )}
 
       {refreshModalItem && (
-        <div role="dialog" aria-modal="true" aria-label="Confirm bank refresh" className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <Card className="w-full max-w-md">
+        <div role="dialog" aria-modal="true" aria-label="Confirm bank refresh" className="fixed inset-0 animate-backdrop-in z-50 flex items-center justify-center bg-black/40 p-4">
+          <Card className="animate-modal-in w-full max-w-md">
             <CardHeader title="Force refresh from bank?" description="This calls Plaid /transactions/refresh, which pulls directly from your bank outside Plaid's normal 1–4× daily schedule." />
             <CardContent className="space-y-4 text-sm text-slate-600 dark:text-slate-300">
               <p>Depending on your Plaid plan, forced refreshes may incur additional per-refresh fees. Normal background syncs never call this endpoint.</p>
@@ -616,8 +616,8 @@ export function BanksPage({
       )}
 
       {disconnectModalItem && (
-        <div role="dialog" aria-modal="true" aria-label="Disconnect bank item" className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <Card className="w-full max-w-lg">
+        <div role="dialog" aria-modal="true" aria-label="Disconnect bank item" className="fixed inset-0 animate-backdrop-in z-50 flex items-center justify-center bg-black/40 p-4">
+          <Card className="animate-modal-in w-full max-w-lg">
             <CardHeader title={`Disconnect ${disconnectModalItem.institutionName ?? disconnectModalItem.itemId}?`} description="Access tokens are removed from the keychain and Plaid /item/remove is attempted." />
             <CardContent className="space-y-4">
               <label className="flex items-start gap-2 text-sm">
