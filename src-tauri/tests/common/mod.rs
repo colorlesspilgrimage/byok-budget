@@ -27,6 +27,7 @@ impl Harness {
         let jobs = byok_budget_lib::jobs::JobRunner::new(db.pool().clone(), secrets.shared_store());
         let plaid_runtime =
             byok_budget_lib::plaid::PlaidRuntime::production(&db, secrets.shared_store());
+        let simplefin_runtime = byok_budget_lib::simplefin::SimplefinRuntime::production();
         let state = AppState {
             db,
             secrets,
@@ -34,6 +35,7 @@ impl Harness {
             version: "0.1.0-test".to_string(),
             chat_cancels: Default::default(),
             plaid_runtime,
+            simplefin_runtime,
             minimize_to_tray_on_close: Default::default(),
         };
         if policy != "subtract-from-next-month-to-budget" {

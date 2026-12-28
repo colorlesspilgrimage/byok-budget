@@ -105,6 +105,7 @@ async fn make_ctx() -> PlaidCtx {
     ));
     let plaid_runtime =
         PlaidRuntime::with_factory(factory, opener.clone(), RetryPolicy::no_delay());
+    let simplefin_runtime = byok_budget_lib::simplefin::SimplefinRuntime::production();
     let state = AppState {
         db,
         secrets,
@@ -112,6 +113,7 @@ async fn make_ctx() -> PlaidCtx {
         version: "test".to_string(),
         chat_cancels: Default::default(),
         plaid_runtime,
+        simplefin_runtime,
         minimize_to_tray_on_close: Default::default(),
     };
     PlaidCtx {
