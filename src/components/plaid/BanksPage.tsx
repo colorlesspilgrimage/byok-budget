@@ -18,6 +18,7 @@ import { Card, CardContent, CardHeader } from '../ui/card';
 import { Select } from '../ui/input';
 import { AccountMappingModal } from './AccountMappingModal';
 import { PlaidCredentialsCard } from './PlaidCredentialsCard';
+import { SimpleFinSection } from '../simplefin/SimpleFinSection';
 
 export function BanksPage({
   ipc,
@@ -294,7 +295,7 @@ export function BanksPage({
         <div>
           <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">Banks &amp; Sync</h1>
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            Connect bank accounts via Plaid Hosted Link, review mappings, and sync transactions on your own credentials.
+            Connect bank accounts via Plaid Hosted Link or SimpleFIN, review mappings, and sync transactions on your own credentials.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -422,6 +423,13 @@ export function BanksPage({
       )}
 
       <PlaidCredentialsCard ipc={ipc} onSaved={reload} />
+
+      <SimpleFinSection
+        ipc={ipc}
+        budgetId={budgetId}
+        currencyCode={currencyCode}
+        onDataChanged={onDataChanged}
+      />
 
       {config?.environment === 'sandbox' && (
         <Card>

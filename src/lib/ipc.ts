@@ -106,6 +106,14 @@ import type {
   PlaidSandboxItemResult,
   PlaidPfcMappingsOverview,
   PlaidRecurringPreview,
+  SimplefinConfigView,
+  SimplefinConfigPatch,
+  SimplefinConnectResult,
+  SimplefinConnectionView,
+  SimplefinAccountMappingRow,
+  SimplefinMappingDecision,
+  SimplefinSyncSummary,
+  SimplefinDisconnectResult,
   RecurringBill,
   SavingsGoalView,
   CreateSavingsGoalInput,
@@ -339,6 +347,22 @@ export interface IpcBridge {
   updateSavingsGoal(goalId: string, input: UpdateSavingsGoalInput): Promise<SavingsGoalView>;
   archiveSavingsGoal(goalId: string, archived: boolean): Promise<SavingsGoalView>;
   deleteSavingsGoal(goalId: string): Promise<void>;
+
+  // SimpleFIN bank sync (open protocol)
+  simplefinGetConfig(): Promise<SimplefinConfigView>;
+  simplefinSaveConfig(patch: SimplefinConfigPatch): Promise<SimplefinConfigView>;
+  simplefinConnectToken(token: string, budgetId?: string | null): Promise<SimplefinConnectResult>;
+  simplefinReconnectToken(connectionId: string, token: string): Promise<SimplefinSyncSummary>;
+  simplefinListConnections(): Promise<SimplefinConnectionView[]>;
+  simplefinListAccountMapping(connectionId: string, budgetId?: string | null): Promise<SimplefinAccountMappingRow[]>;
+  simplefinConfirmAccountMapping(
+    connectionId: string,
+    decisions: SimplefinMappingDecision[],
+    budgetId?: string | null,
+  ): Promise<SimplefinSyncSummary>;
+  simplefinSyncNow(connectionId?: string | null): Promise<SimplefinSyncSummary[]>;
+  simplefinDisconnectConnection(connectionId: string, mode: 'keep_history' | 'delete_imported_history' | string): Promise<SimplefinDisconnectResult>;
+  simplefinOpenBridge(): Promise<void>;
 
   // M6: Desktop flags, notifications & updater (Rust-side plugins)
   getAppFlags(): Promise<AppFlags>;
@@ -963,6 +987,48 @@ export class TauriIpc implements IpcBridge {
   }
   deleteSavingsGoal(goalId: string): Promise<void> {
     return invoke<void>('delete_savings_goal', { goalId });
+  }
+
+  simplefinGetConfig(): Promise<SimplefinConfigView> {
+    return invoke<SimplefinConfigView>('simplefin_get_config');
+  }
+  simplefinSaveConfig(patch: SimplefinConfigPatch): Promise<SimplefinConfigView> {
+    return invoke<SimplefinConfigView>('simplefin_save_config', { patch });
+  }
+  simplefinConnectToken(token: string, budgetId?: string | null): Promise<SimplefinConnectResult> {
+    return invoke<SimplefinConnectResult>('simplefin_connect_token', { token, budgetId: budgetId ?? null });
+  }
+  simplefinReconnectToken(connectionId: string, token: string): Promise<SimplefinSyncSummary> {
+    return invoke<SimplefinSyncSummary>('simplefin_reconnect_token', { connectionId, token });
+  }
+  simplefinListConnections(): Promise<SimplefinConnectionView[]> {
+    return invoke<SimplefinConnectionView[]>('simplefin_list_connections');
+  }
+  simplefinListAccountMapping(connectionId: string, budgetId?: string | null): Promise<SimplefinAccountMappingRow[]> {
+    return invoke<SimplefinAccountMappingRow[]>('simplefin_list_account_mapping', {
+      connectionId,
+      budgetId: budgetId ?? null,
+    });
+  }
+  simplefinConfirmAccountMapping(
+    connectionId: string,
+    decisions: SimplefinMappingDecision[],
+    budgetId?: string | null,
+  ): Promise<SimplefinSyncSummary> {
+    return invoke<SimplefinSyncSummary>('simplefin_confirm_account_mapping', {
+      connectionId,
+      decisions,
+      budgetId: budgetId ?? null,
+    });
+  }
+  simplefinSyncNow(connectionId?: string | null): Promise<SimplefinSyncSummary[]> {
+    return invoke<SimplefinSyncSummary[]>('simplefin_sync_now', { connectionId: connectionId ?? null });
+  }
+  simplefinDisconnectConnection(connectionId: string, mode: string): Promise<SimplefinDisconnectResult> {
+    return invoke<SimplefinDisconnectResult>('simplefin_disconnect_connection', { connectionId, mode });
+  }
+  simplefinOpenBridge(): Promise<void> {
+    return invoke<unknown>('simplefin_open_bridge').then(() => undefined);
   }
 
   getAppFlags(): Promise<AppFlags> {
