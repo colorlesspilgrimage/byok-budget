@@ -229,6 +229,7 @@ export function TransactionsView({
                 >
                   <option value="">All sources</option>
                   <option value="plaid">Bank sync (Plaid)</option>
+                  <option value="simplefin">SimpleFIN</option>
                   <option value="manual">Manual</option>
                   <option value="csv">CSV import</option>
                 </Select>
@@ -311,6 +312,11 @@ export function TransactionsView({
                         {t.source === 'plaid' && (
                           <Badge variant="accent" className="ml-1.5">
                             Bank
+                          </Badge>
+                        )}
+                        {t.source === 'simplefin' && (
+                          <Badge variant="accent" className="ml-1.5">
+                            SimpleFIN
                           </Badge>
                         )}
                       </td>
