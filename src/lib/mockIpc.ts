@@ -2343,6 +2343,7 @@ export class MockIpc implements IpcBridge, MockAiHost {
   aiGetReadiness(): Promise<AiReadiness> { return this.ai.aiGetReadiness(); }
   aiActivateProvider(input: ActivateAiProviderInput): Promise<AiReadiness> { return this.ai.aiActivateProvider(input); }
   aiImportLocalSubscription(source: 'claude_code' | 'codex_cli', providerId: string): Promise<ApiKeyStatus> { return this.ai.aiImportLocalSubscription(source, providerId); }
+  aiBrowserOauthLogin(source: 'claude_code' | 'codex_cli', providerId: string): Promise<ApiKeyStatus> { return this.ai.aiBrowserOauthLogin(source, providerId); }
   async aiProactiveInsights(budgetId: string, month?: string | null): Promise<ProactiveInsight[]> {
     const ym = month || todayIsoDate().slice(0, 7);
     const out: ProactiveInsight[] = [];

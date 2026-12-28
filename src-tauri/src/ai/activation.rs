@@ -57,6 +57,7 @@ pub fn default_probe_model_for_kind(kind: &str) -> &'static str {
 }
 
 pub fn provider_default_model(row: &AiProviderRow) -> String {
+    let is_codex_oauth = crate::ai::codex_responses::is_codex_oauth(&row.kind, &row.auth_mode);
     row.capabilities_json
         .as_deref()
         .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
@@ -65,9 +66,16 @@ pub fn provider_default_model(row: &AiProviderRow) -> String {
                 .and_then(serde_json::Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
+                .filter(|s| !is_codex_oauth || *s != "gpt-4o-mini")
                 .map(str::to_string)
         })
-        .unwrap_or_else(|| default_probe_model_for_kind(&row.kind).to_string())
+        .unwrap_or_else(|| {
+            if is_codex_oauth {
+                crate::ai::codex_responses::CODEX_DEFAULT_MODEL.to_string()
+            } else {
+                default_probe_model_for_kind(&row.kind).to_string()
+            }
+        })
 }
 
 pub async fn read_activation_record(
@@ -256,6 +264,7 @@ pub struct CliSubscriptionCredentials {
     pub access_token: String,
     pub refresh_token: Option<String>,
     pub expires_at_ms: Option<i64>,
+    pub account_id: Option<String>,
 }
 
 /// Extract OAuth access + refresh tokens from a local CLI credentials JSON document.
@@ -296,6 +305,7 @@ pub fn parse_cli_subscription_credentials(
                 access_token,
                 refresh_token,
                 expires_at_ms,
+                account_id: None,
             })
         }
         "codex_cli" => {
@@ -328,10 +338,19 @@ pub fn parse_cli_subscription_credentials(
                 .filter(|s| !s.is_empty());
             let expires_at_ms = super::oauth_refresh::jwt_exp_ms(&access_token)
                 .or_else(|| id_token.and_then(super::oauth_refresh::jwt_exp_ms));
+            let account_id = o
+                .get("account_id")
+                .and_then(|s| s.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| id_token.and_then(super::oauth_refresh::chatgpt_account_id_from_jwt))
+                .or_else(|| super::oauth_refresh::chatgpt_account_id_from_jwt(&access_token));
             Ok(CliSubscriptionCredentials {
                 access_token,
                 refresh_token,
                 expires_at_ms,
+                account_id,
             })
         }
         other => Err(AiError::Config(format!(
@@ -340,11 +359,114 @@ pub fn parse_cli_subscription_credentials(
     }
 }
 
+/// Decode stdout of `/usr/bin/security find-generic-password -w` (plain UTF-8 or `0x...` hex).
+/// Never logs the value.
+pub fn decode_macos_security_password_output(stdout: &str) -> Result<String, AiError> {
+    let trimmed = stdout.trim();
+    if let Some(hex) = trimmed.strip_prefix("0x") {
+        if hex.len() % 2 == 0 && !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            let mut bytes = Vec::with_capacity(hex.len() / 2);
+            let hb = hex.as_bytes();
+            for pair in hb.chunks_exact(2) {
+                let hi = (pair[0] as char).to_digit(16).unwrap() as u8;
+                let lo = (pair[1] as char).to_digit(16).unwrap() as u8;
+                bytes.push((hi << 4) | lo);
+            }
+            if let Ok(s) = String::from_utf8(bytes) {
+                return Ok(s);
+            }
+        }
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn parse_claude_keychain_credentials(
+    stdout: &str,
+) -> Result<CliSubscriptionCredentials, AiError> {
+    let decoded = decode_macos_security_password_output(stdout)?;
+    parse_cli_subscription_credentials("claude_code", &decoded)
+}
+
+/// Read Claude Code credentials from the macOS Keychain service `Claude Code-credentials`.
+/// Executed on macOS only (gated at runtime so Linux CI still type-checks it); `security` may show a one-time user Keychain consent prompt.
+fn read_claude_keychain_raw() -> Result<String, String> {
+    use std::process::Stdio;
+    let out = std::process::Command::new("/usr/bin/security")
+        .args([
+            "find-generic-password",
+            "-s",
+            "Claude Code-credentials",
+            "-w",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| format!("failed to run /usr/bin/security: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "Claude Code credentials not found in macOS Keychain (security exit {})",
+            out.status.code().unwrap_or(-1)
+        ));
+    }
+    String::from_utf8(out.stdout)
+        .map_err(|_| "Claude Code Keychain item was not valid UTF-8".to_string())
+}
+
 pub fn read_local_subscription_credentials(
     source: &str,
 ) -> Result<CliSubscriptionCredentials, AiError> {
     let home = std::env::home_dir()
         .ok_or_else(|| AiError::Config("could not locate home directory".into()))?;
+
+    // Respect official CLI config-dir overrides when set.
+    if source == "claude_code" {
+        if let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()) {
+            let path = std::path::PathBuf::from(dir).join(".credentials.json");
+            let raw = std::fs::read_to_string(&path).map_err(|e| {
+                AiError::Config(format!(
+                    "could not read Claude Code credentials at {}: {e}",
+                    path.display()
+                ))
+            })?;
+            return parse_cli_subscription_credentials(source, &raw);
+        }
+
+        if cfg!(target_os = "macos") {
+            match read_claude_keychain_raw() {
+                Ok(raw) => return parse_claude_keychain_credentials(&raw),
+                Err(kc_err) => {
+                    let fallback = home.join(".claude").join(".credentials.json");
+                    if fallback.exists() {
+                        let raw = std::fs::read_to_string(&fallback).map_err(|e| {
+                            AiError::Config(format!(
+                                "could not read Claude Code credentials at {}: {e} ({kc_err})",
+                                fallback.display()
+                            ))
+                        })?;
+                        return parse_cli_subscription_credentials(source, &raw);
+                    }
+                    return Err(AiError::Config(format!(
+                        "{kc_err}. Open Claude Code on this Mac and sign in, or use browser sign-in."
+                    )));
+                }
+            }
+        }
+    }
+
+    if source == "codex_cli" {
+        if let Some(dir) = std::env::var_os("CODEX_HOME").filter(|v| !v.is_empty()) {
+            let path = std::path::PathBuf::from(dir).join("auth.json");
+            let raw = std::fs::read_to_string(&path).map_err(|e| {
+                AiError::Config(format!(
+                    "could not read Codex credentials at {}: {e}",
+                    path.display()
+                ))
+            })?;
+            return parse_cli_subscription_credentials(source, &raw);
+        }
+    }
+
     read_subscription_credentials_from_dir(source, &home)
 }
 
@@ -399,6 +521,31 @@ pub fn read_local_subscription_token(source: &str) -> Result<String, AiError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn macos_security_keychain_output_decodes_plain_and_hex_without_leaking() {
+        let json = claude_json_fixture();
+        let plain = parse_claude_keychain_credentials(&format!("{json}\n")).unwrap();
+        assert_eq!(plain.access_token, "sk-ant-oat01-kc-test");
+        assert_eq!(
+            plain.refresh_token.as_deref(),
+            Some("sk-ant-ort01-kc-refresh")
+        );
+
+        let hex = format!(
+            "0x{}",
+            json.as_bytes()
+                .iter()
+                .map(|b| format!("{b:02X}"))
+                .collect::<String>()
+        );
+        let from_hex = parse_claude_keychain_credentials(&hex).unwrap();
+        assert_eq!(from_hex, plain);
+    }
+
+    fn claude_json_fixture() -> String {
+        r#"{"claudeAiOauth":{"accessToken":"sk-ant-oat01-kc-test","refreshToken":"sk-ant-ort01-kc-refresh","expiresAt":1999999999999}}"#.to_string()
+    }
 
     #[test]
     fn credential_fingerprint_is_stable_and_distinct() {

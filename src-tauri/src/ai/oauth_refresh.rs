@@ -49,6 +49,7 @@ pub struct RefreshedTokens {
     pub access_token: String,
     pub refresh_token: String,
     pub expires_at: DateTime<Utc>,
+    pub id_token: Option<String>,
 }
 
 #[derive(Debug)]
@@ -57,8 +58,8 @@ pub enum RefreshFailure {
     Transient(String),
 }
 
-/// Decode the `exp` claim (seconds) of a JWT payload into epoch milliseconds without verifying signature.
-pub fn jwt_exp_ms(token: &str) -> Option<i64> {
+/// Decode a JWT payload without verifying its signature (local display/routing claims only).
+pub fn jwt_payload_json(token: &str) -> Option<Value> {
     let mut parts = token.split('.');
     let _header = parts.next()?;
     let payload = parts.next()?;
@@ -67,9 +68,40 @@ pub fn jwt_exp_ms(token: &str) -> Option<i64> {
         return None;
     }
     let bytes = decode_b64url(payload)?;
-    let v: Value = serde_json::from_slice(&bytes).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// Decode the `exp` claim (seconds) of a JWT payload into epoch milliseconds without verifying signature.
+pub fn jwt_exp_ms(token: &str) -> Option<i64> {
+    let v = jwt_payload_json(token)?;
     let exp = v.get("exp")?.as_i64()?;
     Some(exp.saturating_mul(1000))
+}
+
+/// Extract `chatgpt_account_id` from OpenAI auth JWT claims.
+pub fn chatgpt_account_id_from_jwt(token: &str) -> Option<String> {
+    let v = jwt_payload_json(token)?;
+    let non_empty = |s: &str| {
+        let t = s.trim();
+        (!t.is_empty()).then(|| t.to_string())
+    };
+    v.get("https://api.openai.com/auth")
+        .and_then(|a| a.get("chatgpt_account_id"))
+        .and_then(Value::as_str)
+        .and_then(non_empty)
+        .or_else(|| {
+            v.get("chatgpt_account_id")
+                .and_then(Value::as_str)
+                .and_then(non_empty)
+        })
+        .or_else(|| {
+            v.get("organizations")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.first())
+                .and_then(|o| o.get("id"))
+                .and_then(Value::as_str)
+                .and_then(non_empty)
+        })
 }
 
 fn decode_b64url(s: &str) -> Option<Vec<u8>> {
@@ -299,10 +331,17 @@ pub async fn request_token_refresh(
         .max(60);
     let expires_at = Utc::now() + Duration::seconds(expires_in);
 
+    let id_token = v
+        .get("id_token")
+        .and_then(|t| t.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string);
+
     Ok(RefreshedTokens {
         access_token,
         refresh_token: new_refresh,
         expires_at,
+        id_token,
     })
 }
 
@@ -428,11 +467,17 @@ pub async fn ensure_fresh_oauth_token_with_overrides(
                 .expires_at
                 .to_rfc3339_opts(SecondsFormat::Secs, true);
             let last4 = compute_last4(&new_tokens.access_token);
+            let refreshed_account_id = new_tokens
+                .id_token
+                .as_deref()
+                .and_then(chatgpt_account_id_from_jwt)
+                .or_else(|| chatgpt_account_id_from_jwt(&new_tokens.access_token));
             sqlx::query(
-                "UPDATE ai_providers SET oauth_expires_at = ?1, oauth_refresh_error = NULL, key_last4 = ?2, updated_at = ?3 WHERE id = ?4",
+                "UPDATE ai_providers SET oauth_expires_at = ?1, oauth_refresh_error = NULL, key_last4 = ?2, oauth_account_id = COALESCE(?3, oauth_account_id), updated_at = ?4 WHERE id = ?5",
             )
             .bind(&exp_iso)
             .bind(&last4)
+            .bind(&refreshed_account_id)
             .bind(now_iso())
             .bind(&row.id)
             .execute(pool)

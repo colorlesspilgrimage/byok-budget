@@ -461,6 +461,15 @@ export class MockAiService {
     return status;
   }
 
+  async aiBrowserOauthLogin(source: 'claude_code' | 'codex_cli', providerId: string): Promise<ApiKeyStatus> {
+    const status = await this.aiImportLocalSubscription(source, providerId);
+    const p = this.providers.find((x) => x.id === providerId);
+    if (p && source === 'codex_cli') {
+      p.baseUrl = 'https://chatgpt.com/backend-api/codex';
+    }
+    return status;
+  }
+
   async aiGetRouting(): Promise<AiRoutingView> {
     const routes: AiRouteEntry[] = ROUTING_TASKS.map((task) => {
       const r = this.routing.get(task);

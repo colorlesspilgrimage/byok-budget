@@ -29,6 +29,7 @@ pub struct AiProviderRow {
     pub oauth_source: Option<String>,
     pub oauth_expires_at: Option<String>,
     pub oauth_refresh_error: Option<String>,
+    pub oauth_account_id: Option<String>,
     pub key_last4: Option<String>,
     pub capabilities_json: Option<String>,
     pub probed_at: Option<String>,
@@ -50,6 +51,7 @@ impl<'r> FromRow<'r, sqlx::sqlite::SqliteRow> for AiProviderRow {
             oauth_source: row.try_get("oauth_source")?,
             oauth_expires_at: row.try_get("oauth_expires_at")?,
             oauth_refresh_error: row.try_get("oauth_refresh_error")?,
+            oauth_account_id: row.try_get("oauth_account_id")?,
             key_last4: row.try_get("key_last4")?,
             capabilities_json: row.try_get("capabilities_json")?,
             probed_at: row.try_get("probed_at")?,
@@ -108,7 +110,7 @@ impl AiProviderView {
     }
 }
 
-pub const PROVIDER_COLS: &str = "id, kind, name, base_url, allow_private_network, context_window, auth_mode, oauth_source, oauth_expires_at, oauth_refresh_error, key_last4, capabilities_json, probed_at, created_at, updated_at";
+pub const PROVIDER_COLS: &str = "id, kind, name, base_url, allow_private_network, context_window, auth_mode, oauth_source, oauth_expires_at, oauth_refresh_error, oauth_account_id, key_last4, capabilities_json, probed_at, created_at, updated_at";
 
 pub async fn get_provider_row(
     pool: &SqlitePool,
@@ -419,6 +421,29 @@ pub fn build_gateway_with_explicit_key(
     pool: &SqlitePool,
 ) -> Result<BuiltGateway, AiError> {
     let client = build_pinned_client(&endpoint, endpoint.is_local)?;
+    if crate::ai::codex_responses::is_codex_oauth(&row.kind, &row.auth_mode) {
+        let runtime = super::gateway::ProviderRuntime {
+            kind: row.kind.clone(),
+            auth_mode: row.auth_mode.clone(),
+            base_url: endpoint.normalized_url.clone(),
+            model: model.trim().to_string(),
+            api_key,
+            client,
+            is_local: endpoint.is_local,
+        };
+        return Ok(BuiltGateway {
+            gateway: Arc::new(crate::ai::codex_responses::CodexResponsesGateway::new(
+                runtime,
+                row.oauth_account_id.clone(),
+            )),
+            is_local: endpoint.is_local,
+            base_url: endpoint.normalized_url.clone(),
+            endpoint_url: format!(
+                "{}/responses",
+                endpoint.normalized_url.trim_end_matches('/')
+            ),
+        });
+    }
     let gateway: Arc<dyn InferenceGateway> = match row.kind.as_str() {
         "openai" => Arc::new(OpenAiGateway::new(super::gateway::ProviderRuntime {
             kind: row.kind.clone(),

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { KeyRound, Lock, Sparkles, Terminal } from 'lucide-react';
+import { KeyRound, Lock, Sparkles, Terminal, Globe } from 'lucide-react';
 import type { IpcBridge } from '../../lib/ipc';
 import { formatIpcError } from '../../lib/ipc';
 import type { AiAuthMode, AiProviderKind, AiProviderView, AiReadiness } from '../../types';
@@ -9,6 +9,9 @@ import { SubscriptionTosNotice } from './SubscriptionTosNotice';
 import { Input, Select } from '../ui/input';
 
 type PresetKey = 'openai' | 'anthropic' | 'ollama';
+
+const CODEX_OAUTH_BASE_URL = 'https://chatgpt.com/backend-api/codex';
+const CODEX_OAUTH_MODEL = 'gpt-6-luna';
 
 const PRESETS: Record<
   PresetKey,
@@ -179,6 +182,55 @@ export function AiActivationGate({
     }
   }
 
+  async function handleBrowserSignIn(source: 'claude_code' | 'codex_cli') {
+    if (!tosAccepted) {
+      setError('Please read and acknowledge the subscription Terms of Service disclaimer before signing in with a subscription.');
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      if (source === 'claude_code') {
+        pickPreset('anthropic');
+      } else {
+        pickPreset('openai');
+      }
+      setAuthMode('oauth');
+      const targetPreset = source === 'claude_code' ? PRESETS.anthropic : PRESETS.openai;
+      const isCodex = source === 'codex_cli';
+      const baseUrlToUse = isCodex ? CODEX_OAUTH_BASE_URL : targetPreset.baseUrl;
+      const modelToUse = isCodex ? CODEX_OAUTH_MODEL : targetPreset.model;
+      const created = await ipc.aiUpsertProvider({
+        kind: targetPreset.kind,
+        name: source === 'claude_code' ? 'Claude Subscription' : 'ChatGPT / Codex Subscription',
+        baseUrl: baseUrlToUse,
+        contextWindow: isCodex ? 272000 : targetPreset.contextWindow,
+        authMode: 'oauth',
+      });
+      setNotice('Opening secure sign-in window… Complete sign-in with your subscription provider.');
+      const status = await ipc.aiBrowserOauthLogin(source, created.id);
+      setSelectedProviderId(created.id);
+      setModel(modelToUse);
+      setProviders(await ipc.aiListProviders());
+      setNotice(`Signed in via browser (••••${status.keyLast4 ?? ''}). Verifying…`);
+      const r = await ipc.aiActivateProvider({ providerId: created.id, model: modelToUse });
+      setReadiness(r);
+      if (r.ready) {
+        window.dispatchEvent(new CustomEvent('byok:ai-readiness-changed'));
+        onActivated(r);
+      } else {
+        setNotice(null);
+        setError(r.reason);
+      }
+    } catch (err) {
+      setNotice(null);
+      setError(formatIpcError(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleImportSubscription(source: 'claude_code' | 'codex_cli') {
     if (!tosAccepted) {
       setError('Please read and acknowledge the subscription Terms of Service disclaimer before importing a subscription login.');
@@ -196,17 +248,18 @@ export function AiActivationGate({
       }
       setAuthMode('oauth');
       const targetPreset = source === 'claude_code' ? PRESETS.anthropic : PRESETS.openai;
+      const isCodex = source === 'codex_cli';
       const created = await ipc.aiUpsertProvider({
         kind: targetPreset.kind,
         name: source === 'claude_code' ? 'Claude Subscription' : 'ChatGPT / Codex Subscription',
-        baseUrl: targetPreset.baseUrl,
-        contextWindow: targetPreset.contextWindow,
+        baseUrl: isCodex ? CODEX_OAUTH_BASE_URL : targetPreset.baseUrl,
+        contextWindow: isCodex ? 272000 : targetPreset.contextWindow,
         authMode: 'oauth',
       });
       const status = await ipc.aiImportLocalSubscription(source, created.id);
       setSelectedProviderId(created.id);
       setProviders(await ipc.aiListProviders());
-      const modelToUse = source === 'claude_code' ? targetPreset.model : 'gpt-4o-mini';
+      const modelToUse = source === 'claude_code' ? targetPreset.model : CODEX_OAUTH_MODEL;
       setModel(modelToUse);
       setNotice(`Imported subscription token (••••${status.keyLast4 ?? ''}). Verifying…`);
       const r = await ipc.aiActivateProvider({ providerId: created.id, model: modelToUse });
@@ -395,8 +448,35 @@ export function AiActivationGate({
             compact
           />
 
+          <div className="space-y-2 rounded-xl border border-accent-200 bg-accent-50/40 p-3 dark:border-accent-900/50 dark:bg-accent-950/20">
+            <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">Sign in with your Claude or ChatGPT subscription</p>
+            <p className="text-[11px] text-slate-600 dark:text-slate-300">
+              Opens a secure sign-in window directly inside byok-budget. Tokens are captured and stored in your OS secret store — never pasted into a file.
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                disabled={busy || !tosAccepted}
+                onClick={() => void handleBrowserSignIn('claude_code')}
+              >
+                <Globe className="h-3.5 w-3.5" aria-hidden="true" />
+                Sign in with Claude (browser)
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={busy || !tosAccepted}
+                onClick={() => void handleBrowserSignIn('codex_cli')}
+              >
+                <Globe className="h-3.5 w-3.5" aria-hidden="true" />
+                Sign in with ChatGPT (browser)
+              </Button>
+            </div>
+          </div>
+
           <div className="flex flex-wrap items-center gap-2 rounded-xl border border-dashed border-slate-300 p-3 dark:border-slate-700">
-            <span className="text-xs font-medium text-slate-600 dark:text-slate-300">Already signed in to a CLI subscription?</span>
+            <span className="text-xs font-medium text-slate-600 dark:text-slate-300">Or reuse an existing CLI login (macOS Keychain supported):</span>
             <Button
               type="button"
               size="sm"
