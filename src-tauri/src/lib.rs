@@ -80,6 +80,12 @@ pub fn run() {
                     3_000,
                     60_000,
                 );
+                crate::ai::oauth_refresh::spawn_oauth_refresh_watcher(
+                    state_ref.db.clone(),
+                    state_ref.secrets.shared_store(),
+                    30_000,
+                    60_000,
+                );
                 crate::notifications::spawn_notification_watcher(
                     app.handle().clone(),
                     state_ref.db.pool().clone(),

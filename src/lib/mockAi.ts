@@ -216,13 +216,17 @@ export class MockAiService {
       throw new MockIpcError('validation_error', 'authMode must be api_key or oauth');
     }
     if (existing) {
+      const nextAuthMode = input.authMode ?? existing.authMode ?? 'api_key';
       Object.assign(existing, {
+        ...(nextAuthMode !== 'oauth'
+          ? { hasRefreshToken: false, oauthSource: null, oauthExpiresAt: null, autoRefreshError: null }
+          : {}),
         kind: input.kind,
         name: input.name.trim(),
         baseUrl,
         allowPrivateNetwork: input.allowPrivateNetwork ?? false,
         contextWindow: input.contextWindow ?? existing.contextWindow,
-        authMode: input.authMode ?? existing.authMode ?? 'api_key',
+        authMode: nextAuthMode,
         hasKey: this.keys.has(existing.id),
         keyLast4: this.keys.get(existing.id)?.slice(-4) ?? existing.keyLast4,
         updatedAt: now,
@@ -239,6 +243,10 @@ export class MockAiService {
       contextWindow: input.contextWindow ?? 32_768,
       authMode: input.authMode ?? 'api_key',
       hasKey: this.keys.has(newId),
+      hasRefreshToken: false,
+      oauthSource: null,
+      oauthExpiresAt: null,
+      autoRefreshError: null,
       keyLast4: this.keys.get(newId)?.slice(-4) ?? null,
       capabilities: null,
       probedAt: null,
@@ -273,6 +281,10 @@ export class MockAiService {
     const last4 = trimmed.slice(-4);
     p.hasKey = true;
     p.keyLast4 = last4;
+    p.hasRefreshToken = false;
+    p.oauthSource = null;
+    p.oauthExpiresAt = null;
+    p.autoRefreshError = null;
     return { hasKey: true, keyLast4: last4 };
   }
 
@@ -282,6 +294,10 @@ export class MockAiService {
     if (p) {
       p.hasKey = false;
       p.keyLast4 = null;
+      p.hasRefreshToken = false;
+      p.oauthSource = null;
+      p.oauthExpiresAt = null;
+      p.autoRefreshError = null;
     }
     return { hasKey: false, keyLast4: null };
   }
@@ -362,6 +378,22 @@ export class MockAiService {
         reason: 'An API key or subscription token is required to use byok-budget.',
       };
     }
+    if (p.autoRefreshError) {
+      return {
+        ready: false,
+        hasCredential: Boolean(this.keys.get(p.id)),
+        activated: false,
+        vaultLocked: false,
+        providerId: p.id,
+        providerName: p.name,
+        providerKind: p.kind,
+        authMode: p.authMode ?? 'oauth',
+        model: this.settings.defaultModel || this.settingsProbeModel(p),
+        keyLast4: p.keyLast4,
+        lastVerifiedAt: rec?.verifiedAt ?? null,
+        reason: 'Your AI subscription session expired or was revoked and auto-refresh failed. Re-import your Claude Code or Codex login, or paste a fresh token and verify to unlock.',
+      };
+    }
     const cred = this.keys.get(p.id) ?? '';
     const model = this.settings.defaultModel || this.settingsProbeModel(p);
     const matched = Boolean(cred && rec && rec.providerId === p.id && rec.credential === cred);
@@ -417,7 +449,16 @@ export class MockAiService {
       throw new MockIpcError('validation_error', `unsupported subscription source '${source}'`);
     }
     const token = source === 'claude_code' ? 'sk-ant-oat01-mock-subscription-1234' : 'mock-codex-oauth-token-1234';
-    return this.aiSaveApiKey(providerId, token);
+    const status = await this.aiSaveApiKey(providerId, token);
+    const p = this.providers.find((x) => x.id === providerId);
+    if (p) {
+      p.authMode = 'oauth';
+      p.hasRefreshToken = true;
+      p.oauthSource = source;
+      p.oauthExpiresAt = new Date(Date.now() + 8 * 3600_000).toISOString();
+      p.autoRefreshError = null;
+    }
+    return status;
   }
 
   async aiGetRouting(): Promise<AiRoutingView> {

@@ -758,6 +758,14 @@ export interface AiProviderView {
   contextWindow: number;
   authMode: AiAuthMode;
   hasKey: boolean;
+  /** Whether a refresh token is stored in the OS secret store for automatic OAuth renewal. */
+  hasRefreshToken?: boolean;
+  /** Local CLI source that linked auto-refresh ('claude_code' | 'codex_cli'), if any. */
+  oauthSource?: string | null;
+  /** ISO timestamp of the stored access token's expiry, if known. */
+  oauthExpiresAt?: string | null;
+  /** Terminal auto-refresh failure (e.g. revoked/expired session); non-null locks AI readiness. */
+  autoRefreshError?: string | null;
   keyLast4: string | null;
   capabilities: Record<string, unknown> | null;
   probedAt: string | null;

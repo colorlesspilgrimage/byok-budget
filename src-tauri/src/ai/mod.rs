@@ -6,6 +6,7 @@ pub mod categorize;
 pub mod chat;
 pub mod gateway;
 pub mod insights;
+pub mod oauth_refresh;
 pub mod openai;
 pub mod openai_compat;
 pub mod pricing;
@@ -30,6 +31,10 @@ pub use gateway::{
 
 pub fn api_key_secret_name(provider_id: &str) -> String {
     format!("ai:{provider_id}:api_key")
+}
+
+pub fn oauth_refresh_token_secret_name(provider_id: &str) -> String {
+    format!("ai:{provider_id}:oauth_refresh")
 }
 
 #[derive(Debug, Error)]

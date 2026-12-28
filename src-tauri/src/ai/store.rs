@@ -10,6 +10,7 @@ use crate::secrets::SecretStore;
 
 use super::anthropic::AnthropicGateway;
 use super::gateway::InferenceGateway;
+use super::oauth_refresh::ensure_fresh_oauth_token;
 use super::openai::OpenAiGateway;
 use super::openai_compat::OpenAiCompatibleGateway;
 use super::pricing::{estimate_cost_micros, lookup_price};
@@ -25,6 +26,9 @@ pub struct AiProviderRow {
     pub allow_private_network: i64,
     pub context_window: i64,
     pub auth_mode: String,
+    pub oauth_source: Option<String>,
+    pub oauth_expires_at: Option<String>,
+    pub oauth_refresh_error: Option<String>,
     pub key_last4: Option<String>,
     pub capabilities_json: Option<String>,
     pub probed_at: Option<String>,
@@ -43,6 +47,9 @@ impl<'r> FromRow<'r, sqlx::sqlite::SqliteRow> for AiProviderRow {
             allow_private_network: row.try_get("allow_private_network")?,
             context_window: row.try_get("context_window")?,
             auth_mode: row.try_get("auth_mode")?,
+            oauth_source: row.try_get("oauth_source")?,
+            oauth_expires_at: row.try_get("oauth_expires_at")?,
+            oauth_refresh_error: row.try_get("oauth_refresh_error")?,
             key_last4: row.try_get("key_last4")?,
             capabilities_json: row.try_get("capabilities_json")?,
             probed_at: row.try_get("probed_at")?,
@@ -63,6 +70,10 @@ pub struct AiProviderView {
     pub context_window: i64,
     pub auth_mode: String,
     pub has_key: bool,
+    pub has_refresh_token: bool,
+    pub oauth_source: Option<String>,
+    pub oauth_expires_at: Option<String>,
+    pub auto_refresh_error: Option<String>,
     pub key_last4: Option<String>,
     pub capabilities: Option<Value>,
     pub probed_at: Option<String>,
@@ -71,8 +82,12 @@ pub struct AiProviderView {
 }
 
 impl AiProviderView {
-    pub fn from_row(row: &AiProviderRow, has_key: bool) -> Self {
+    pub fn from_row(row: &AiProviderRow, has_key: bool, has_refresh_token: bool) -> Self {
         Self {
+            has_refresh_token,
+            oauth_source: row.oauth_source.clone(),
+            oauth_expires_at: row.oauth_expires_at.clone(),
+            auto_refresh_error: row.oauth_refresh_error.clone(),
             id: row.id.clone(),
             kind: row.kind.clone(),
             name: row.name.clone(),
@@ -93,7 +108,7 @@ impl AiProviderView {
     }
 }
 
-pub const PROVIDER_COLS: &str = "id, kind, name, base_url, allow_private_network, context_window, auth_mode, key_last4, capabilities_json, probed_at, created_at, updated_at";
+pub const PROVIDER_COLS: &str = "id, kind, name, base_url, allow_private_network, context_window, auth_mode, oauth_source, oauth_expires_at, oauth_refresh_error, key_last4, capabilities_json, probed_at, created_at, updated_at";
 
 pub async fn get_provider_row(
     pool: &SqlitePool,
@@ -375,6 +390,10 @@ pub async fn build_gateway_for_provider(
         settings.local_only_mode,
     )
     .await?;
+    // Refresh linked subscription OAuth tokens automatically before they expire.
+    // Terminal refresh failures surface immediately as AiError::Auth (workspace lockout);
+    // transient network failures return Ok(None) so the stored token is still attempted.
+    ensure_fresh_oauth_token(pool, secrets, row, false).await?;
     let secret_name = api_key_secret_name(&row.id);
     let mut api_key = secrets.get_secret(&secret_name)?.filter(|k| !k.is_empty());
     if api_key.is_none() {

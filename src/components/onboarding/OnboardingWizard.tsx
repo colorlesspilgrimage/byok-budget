@@ -8,6 +8,7 @@ import type { TabId } from '../../lib/tabs';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Input, Select } from '../ui/input';
+import { SubscriptionTosNotice } from '../ai/SubscriptionTosNotice';
 
 export interface OnboardingCompletion {
   landingTab: TabId;
@@ -104,6 +105,7 @@ export function OnboardingWizard({
   const [providerLabel, setProviderLabel] = useState<string | null>(null);
   const [aiEnabled, setAiEnabled] = useState(false);
   const [authMode, setAuthMode] = useState<'api_key' | 'oauth'>('api_key');
+  const [tosAccepted, setTosAccepted] = useState(false);
   const [probe, setProbe] = useState<ProbeResult | null>(null);
   const [probeError, setProbeError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -493,6 +495,7 @@ export function OnboardingWizard({
                     type="button"
                     onClick={() => {
                       setPresetKey(p.key);
+                      if (p.kind === 'openai_compatible') setAuthMode('api_key');
                       setProviderId(null);
                       setProbe(null);
                       setProbeError(null);
@@ -548,6 +551,13 @@ export function OnboardingWizard({
                 </div>
               )}
 
+              <SubscriptionTosNotice
+                checkboxId="onboarding-subscription-tos"
+                acknowledged={tosAccepted}
+                onAcknowledgedChange={setTosAccepted}
+                compact
+              />
+
               <div className="grid grid-cols-1 gap-4 rounded-xl border border-slate-200 bg-white p-4 sm:grid-cols-2 dark:border-slate-800 dark:bg-slate-900">
                 {preset.kind !== 'openai_compatible' && (
                   <div className="sm:col-span-2">
@@ -593,9 +603,12 @@ export function OnboardingWizard({
                         type="button"
                         size="sm"
                         variant="ghost"
-                        disabled={busy}
+                        disabled={busy || !tosAccepted}
                         onClick={() =>
                           void runAction(async () => {
+                            if (!tosAccepted) {
+                              throw new Error('Please acknowledge the subscription Terms of Service disclaimer before importing a subscription login.');
+                            }
                             const id = await createAiProvider();
                             await ipc.aiImportLocalSubscription(preset.kind === 'anthropic' ? 'claude_code' : 'codex_cli', id);
                             setProviderId(id);
@@ -709,7 +722,11 @@ export function OnboardingWizard({
               </>
             )}
             {step === 4 && (
-              <Button type="button" onClick={() => void handleStep4Next()} disabled={busy}>
+              <Button
+                type="button"
+                onClick={() => void handleStep4Next()}
+                disabled={busy || (authMode === 'oauth' && !tosAccepted)}
+              >
                 {busy ? 'Verifying…' : 'Verify & activate AI'}
               </Button>
             )}
