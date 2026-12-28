@@ -1,9 +1,11 @@
+pub mod activation;
 pub mod anthropic;
 pub mod budget_plan;
 pub mod call;
 pub mod categorize;
 pub mod chat;
 pub mod gateway;
+pub mod insights;
 pub mod openai;
 pub mod openai_compat;
 pub mod pricing;
@@ -32,8 +34,6 @@ pub fn api_key_secret_name(provider_id: &str) -> String {
 
 #[derive(Debug, Error)]
 pub enum AiError {
-    #[error("AI features are disabled")]
-    Disabled,
     #[error("AI configuration error: {0}")]
     Config(String),
     #[error("endpoint blocked by network safety policy: {0}")]

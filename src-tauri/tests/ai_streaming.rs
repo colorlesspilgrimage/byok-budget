@@ -25,6 +25,7 @@ fn runtime(kind: &str, base_url: &str, api_key: Option<&str>) -> ProviderRuntime
         api_key: api_key.map(str::to_string),
         client: reqwest::Client::new(),
         is_local: true,
+        auth_mode: "api_key".into(),
     }
 }
 

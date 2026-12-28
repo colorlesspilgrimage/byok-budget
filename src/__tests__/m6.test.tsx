@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { MockIpc } from '../lib/ipc';
 import { OnboardingWizard } from '../components/onboarding/OnboardingWizard';
+import { activateMockAi, openMoreTool } from './testUtils';
 
 async function seedCheckingAccount(ipc: MockIpc) {
   await ipc.createAccount({
@@ -16,7 +17,7 @@ async function seedCheckingAccount(ipc: MockIpc) {
 }
 
 describe('M6 Onboarding Wizard', () => {
-  it('auto-opens on fresh DB (flag false), creates budget, saves Plaid secret, keeps AI off by default, and finishes on budget', async () => {
+  it('auto-opens on fresh DB (flag false), creates budget, saves Plaid secret, requires AI activation, and finishes on the feed', async () => {
     const user = userEvent.setup();
     const ipc = new MockIpc();
     await ipc.setAppFlag('onboarding_completed', 'false');
@@ -48,21 +49,20 @@ describe('M6 Onboarding Wizard', () => {
 
     await user.click(screen.getByRole('button', { name: 'Next' }));
 
-    // Step 4: Ollama default, no API key, AI master switch stays OFF unless checkbox checked.
-    expect((await ipc.aiGetSettings()).enabled).toBe(false);
-    await user.click(screen.getByRole('button', { name: 'Create provider' }));
-    expect(await screen.findByText(/Provider created: Ollama/)).toBeInTheDocument();
-    expect((await ipc.aiGetSettings()).enabled).toBe(false);
+    // Step 4: AI is required (no toggle, no skip-AI button).
+    expect(screen.queryByLabelText('Enable AI features')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Skip AI for now' })).toBeNull();
+    expect((await ipc.aiGetReadiness()).ready).toBe(false);
 
     await user.click(screen.getByRole('button', { name: 'Test connection (Probe)' }));
     expect(await screen.findByText('reachable')).toBeInTheDocument();
     expect(screen.getByText('structured output')).toBeInTheDocument();
     expect(screen.getByText(/latency \d+ ms/)).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: 'Next' }));
+    await user.click(screen.getByRole('button', { name: 'Verify & activate AI' }));
+    expect(await screen.findByText(/Verified & active/)).toBeInTheDocument();
+    expect((await ipc.aiGetReadiness()).ready).toBe(true);
 
-    // Step 5: Summary + Finish.
-    expect(await screen.findByText('Off by default')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Finish' }));
 
     await waitFor(() =>
@@ -72,52 +72,49 @@ describe('M6 Onboarding Wizard', () => {
     const budgets = await ipc.listBudgets();
     const created = budgets.find((b) => b.name === 'Household EUR');
     expect(created?.currencyCode).toBe('EUR');
-    expect(screen.getByRole('button', { name: 'Budget' }).getAttribute('aria-current')).toBe('page');
+    expect(screen.queryByTestId('ai-activation-gate')).toBeNull();
+    expect(await screen.findByTestId('agent-panel')).toBeInTheDocument();
   });
 
-  it('enables AI master switch only when Enable AI features is checked, and Skip AI for now leaves it off', async () => {
+  it('rejects invalid AI credentials on step 4 and requires verified activation before finishing', async () => {
     const user = userEvent.setup();
     const ipc = new MockIpc();
     const budgets = await ipc.listBudgets();
     const onCompleted = vi.fn();
-    const { unmount } = render(
-      <OnboardingWizard ipc={ipc} budgets={budgets} onCompleted={onCompleted} />,
-    );
+    render(<OnboardingWizard ipc={ipc} budgets={budgets} onCompleted={onCompleted} />);
 
     await user.click(screen.getByRole('button', { name: 'Next' }));
     await user.click(screen.getByRole('button', { name: /Connect banks with Plaid/ }));
     await user.click(await screen.findByRole('button', { name: 'Continue without Plaid' }));
 
-    // First pass: Enable AI checked -> master switch turns true.
-    await user.click(screen.getByLabelText('Enable AI features'));
-    await user.click(screen.getByRole('button', { name: 'Create provider' }));
-    await waitFor(async () => {
-      expect((await ipc.aiGetSettings()).enabled).toBe(true);
-    });
+    expect(screen.getByText('AI is required and always on in byok-budget')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Enable AI features')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Skip AI for now' })).toBeNull();
+    // Global Skip is hidden on step 4 so onboarding cannot be skipped past required AI.
+    expect(screen.queryByRole('button', { name: 'Skip' })).toBeNull();
 
-    // Skip AI for now -> master switch returns to false and advances to step 5.
-    await user.click(screen.getByRole('button', { name: 'Skip AI for now' }));
-    expect(await screen.findByText(/Off by default/)).toBeInTheDocument();
-    expect((await ipc.aiGetSettings()).enabled).toBe(false);
+    await user.click(screen.getByRole('button', { name: /^OpenAI / }));
+    await user.type(screen.getByLabelText(/API key \(required/), 'sk-invalid-bad-key');
+    await user.click(screen.getByRole('button', { name: 'Verify & activate AI' }));
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect((await ipc.aiGetReadiness()).ready).toBe(false);
+    // Still on step 4
+    expect(screen.getByText(/Step 4 of 5/)).toBeInTheDocument();
 
-    // Navigate back and skip without saving secret -> landing tab for Plaid is banks.
-    await user.click(screen.getByRole('button', { name: 'Back' }));
-    await user.click(screen.getByRole('button', { name: 'Back' }));
-    await user.click(screen.getByRole('button', { name: 'Back' }));
-    // Step 2 now: choose Plaid card again and finish via Continue without Plaid.
-    await user.click(screen.getByRole('button', { name: /Connect banks with Plaid/ }));
-    await screen.findByRole('button', { name: 'Continue without Plaid' });
-    await user.click(screen.getByRole('button', { name: 'Continue without Plaid' }));
-    await screen.findByRole('button', { name: 'Skip AI for now' });
-    await user.click(screen.getByRole('button', { name: 'Skip AI for now' }));
+    // Fix credential and verify & activate succeeds.
+    await user.clear(screen.getByLabelText(/API key \(required/));
+    await user.type(screen.getByLabelText(/API key \(required/), 'sk-good-subscription-token-1234');
+    await user.click(screen.getByRole('button', { name: 'Verify & activate AI' }));
+    expect(await screen.findByText(/Verified & active/)).toBeInTheDocument();
+    expect((await ipc.aiGetReadiness()).ready).toBe(true);
+
     await user.click(screen.getByRole('button', { name: 'Finish' }));
-    expect(onCompleted).toHaveBeenCalledWith(
-      expect.objectContaining({ landingTab: 'banks' }),
+    await waitFor(() =>
+      expect(onCompleted).toHaveBeenCalledWith(expect.objectContaining({ landingTab: 'banks' })),
     );
-    unmount();
   });
 
-  it('Skip button sets onboarding_completed true immediately; CSV landing tab is import', async () => {
+  it('Skip on step 1 does not bypass AI activation gate; CSV onboarding lands on Import modal after activation', async () => {
     const user = userEvent.setup();
     const ipc = new MockIpc();
     await ipc.setAppFlag('onboarding_completed', 'false');
@@ -129,27 +126,30 @@ describe('M6 Onboarding Wizard', () => {
       expect(screen.queryByRole('dialog', { name: 'Onboarding guide' })).not.toBeInTheDocument(),
     );
     expect((await ipc.getAppFlags()).onboarding_completed).toBe('true');
+    // Core AI gate still appears because onboarding skip cannot bypass required AI.
+    expect(await screen.findByTestId('ai-activation-gate')).toBeInTheDocument();
     unmount();
 
-    // Second pass: CSV card landing tab.
+    // Second pass: CSV card landing tab after mandatory AI verification.
     await ipc.setAppFlag('onboarding_completed', 'false');
     render(<App ipc={ipc} />);
     await screen.findByRole('dialog', { name: 'Onboarding guide' });
     await user.click(screen.getByRole('button', { name: 'Next' }));
     await user.click(screen.getByRole('button', { name: /Import bank CSV/ }));
     await user.click(await screen.findByRole('button', { name: 'Continue without Plaid' }));
-    await user.click(screen.getByRole('button', { name: 'Skip AI for now' }));
+    await user.click(screen.getByRole('button', { name: 'Verify & activate AI' }));
+    expect(await screen.findByText(/Verified & active/)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Finish' }));
-    await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Import' }).getAttribute('aria-current')).toBe('page'),
-    );
+    expect(await screen.findByRole('dialog', { name: 'Import bank CSV' })).toBeInTheDocument();
   });
 });
 
 describe('M6 Command Palette, global shortcuts, menus', () => {
   it('opens via Ctrl+K and header Search / Cmd K, filters, wraps ArrowUp/ArrowDown, Enter runs, Esc closes', async () => {
     const user = userEvent.setup();
-    render(<App ipc={new MockIpc()} />);
+    const appIpc = new MockIpc();
+    await activateMockAi(appIpc);
+    render(<App ipc={appIpc} />);
     await screen.findByLabelText('Active budget');
 
     // Header button opens palette.
@@ -168,9 +168,7 @@ describe('M6 Command Palette, global shortcuts, menus', () => {
     fireEvent.change(input2, { target: { value: 'Go to ' } });
     fireEvent.keyDown(input2, { key: 'ArrowUp' });
     fireEvent.keyDown(input2, { key: 'Enter' });
-    await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Settings' }).getAttribute('aria-current')).toBe('page'),
-    );
+    expect(await screen.findByRole('dialog', { name: 'Settings' })).toBeInTheDocument();
 
     // Ctrl+K again, ArrowDown moves to second match -> Go to Transactions.
     fireEvent.keyDown(window, { key: 'k', metaKey: true });
@@ -179,12 +177,14 @@ describe('M6 Command Palette, global shortcuts, menus', () => {
     fireEvent.keyDown(input3, { key: 'ArrowDown' });
     fireEvent.keyDown(input3, { key: 'Enter' });
     await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Transactions' }).getAttribute('aria-current')).toBe('page'),
+      expect(screen.queryByRole('dialog', { name: 'Settings' })).toBeNull(),
     );
+    expect(screen.getByRole('button', { name: 'All activity' })).toBeInTheDocument();
   });
 
   it('Ctrl+N opens global New Transaction modal with preventDefault, and prompts for account when none exist', async () => {
     const ipc = new MockIpc();
+    await activateMockAi(ipc);
     render(<App ipc={ipc} />);
     await screen.findByLabelText('Active budget');
 
@@ -201,12 +201,13 @@ describe('M6 Command Palette, global shortcuts, menus', () => {
     expect(within(promptDialog).getByText(/Create an account first/)).toBeInTheDocument();
     const user = userEvent.setup();
     await user.click(screen.getByRole('button', { name: 'Go to Accounts' }));
-    expect(screen.getByRole('button', { name: 'Accounts' }).getAttribute('aria-current')).toBe('page');
+    expect(await screen.findByRole('dialog', { name: 'Accounts' })).toBeInTheDocument();
   });
 
   it('Ctrl+N with an account opens TransactionModal from another page', async () => {
     const ipc = new MockIpc();
     await seedCheckingAccount(ipc);
+    await activateMockAi(ipc);
     render(<App ipc={ipc} />);
     const user = userEvent.setup();
     await user.click(await screen.findByRole('button', { name: 'Reports' }));
@@ -222,6 +223,7 @@ describe('M6 Command Palette, global shortcuts, menus', () => {
     const user = userEvent.setup();
     const ipc = new MockIpc();
     const undoSpy = vi.spyOn(ipc, 'undoChangeBatch');
+    await activateMockAi(ipc);
     render(<App ipc={ipc} />);
     await screen.findByLabelText('Active budget');
 
@@ -230,7 +232,7 @@ describe('M6 Command Palette, global shortcuts, menus', () => {
     await waitFor(() => expect(undoSpy).toHaveBeenCalledTimes(1));
 
     // Open New budget modal to get a focused input and press Ctrl+Z inside it.
-    await user.click(screen.getByRole('button', { name: /New budget/i }));
+    await openMoreTool(user, 'New budget');
     const input = await screen.findByLabelText('Budget name');
     fireEvent.keyDown(input, { key: 'z', ctrlKey: true });
     expect(undoSpy).toHaveBeenCalledTimes(1);
@@ -254,6 +256,7 @@ describe('M6 Settings desktop, notifications, updater, and reopen onboarding', (
     const user = userEvent.setup();
     const ipc = new MockIpc();
     const permSpy = vi.spyOn(ipc, 'requestNotificationPermission');
+    await activateMockAi(ipc);
     render(<App ipc={ipc} />);
 
     await user.click(await screen.findByRole('button', { name: 'Settings' }));
@@ -291,6 +294,7 @@ describe('M6 Settings desktop, notifications, updater, and reopen onboarding', (
   it('renders version, up-to-date, available notes + progress bar, and error states', async () => {
     const user = userEvent.setup();
     const ipc = new MockIpc();
+    await activateMockAi(ipc);
     render(<App ipc={ipc} />);
 
     await user.click(await screen.findByRole('button', { name: 'Settings' }));

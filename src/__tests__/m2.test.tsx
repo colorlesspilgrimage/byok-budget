@@ -2,6 +2,7 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { App } from '../App';
+import { activateMockAi, openMoreTool } from './testUtils';
 import { MockIpc } from '../lib/ipc';
 import { isDemoBudget } from '../types';
 import { TransactionModal } from '../components/ledger/TransactionModal';
@@ -222,6 +223,7 @@ describe('M2 mock exports, full JSON round-trip, encrypted backups, and demo bud
   it('round-trips full JSON into a NEW budget with remapped IDs and no secrets', async () => {
     const ipc = new MockIpc();
     const { budgetId, account } = await setupCheckingAccount(ipc);
+    await activateMockAi(ipc);
     await ipc.createTransaction({
       budgetId,
       accountId: account.id,
@@ -309,6 +311,7 @@ describe('M2 UI integration', () => {
   it('loads demo from Settings, shows DEMO DATA header badge, and removes demo budgets', async () => {
     const user = userEvent.setup();
     const ipc = new MockIpc();
+    await activateMockAi(ipc);
     render(<App ipc={ipc} />);
 
     await screen.findByLabelText('Active budget');
@@ -327,9 +330,10 @@ describe('M2 UI integration', () => {
     expect(screen.getByRole('option', { name: 'Personal' })).toBeInTheDocument();
   });
 
-  it('runs a 4-step CSV import wizard from the Sidebar Import tab and lists batch history', async () => {
+  it('runs a 4-step CSV import wizard from the header Import modal and lists batch history', async () => {
     const user = userEvent.setup();
     const ipc = new MockIpc();
+    await activateMockAi(ipc);
     await setupCheckingAccount(ipc, 'Main Checking');
     render(<App ipc={ipc} />);
 
@@ -361,6 +365,7 @@ describe('M2 UI integration', () => {
     const user = userEvent.setup();
     const ipc = new MockIpc();
     const { budgetId, account } = await setupCheckingAccount(ipc);
+    await activateMockAi(ipc);
     await ipc.createTransaction({
       budgetId,
       accountId: account.id,
@@ -370,7 +375,7 @@ describe('M2 UI integration', () => {
     });
     render(<App ipc={ipc} />);
 
-    await user.click(await screen.findByRole('button', { name: 'Rules' }));
+    await openMoreTool(user, 'Rules & merchant memory');
     await user.click(await screen.findByRole('button', { name: /New rule/i }));
     const dialog = await screen.findByRole('dialog', { name: 'Create rule' });
     await user.type(within(dialog).getByLabelText('Rule name'), 'Coffee shops');
@@ -390,6 +395,7 @@ describe('M2 UI integration', () => {
   it('creates and inspects an encrypted backup from Settings with passphrase length hint and wrong-password error', async () => {
     const user = userEvent.setup();
     const ipc = new MockIpc();
+    await activateMockAi(ipc);
     render(<App ipc={ipc} />);
 
     await screen.findByLabelText('Active budget');

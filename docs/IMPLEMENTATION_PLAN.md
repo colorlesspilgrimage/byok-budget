@@ -1,3 +1,5 @@
+> **Post-v1.0 update (core AI architecture):** AI is now a required, non-toggleable core feature (migration `0008` and SQLite triggers enforce `enabled = 1`, `categorize_enabled = 1`). The sidebar was replaced by a single-page transaction feed + persistent Budget Agent panel, with contextual modals for secondary tools. References below to AI being "off by default" or gated by a master switch describe the original milestone plan and are superseded by `docs/USER_GUIDE.md`.
+
 # Implementation Plan: byok-budget (Local Desktop + Plaid + BYOK)
 
 *Historical planning document (baseline December 27, 2026). Milestones M0–M6 are implemented in v1.0.0; see [`../README.md`](../README.md) and [`USER_GUIDE.md`](./USER_GUIDE.md) for current product status and usage. All major v1 decisions are locked in (see §10): **local Tauri desktop app** (`com.byokbudget.app`, MIT, unsigned OS installers) with **Plaid** bank sync and **BYOK** LLM inference.*

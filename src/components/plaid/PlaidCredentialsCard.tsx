@@ -343,7 +343,7 @@ export function PlaidCredentialsCard({
                   checked={config.autoAiOnSync}
                   onChange={(e) => void saveAdvanced({ autoAiOnSync: e.target.checked }, 'Auto AI on sync')}
                 />
-                Run AI categorization on new Plaid rows (opt-in, off by default)
+                AI categorization runs automatically on new Plaid rows (core AI)
               </label>
               <label className="flex items-center gap-2">
                 <input

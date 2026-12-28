@@ -1,8 +1,10 @@
 import type {
   Account,
   AiJobRow,
+  AiReadiness,
   AiProviderKind,
   AiProviderView,
+  ActivateAiProviderInput,
   AiReviewCounts,
   AiRouteEntry,
   AiRoutingTask,
@@ -87,16 +89,6 @@ function hashStr(s: string): number {
   return h >>> 0;
 }
 
-function isLoopbackUrl(baseUrl: string): boolean {
-  try {
-    const u = new URL(baseUrl);
-    const host = u.hostname.replace(/^\[|\]$/g, '').toLowerCase();
-    return host === 'localhost' || host === '::1' || host.startsWith('127.');
-  } catch {
-    return false;
-  }
-}
-
 export function stripPiiMock(text: string): string {
   return text
     .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[REDACTED_EMAIL]')
@@ -105,9 +97,9 @@ export function stripPiiMock(text: string): string {
 
 export class MockAiService {
   private settings: AiSettings = {
-    enabled: false,
+    enabled: true,
     localOnlyMode: false,
-    categorizeEnabled: false,
+    categorizeEnabled: true,
     autoApplyEnabled: false,
     autoApplyThreshold: 0.9,
     monthlyCostCapMicros: 5_000_000,
@@ -119,6 +111,7 @@ export class MockAiService {
   };
   private providers: AiProviderView[] = [];
   private keys = new Map<string, string>();
+  private activation: { providerId: string; model: string; credential: string; verifiedAt: string } | null = null;
   private routing = new Map<string, { providerId: string; model: string }>();
   private scopes = new Map<string, PrivacyScopeView>();
   private prices: ModelPrice[];
@@ -185,7 +178,10 @@ export class MockAiService {
   }
 
   async aiUpdateSettings(patch: AiSettingsPatch): Promise<AiSettings> {
-    const next = { ...this.settings, ...patch };
+    if (patch.enabled === false || patch.categorizeEnabled === false) {
+      throw new MockIpcError('validation_error', 'AI is a core feature and cannot be disabled');
+    }
+    const next = { ...this.settings, ...patch, enabled: true, categorizeEnabled: true };
     if (patch.monthlyCostCapMicros === undefined) next.monthlyCostCapMicros = this.settings.monthlyCostCapMicros;
     if (next.autoApplyThreshold < 0 || next.autoApplyThreshold > 1) {
       throw new MockIpcError('validation_error', 'autoApplyThreshold must be between 0 and 1');
@@ -216,6 +212,9 @@ export class MockAiService {
     const baseUrl = this.validateProviderUrl(input.baseUrl?.trim() || defaults[input.kind], input.allowPrivateNetwork ?? false);
     const now = nowIso();
     const existing = input.id ? this.providers.find((p) => p.id === input.id) : undefined;
+    if (input.authMode && input.authMode !== 'api_key' && input.authMode !== 'oauth') {
+      throw new MockIpcError('validation_error', 'authMode must be api_key or oauth');
+    }
     if (existing) {
       Object.assign(existing, {
         kind: input.kind,
@@ -223,19 +222,24 @@ export class MockAiService {
         baseUrl,
         allowPrivateNetwork: input.allowPrivateNetwork ?? false,
         contextWindow: input.contextWindow ?? existing.contextWindow,
+        authMode: input.authMode ?? existing.authMode ?? 'api_key',
+        hasKey: this.keys.has(existing.id),
+        keyLast4: this.keys.get(existing.id)?.slice(-4) ?? existing.keyLast4,
         updatedAt: now,
       });
       return structuredClone(existing);
     }
+    const newId = input.id || uid('prov');
     const row: AiProviderView = {
-      id: input.id || uid('prov'),
+      id: newId,
       kind: input.kind,
       name: input.name.trim(),
       baseUrl,
       allowPrivateNetwork: input.allowPrivateNetwork ?? false,
       contextWindow: input.contextWindow ?? 32_768,
-      hasKey: this.keys.has(input.id || ''),
-      keyLast4: null,
+      authMode: input.authMode ?? 'api_key',
+      hasKey: this.keys.has(newId),
+      keyLast4: this.keys.get(newId)?.slice(-4) ?? null,
       capabilities: null,
       probedAt: null,
       createdAt: now,
@@ -263,13 +267,7 @@ export class MockAiService {
     if (!p) throw new MockIpcError('validation_error', 'provider not found');
     const trimmed = apiKey.trim();
     if (!trimmed) {
-      if (p.kind !== 'openai_compatible' || !isLoopbackUrl(p.baseUrl)) {
-        throw new MockIpcError('validation_error', 'API key required (empty allowed only for loopback OpenAI-compatible)');
-      }
-      this.keys.delete(providerId);
-      p.hasKey = false;
-      p.keyLast4 = null;
-      return { hasKey: false, keyLast4: null };
+      throw new MockIpcError('validation_error', 'an API key or subscription token is required — AI cannot be unconfigured');
     }
     this.keys.set(providerId, trimmed);
     const last4 = trimmed.slice(-4);
@@ -294,6 +292,18 @@ export class MockAiService {
     this.validateProviderUrl(p.baseUrl, p.allowPrivateNetwork);
     const isLocal = isLocalBaseUrl(p.baseUrl);
     const hasKey = this.keys.has(providerId);
+    const keyVal = this.keys.get(providerId) ?? '';
+    if (keyVal.startsWith('invalid') || keyVal.startsWith('sk-invalid')) {
+      return {
+        reachable: false,
+        modelsFound: [],
+        supportsStructuredOutput: false,
+        supportsTools: false,
+        supportsVision: false,
+        latencyMs: 14,
+        detail: 'Authentication failed (HTTP 401). Check the API key or subscription token.',
+      };
+    }
     if (!isLocal && !hasKey) {
       return {
         reachable: false,
@@ -328,6 +338,86 @@ export class MockAiService {
       probeModel: model || result.modelsFound[0],
     };
     return result;
+  }
+
+  async aiGetReadiness(): Promise<AiReadiness> {
+    const rec = this.activation;
+    const p = (rec ? this.providers.find((x) => x.id === rec.providerId) : null)
+      ?? this.providers.find((x) => x.id === this.settings.defaultProviderId)
+      ?? this.providers[0]
+      ?? null;
+    if (!p) {
+      return {
+        ready: false,
+        hasCredential: false,
+        activated: false,
+        vaultLocked: false,
+        providerId: null,
+        providerName: null,
+        providerKind: null,
+        authMode: 'api_key',
+        model: null,
+        keyLast4: null,
+        lastVerifiedAt: rec?.verifiedAt ?? null,
+        reason: 'An API key or subscription token is required to use byok-budget.',
+      };
+    }
+    const cred = this.keys.get(p.id) ?? '';
+    const model = this.settings.defaultModel || this.settingsProbeModel(p);
+    const matched = Boolean(cred && rec && rec.providerId === p.id && rec.credential === cred);
+    return {
+      ready: matched,
+      hasCredential: Boolean(cred),
+      activated: matched,
+      vaultLocked: false,
+      providerId: p.id,
+      providerName: p.name,
+      providerKind: p.kind,
+      authMode: p.authMode ?? 'api_key',
+      model,
+      keyLast4: p.keyLast4,
+      lastVerifiedAt: rec?.verifiedAt ?? null,
+      reason: matched
+        ? 'AI is connected and verified.'
+        : !cred
+          ? 'Add an API key or subscription token to activate AI and open your workspace.'
+          : rec?.providerId === p.id
+            ? 'The saved AI credential changed since it was last verified. Re-verify to continue.'
+            : 'Verify and activate your AI provider credential to open your workspace.',
+    };
+  }
+
+  private settingsProbeModel(p: AiProviderView): string {
+    const pm = p.capabilities?.probeModel;
+    if (typeof pm === 'string' && pm.trim()) return pm;
+    return p.kind === 'openai' ? 'gpt-4o-mini' : p.kind === 'anthropic' ? 'claude-3-5-haiku-latest' : 'llama3.1';
+  }
+
+  async aiActivateProvider(input: ActivateAiProviderInput): Promise<AiReadiness> {
+    const p = this.providers.find((x) => x.id === input.providerId);
+    if (!p) throw new MockIpcError('validation_error', 'provider not found');
+    if (input.apiKey && input.apiKey.trim()) {
+      await this.aiSaveApiKey(p.id, input.apiKey);
+    }
+    const cred = this.keys.get(p.id) ?? '';
+    if (!cred) throw new MockIpcError('ai_auth_failed', 'Enter an API key or subscription token before activating');
+    const model = (input.model ?? '').trim() || this.settingsProbeModel(p);
+    const probe = await this.aiProbeProvider(p.id, model, { runInferenceTest: true });
+    if (!probe.reachable || !probe.supportsStructuredOutput) {
+      throw new MockIpcError('ai_auth_failed', probe.detail);
+    }
+    this.settings = { ...this.settings, enabled: true, categorizeEnabled: true, defaultProviderId: p.id, defaultModel: model };
+    for (const task of ROUTING_TASKS) this.routing.set(task, { providerId: p.id, model });
+    this.activation = { providerId: p.id, model, credential: cred, verifiedAt: nowIso() };
+    return this.aiGetReadiness();
+  }
+
+  async aiImportLocalSubscription(source: string, providerId: string): Promise<ApiKeyStatus> {
+    if (source !== 'claude_code' && source !== 'codex_cli') {
+      throw new MockIpcError('validation_error', `unsupported subscription source '${source}'`);
+    }
+    const token = source === 'claude_code' ? 'sk-ant-oat01-mock-subscription-1234' : 'mock-codex-oauth-token-1234';
+    return this.aiSaveApiKey(providerId, token);
   }
 
   async aiGetRouting(): Promise<AiRoutingView> {
@@ -499,7 +589,6 @@ export class MockAiService {
   }
 
   async aiEnqueueCategorizeJob(budgetId: string, options?: CategorizeRunOptions | null): Promise<AiJobRow> {
-    if (!this.settings.enabled) throw new MockIpcError('ai_disabled', 'AI features are disabled — turn on the master switch first');
     if (this.settings.localOnlyMode) {
       const route = this.categorizeRoute();
       if (route) {
@@ -573,12 +662,6 @@ export class MockAiService {
       const { job } = entry;
       if (job.cancelRequested !== 0) {
         job.status = 'cancelled';
-        job.updatedAt = nowIso();
-        continue;
-      }
-      if (!this.settings.enabled) {
-        job.status = 'failed';
-        job.lastError = 'AI master switch turned off';
         job.updatedAt = nowIso();
         continue;
       }

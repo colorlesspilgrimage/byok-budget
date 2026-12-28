@@ -6,6 +6,7 @@ import type {
   Account,
   AiProviderKind,
   AiProviderView,
+  AiAuthMode,
   AiRoutingView,
   AiSettings,
   AiUsageSummary,
@@ -58,6 +59,7 @@ export function AiSettingsPage({
   const [formBaseUrl, setFormBaseUrl] = useState(DEFAULT_BASE_URLS.openai);
   const [formContextWindow, setFormContextWindow] = useState('32768');
   const [formAllowPrivate, setFormAllowPrivate] = useState(false);
+  const [formAuthMode, setFormAuthMode] = useState<AiAuthMode>('api_key');
   const [providerFormError, setProviderFormError] = useState<string | null>(null);
 
   const [defaultProviderId, setDefaultProviderId] = useState('');
@@ -163,6 +165,7 @@ export function AiSettingsPage({
     setFormBaseUrl(DEFAULT_BASE_URLS[kind]);
     setFormContextWindow('32768');
     setFormAllowPrivate(false);
+    setFormAuthMode('api_key');
     setProviderFormError(null);
   }
 
@@ -178,6 +181,7 @@ export function AiSettingsPage({
         baseUrl: formBaseUrl.trim() || null,
         allowPrivateNetwork: formAllowPrivate,
         contextWindow: Number.isFinite(ctx) && ctx > 0 ? Math.round(ctx) : null,
+        authMode: formAuthMode,
       });
       resetProviderForm(formKind);
       await refresh();
@@ -266,39 +270,26 @@ export function AiSettingsPage({
 
       <Card>
         <CardHeader
-          title="AI switches and budget cap"
-          description="Master switch gates AI jobs; Test Connection works even while AI is off."
+          title="Core AI and budget cap"
+          description="AI is a required, always-on core feature. Verify & activate a provider below to unlock your budget workspace."
         />
         <CardContent className="space-y-4">
-          <div className="flex flex-wrap gap-6">
-            <label className="flex items-center gap-2 text-sm font-medium text-slate-800 dark:text-slate-100">
-              <input
-                type="checkbox"
-                checked={settings?.enabled ?? false}
-                onChange={(e) => void patchSettings({ enabled: e.target.checked })}
-                className="h-4 w-4 accent-accent-700"
-              />
-              Master AI switch
-            </label>
-            <label className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-200">
-              <input
-                type="checkbox"
-                checked={settings?.localOnlyMode ?? false}
-                onChange={(e) => void patchSettings({ localOnlyMode: e.target.checked })}
-                className="h-4 w-4 accent-accent-700"
-              />
-              Local-only mode
-            </label>
-            <label className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-200">
-              <input
-                type="checkbox"
-                checked={settings?.categorizeEnabled ?? false}
-                onChange={(e) => void patchSettings({ categorizeEnabled: e.target.checked })}
-                className="h-4 w-4 accent-accent-700"
-              />
-              Enable AI categorization
-            </label>
+          <div className="flex flex-wrap items-center gap-3 rounded-xl border border-accent-200 bg-accent-50/60 p-3 dark:border-accent-900 dark:bg-accent-950/30">
+            <Badge variant="success">AI always on</Badge>
+            <Badge variant="accent">Categorization active</Badge>
+            <span className="text-xs text-slate-600 dark:text-slate-300">
+              A working API key or subscription token is required. Turning AI off is disabled by design.
+            </span>
           </div>
+          <label className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-200">
+            <input
+              type="checkbox"
+              checked={settings?.localOnlyMode ?? false}
+              onChange={(e) => void patchSettings({ localOnlyMode: e.target.checked })}
+              className="h-4 w-4 accent-accent-700"
+            />
+            Local-only mode (restrict AI calls to local endpoints only)
+          </label>
 
           <form onSubmit={(e) => void saveCostCap(e)} className="flex flex-wrap items-end gap-3">
             <div>
@@ -415,6 +406,20 @@ export function AiSettingsPage({
                   inputMode="numeric"
                 />
               </div>
+              <div className="sm:col-span-2">
+                <label htmlFor="provider-auth-mode" className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+                  Credential type
+                </label>
+                <Select
+                  id="provider-auth-mode"
+                  value={formAuthMode}
+                  onChange={(e) => setFormAuthMode(e.target.value as AiAuthMode)}
+                  className="w-full"
+                >
+                  <option value="api_key">API key (pay per token)</option>
+                  <option value="oauth">Subscription OAuth token (Claude Pro/Max, ChatGPT Plus, etc.)</option>
+                </Select>
+              </div>
             </div>
             <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
               <input
@@ -453,6 +458,7 @@ export function AiSettingsPage({
                   setFormBaseUrl(prov.baseUrl);
                   setFormContextWindow(String(prov.contextWindow));
                   setFormAllowPrivate(prov.allowPrivateNetwork);
+                  setFormAuthMode(prov.authMode ?? 'api_key');
                   setProviderFormError(null);
                 }}
                 onDelete={(id) => void deleteProvider(id)}
@@ -747,6 +753,58 @@ function ProviderCard({
     }
   }
 
+  async function activate() {
+    setKeyBusy(true);
+    setCardError(null);
+    try {
+      if (keyDraft.trim()) {
+        await ipc.aiSaveApiKey(provider.id, keyDraft.trim());
+        setKeyDraft('');
+      }
+      const r = await ipc.aiActivateProvider({ providerId: provider.id, model: model.trim() || null });
+      await onChanged();
+      window.dispatchEvent(new CustomEvent('byok:ai-readiness-changed'));
+      setProbe({
+        reachable: r.ready,
+        modelsFound: model.trim() ? [model.trim()] : [],
+        supportsStructuredOutput: r.ready,
+        supportsTools: r.ready,
+        supportsVision: false,
+        latencyMs: 0,
+        detail: r.ready ? `Activated and verified (model ${r.model ?? model}).` : r.reason,
+      });
+      if (!r.ready) setCardError(r.reason);
+    } catch (err) {
+      setCardError(formatIpcError(err));
+    } finally {
+      setKeyBusy(false);
+    }
+  }
+
+  async function importSubscription(source: 'claude_code' | 'codex_cli') {
+    setKeyBusy(true);
+    setCardError(null);
+    try {
+      const status = await ipc.aiImportLocalSubscription(source, provider.id);
+      await onChanged();
+      setProbe(null);
+      setCardError(null);
+      setProbe({
+        reachable: true,
+        modelsFound: [],
+        supportsStructuredOutput: true,
+        supportsTools: true,
+        supportsVision: false,
+        latencyMs: 0,
+        detail: `Imported ${source === 'claude_code' ? 'Claude Code' : 'Codex'} subscription token (••••${status.keyLast4 ?? ''}). Click "Verify & activate AI" to use it.`,
+      });
+    } catch (err) {
+      setCardError(formatIpcError(err));
+    } finally {
+      setKeyBusy(false);
+    }
+  }
+
   async function clearKey() {
     setKeyBusy(true);
     setCardError(null);
@@ -771,10 +829,11 @@ function ProviderCard({
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-semibold text-slate-900 dark:text-slate-100">{provider.name}</span>
             <Badge variant="neutral">{provider.kind}</Badge>
+            <Badge variant="neutral">{provider.authMode === 'oauth' ? 'Subscription OAuth' : 'API key'}</Badge>
             {provider.hasKey ? (
               <Badge variant="success">Key saved · last4: {provider.keyLast4 ?? '••••'}</Badge>
             ) : (
-              <Badge variant="warning">No API key</Badge>
+              <Badge variant="warning">Credential required</Badge>
             )}
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -830,10 +889,21 @@ function ProviderCard({
             placeholder="Model name (probe to discover)"
           />
           <div>
-            <Button size="sm" variant="secondary" disabled={probing} onClick={() => void runProbe()}>
-              <PlugZap className="h-3.5 w-3.5" aria-hidden="true" />
-              {probing ? 'Testing…' : 'Test Connection'}
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" variant="secondary" disabled={probing} onClick={() => void runProbe()}>
+                <PlugZap className="h-3.5 w-3.5" aria-hidden="true" />
+                {probing ? 'Testing…' : 'Test Connection'}
+              </Button>
+              <Button
+                size="sm"
+                disabled={keyBusy}
+                data-testid={`activate-${provider.id}`}
+                onClick={() => void activate()}
+              >
+                <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                Verify &amp; activate AI
+              </Button>
+            </div>
           </div>
 
           {probe && (
@@ -864,7 +934,7 @@ function ProviderCard({
             htmlFor={`api-key-${provider.id}`}
             className="block text-xs font-medium text-slate-600 dark:text-slate-300"
           >
-            API key for {provider.name}
+            {provider.authMode === 'oauth' ? 'Subscription OAuth token for' : 'API key for'} {provider.name}
           </label>
           <Input
             id={`api-key-${provider.id}`}
@@ -885,6 +955,14 @@ function ProviderCard({
               onClick={() => void clearKey()}
             >
               Clear API key
+            </Button>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+            <Button size="sm" variant="ghost" disabled={keyBusy} onClick={() => void importSubscription('claude_code')}>
+              Import Claude Code login
+            </Button>
+            <Button size="sm" variant="ghost" disabled={keyBusy} onClick={() => void importSubscription('codex_cli')}>
+              Import Codex login
             </Button>
           </div>
           <p className="text-[11px] text-slate-400">

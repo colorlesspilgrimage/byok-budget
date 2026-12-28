@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { Search } from 'lucide-react';
 import type { AppActionHandlers } from '../../lib/menuEvents';
 import { dispatchAppAction } from '../../lib/menuEvents';
-import type { TabId } from '../Sidebar';
+import type { TabId } from '../../lib/tabs';
 
 export interface CommandItem {
   id: string;

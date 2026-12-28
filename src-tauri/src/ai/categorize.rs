@@ -487,9 +487,6 @@ pub async fn execute_categorization(
 ) -> Result<CategorizeSummary, AiError> {
     let pool = ctx.pool;
     let settings = load_settings(pool).await?;
-    if !settings.enabled {
-        return Err(AiError::Disabled);
-    }
 
     // Account alias table for prompt: all budget accounts (sorted by id for deterministic A/B aliases).
     let accounts = sqlx::query_as::<_, AccountAliasRow>(
@@ -614,7 +611,7 @@ pub async fn execute_categorization(
                         AiError::Config(format!("provider {} not found", ctx.provider_id))
                     })?;
                 Arc::clone(
-                    &build_gateway_for_provider(pool, ctx.secrets, &prow, ctx.model, true)
+                    &build_gateway_for_provider(pool, ctx.secrets, &prow, ctx.model)
                         .await?
                         .gateway,
                 )

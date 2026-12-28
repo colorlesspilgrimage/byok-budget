@@ -3,6 +3,7 @@ import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { App } from '../App';
 import { MockIpc } from '../lib/mockIpc';
+import { activateMockAi, openMoreTool } from './testUtils';
 import { MockIpcError } from '../lib/money';
 import { todayIsoDate } from '../lib/money';
 
@@ -308,14 +309,19 @@ describe('M5 UI smoke & navigation', () => {
   it('navigates to Banks & Sync and Goals & Bills and renders Settings Plaid card', async () => {
     const user = userEvent.setup();
     const ipc = new MockIpc();
+    await activateMockAi(ipc);
     render(<App ipc={ipc} />);
 
-    await user.click(await screen.findByRole('button', { name: 'Banks & Sync' }));
+    await user.click(await screen.findByRole('button', { name: 'Banks' }));
+    expect(await screen.findByRole('dialog', { name: 'Banks & Plaid sync' })).toBeInTheDocument();
     expect(await screen.findByRole('heading', { name: 'Banks & Sync' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: /Plaid credentials & connection settings/i })).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: 'Goals & Bills' }));
+    await user.click(screen.getByRole('button', { name: /Close Banks & Plaid sync/i }));
+    await openMoreTool(user, 'Goals & Bills');
+    expect(await screen.findByRole('dialog', { name: 'Goals & recurring bills' })).toBeInTheDocument();
     expect(await screen.findByRole('heading', { name: 'Goals & Bills' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Close Goals & recurring bills/i }));
 
     await user.click(screen.getByRole('button', { name: 'Settings' }));
     expect(await screen.findByLabelText(/Plaid secret \(sandbox\)/i)).toBeInTheDocument();
@@ -324,9 +330,10 @@ describe('M5 UI smoke & navigation', () => {
   it('saves secret in Settings clearing input, and connects/maps bank through Banks UI', async () => {
     const user = userEvent.setup();
     const ipc = new MockIpc();
+    await activateMockAi(ipc);
     render(<App ipc={ipc} />);
 
-    await user.click(await screen.findByRole('button', { name: 'Banks & Sync' }));
+    await user.click(await screen.findByRole('button', { name: 'Banks' }));
     const clientInput = await screen.findByLabelText(/Plaid client_id \(sandbox\)/i);
     const secretInput = screen.getByLabelText(/Plaid secret \(sandbox\)/i);
     await user.type(clientInput, 'client_mock_ui');
@@ -351,10 +358,11 @@ describe('M5 UI smoke & navigation', () => {
   it('shows Bank badge and source filter on Transactions page for Plaid rows', async () => {
     const user = userEvent.setup();
     const ipc = new MockIpc();
+    await activateMockAi(ipc);
     const { budgetId } = await linkAndMapMockItem(ipc);
 
     render(<App ipc={ipc} />);
-    await user.click(await screen.findByRole('button', { name: 'Transactions' }));
+    await openMoreTool(user, 'Full transaction ledger');
     await user.selectOptions(await screen.findByLabelText('Filter by transaction source'), 'plaid');
     const bankBadges = await screen.findAllByText('Bank');
     expect(bankBadges.length).toBeGreaterThan(0);

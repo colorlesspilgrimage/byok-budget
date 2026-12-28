@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MockIpc } from '../lib/ipc';
-import { MockIpcError } from '../lib/money';
 import type { AiJobRow } from '../types';
 
 const SECRET_KEY = 'sk-test-supersecret-9876543210';
@@ -64,19 +63,23 @@ describe('MockIpc AI service', () => {
     vi.useRealTimers();
   });
 
-  it('blocks enqueue when the master AI switch is off', async () => {
+  it('rejects turning off the master AI or categorize switches and still enqueues jobs', async () => {
     const ipc = new MockIpc();
     const { budgetId } = await seedTransactions(ipc, ['Starbucks Coffee']);
     await setupCloudRoute(ipc);
-    await ipc.aiUpdateSettings({ enabled: false });
 
-    try {
-      await ipc.aiEnqueueCategorizeJob(budgetId, { limit: 10, lane: 'interactive' });
-      throw new Error('expected enqueue to reject');
-    } catch (err) {
-      expect(err).toBeInstanceOf(MockIpcError);
-      expect((err as MockIpcError).code).toBe('ai_disabled');
-    }
+    await expect(ipc.aiUpdateSettings({ enabled: false })).rejects.toMatchObject({
+      code: 'validation_error',
+    });
+    await expect(ipc.aiUpdateSettings({ categorizeEnabled: false })).rejects.toMatchObject({
+      code: 'validation_error',
+    });
+    const settings = await ipc.aiGetSettings();
+    expect(settings.enabled).toBe(true);
+    expect(settings.categorizeEnabled).toBe(true);
+
+    const job = await ipc.aiEnqueueCategorizeJob(budgetId, { limit: 10, lane: 'interactive' });
+    expect(job.id).toBeTruthy();
   });
 
   it('never exposes stored API keys in provider, settings, or egress payloads', async () => {
@@ -103,8 +106,7 @@ describe('MockIpc AI service', () => {
     expect(preview.endpoint).toContain('api.openai.com');
     expect(preview.method).toBe('POST');
 
-    // Probe works even when master switch is off.
-    await ipc.aiUpdateSettings({ enabled: false });
+    // Probe works independently of routing or master switches (which cannot be turned off).
     const probe = await ipc.aiProbeProvider(provider.id, 'gpt-4o-mini');
     expect(probe.reachable).toBe(true);
     expect(probe.modelsFound).toContain('gpt-4o-mini');

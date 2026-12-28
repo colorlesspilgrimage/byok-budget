@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import cssSource from '../index.css?raw';
 import themeInitSource from '../../public/theme-init.js?raw';
@@ -13,6 +13,7 @@ import {
 } from '../lib/appearance';
 import { MockIpc } from '../lib/mockIpc';
 import { App } from '../App';
+import { activateMockAi } from './testUtils';
 
 async function loadAppearanceFresh() {
   vi.resetModules();
@@ -122,16 +123,16 @@ describe('AppearanceCard integration with App', () => {
   });
 
   async function openSettings(user: ReturnType<typeof userEvent.setup>) {
-    await waitFor(() => {
-      expect(screen.getByRole('navigation', { name: 'Primary' })).toBeTruthy();
-    });
-    await user.click(within(screen.getByRole('navigation', { name: 'Primary' })).getByRole('button', { name: 'Settings' }));
+    await screen.findByLabelText('Active budget');
+    await user.click(screen.getByRole('button', { name: 'Settings' }));
     await screen.findByText('Appearance');
   }
 
   it('switches presets, custom hex, and resets from Settings Appearance card', async () => {
     const user = userEvent.setup();
-    render(<App ipc={new MockIpc()} />);
+    const ipc = new MockIpc();
+    await activateMockAi(ipc);
+    render(<App ipc={ipc} />);
     await openSettings(user);
 
     const indigo = screen.getByRole('button', { name: 'Accent color Indigo' });
@@ -151,7 +152,9 @@ describe('AppearanceCard integration with App', () => {
 
   it('keeps Settings theme controls and header dark-mode toggle in sync', async () => {
     const user = userEvent.setup();
-    render(<App ipc={new MockIpc()} />);
+    const ipc = new MockIpc();
+    await activateMockAi(ipc);
+    render(<App ipc={ipc} />);
     await openSettings(user);
 
     const darkBtn = screen.getByRole('button', { name: 'Dark' });
@@ -169,18 +172,14 @@ describe('AppearanceCard integration with App', () => {
 
   it('wraps tab content in the page-enter transition container and animates dialogs', async () => {
     const user = userEvent.setup();
-    const { container } = render(<App ipc={new MockIpc()} />);
+    const ipc = new MockIpc();
+    await activateMockAi(ipc);
+    const { container } = render(<App ipc={ipc} />);
     await waitFor(() => expect(container.querySelector('.animate-page-in')).not.toBeNull());
 
-    await user.click(within(screen.getByRole('navigation', { name: 'Primary' })).getByRole('button', { name: 'Transactions' }));
-    await waitFor(() => {
-      expect(container.querySelector('.animate-page-in')?.textContent).toContain('New transaction');
-    });
-
-    await user.click(screen.getByRole('button', { name: '+ New transaction' }));
-    const dialog = await screen.findByRole('dialog');
-    expect(dialog.className).toContain('animate-modal-in');
-    expect(dialog.parentElement?.className ?? dialog.className).toBeTruthy();
+    await user.click(screen.getByTestId('header-new-transaction'));
+    await screen.findByRole('dialog');
+    await waitFor(() => expect(document.querySelector('.animate-modal-in')).not.toBeNull());
     expect(document.querySelector('.animate-backdrop-in')).not.toBeNull();
   });
 });

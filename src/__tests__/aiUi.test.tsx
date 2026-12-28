@@ -5,6 +5,7 @@ import { App } from '../App';
 import { AiReviewPage } from '../components/AiReviewPage';
 import { AiSettingsPage } from '../components/ai/AiSettingsPage';
 import { MockIpc } from '../lib/ipc';
+import { activateMockAi, openMoreTool } from './testUtils';
 
 async function seedAccountAndTxns(ipc: MockIpc, payees: string[]) {
   const budgets = await ipc.listBudgets();
@@ -44,17 +45,17 @@ async function configureCloudRoute(ipc: MockIpc) {
 }
 
 describe('AiSettingsPage UI', () => {
-  it('toggles master switch, keeps API key write-only, tests connection with AI off, and previews egress safely', async () => {
+  it('enforces always-on AI, keeps API key write-only, tests connection, and previews egress safely', async () => {
     const user = userEvent.setup();
     const ipc = new MockIpc();
     const { budgetId } = await seedAccountAndTxns(ipc, ['Starbucks Coffee']);
     render(<AiSettingsPage ipc={ipc} budgetId={budgetId} />);
 
-    const masterSwitch = (await screen.findByLabelText('Master AI switch')) as HTMLInputElement;
-    expect(masterSwitch.checked).toBe(false);
-    await user.click(masterSwitch);
-    await waitFor(() => expect(masterSwitch.checked).toBe(true));
+    expect(screen.queryByLabelText('Master AI switch')).toBeNull();
+    expect(screen.getByText('AI always on')).toBeInTheDocument();
     expect((await ipc.aiGetSettings()).enabled).toBe(true);
+    expect((await ipc.aiGetSettings()).categorizeEnabled).toBe(true);
+    await expect(ipc.aiUpdateSettings({ enabled: false })).rejects.toMatchObject({ code: 'validation_error' });
 
     await user.type(screen.getByLabelText('Provider name'), 'OpenAI Main');
     await user.click(screen.getByRole('button', { name: 'Add provider' }));
@@ -78,9 +79,7 @@ describe('AiSettingsPage UI', () => {
     expect(document.body.textContent).not.toContain(secret);
     expect(document.body.innerHTML).not.toContain(secret);
 
-    // Turn master switch off and verify Test Connection still works.
-    await user.click(screen.getByLabelText('Master AI switch'));
-    await waitFor(() => expect(masterSwitch.checked).toBe(false));
+    // AI stays always on; Test Connection works directly against the provider.
     await user.click(within(card).getByRole('button', { name: /Test Connection/i }));
     await waitFor(() => expect(within(card).getByText('Reachable')).toBeInTheDocument(), {
       timeout: 5000,
@@ -125,22 +124,20 @@ describe('AiSettingsPage UI', () => {
 });
 
 describe('AiReviewPage UI', () => {
-  it('disables Run AI with explanation when master switch is off', async () => {
+  it('requires a routed provider with a saved credential and never disables for master switch', async () => {
     const ipc = new MockIpc();
     const { budgetId } = await seedAccountAndTxns(ipc, ['Starbucks Coffee']);
     render(<AiReviewPage ipc={ipc} budgetId={budgetId} />);
 
     const reason = await screen.findByTestId('run-ai-disabled-reason');
-    await waitFor(() => expect(reason.dataset.reason).toBe('ai-disabled'));
-    expect(reason.textContent).toMatch(/master switch is off/i);
+    await waitFor(() => expect(reason.dataset.reason).toBe('ai-unrouted'));
     expect(screen.getByRole('button', { name: /Run AI/i })).toBeDisabled();
   });
 
   it('disables Run AI when categorize route is unrouted or local-only blocks a cloud provider', async () => {
     const ipc = new MockIpc();
     const { budgetId } = await seedAccountAndTxns(ipc, ['Starbucks Coffee']);
-    await ipc.aiUpdateSettings({ enabled: true });
-    const { unmount } = render(<AiReviewPage ipc={ipc} budgetId={budgetId} />);
+        const { unmount } = render(<AiReviewPage ipc={ipc} budgetId={budgetId} />);
 
     await waitFor(() =>
       expect(screen.getByTestId('run-ai-disabled-reason').dataset.reason).toBe('ai-unrouted'),
@@ -202,16 +199,19 @@ describe('AiReviewPage UI', () => {
 });
 
 describe('App M3 navigation wiring', () => {
-  it('navigates to AI Settings and AI Review from the sidebar', async () => {
+  it('opens AI Settings and AI Review in contextual modals from the single-page shell', async () => {
     const user = userEvent.setup();
     const ipc = new MockIpc();
+    await activateMockAi(ipc);
     render(<App ipc={ipc} />);
 
-    await user.click(await screen.findByRole('button', { name: 'AI Settings' }));
-    expect(await screen.findByText('AI switches and budget cap')).toBeInTheDocument();
+    await openMoreTool(user, 'AI Settings');
+    expect(await screen.findByRole('dialog', { name: 'AI Providers, Keys & Privacy' })).toBeInTheDocument();
+    expect(await screen.findByText('Core AI and budget cap')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Close AI Providers/i }));
 
-    await user.click(screen.getByRole('button', { name: 'AI Review' }));
-    expect(await screen.findByRole('heading', { name: 'AI Review' })).toBeInTheDocument();
-    expect(screen.getByText(/Milestone M5/)).toBeInTheDocument();
+    await openMoreTool(user, 'AI Review');
+    expect(await screen.findByRole('dialog', { name: 'AI Review queue' })).toBeInTheDocument();
+    expect(await screen.findByText(/Review AI category suggestions before applying them/i)).toBeInTheDocument();
   });
 });

@@ -1,5 +1,5 @@
 import { isTauriRuntime } from './ipc';
-import type { TabId } from '../components/Sidebar';
+import type { TabId } from './tabs';
 
 export const MENU_DEDUPE_MS = 300;
 

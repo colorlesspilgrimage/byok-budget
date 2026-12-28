@@ -202,6 +202,7 @@ async fn setup_provider(h: &common::Harness, local: bool) -> String {
             base_url: Some(base_url),
             allow_private_network: None,
             context_window: None,
+            auth_mode: None,
         },
     )
     .await
@@ -323,7 +324,7 @@ async fn migration_0005_schema_and_cascades_and_chat_memos_scope() {
         .await
         .unwrap();
     seed_cats(&h).await;
-    assert_eq!(h.state.db.migration_count().await.unwrap(), 7);
+    assert_eq!(h.state.db.migration_count().await.unwrap(), 8);
     let pid = setup_provider(&h, true).await;
 
     // include_memos_chat defaults to 0 and toggles via command.
@@ -600,40 +601,17 @@ async fn budget_plan_master_switch_cap_prompt_sanitization_and_pending_only() {
         .await;
     h.bud("2026-06", "Dining", 20_000).await;
 
-    // Master switch OFF -> blocked before LLM call and no proposal persisted.
-    let gw_off = FakeBuilder {
-        structured: vec![],
-        chat: vec![],
-        always_tool: None,
-        on_stream_block: false,
-    }
-    .gateway();
-    let ctx_off = AiGatewayContext {
-        gateway_override: Some(gw_off.clone()),
-        provider_id: None,
-        is_local_override: Some(true),
-        jobs: None,
-    };
-    let err = generate_budget_plan_inner(
-        h.state.db.pool(),
-        h.state.secrets.store(),
-        &h.budget.id,
-        "2026-06",
-        None,
-        None,
-        &ctx_off,
-        CancellationToken::new(),
+    // Master switch cannot be turned off (core AI); patch is rejected.
+    let off_err = ai_update_settings_inner(
+        &h.state,
+        AiSettingsPatch {
+            enabled: Some(false),
+            ..Default::default()
+        },
     )
     .await
     .unwrap_err();
-    assert!(matches!(err, AiError::Disabled));
-    assert_eq!(gw_off.calls.load(Ordering::SeqCst), 0);
-    assert!(
-        list_ai_proposals_inner(h.state.db.pool(), &h.budget.id, None, None)
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    assert_eq!(off_err.code, "validation_error");
 
     let pid = setup_provider(&h, true).await;
     let dining = h.cat_id("Dining").await;
@@ -1362,7 +1340,7 @@ async fn tools_privacy_scoping_limits_and_simulation_no_writes() {
     .await
     .is_err());
     assert_eq!(revision(&h).await, rev_before_unknown);
-    assert_eq!(tool_specs().len(), 7);
+    assert_eq!(tool_specs().len(), 8);
 }
 
 // ---------------------------------------------------------------------------
@@ -1876,8 +1854,8 @@ async fn interactive_permit_shares_provider_semaphore_and_chat_checks_master_swi
         .unwrap();
     assert_eq!(got, 42);
 
-    // Master switch OFF blocks chat turn before calling LLM.
-    ai_update_settings_inner(
+    // Disabling AI is rejected; chat continues to run with AI always on.
+    let off_err = ai_update_settings_inner(
         &h.state,
         AiSettingsPatch {
             enabled: Some(false),
@@ -1885,10 +1863,11 @@ async fn interactive_permit_shares_provider_semaphore_and_chat_checks_master_swi
         },
     )
     .await
-    .unwrap();
+    .unwrap_err();
+    assert_eq!(off_err.code, "validation_error");
     let gw = FakeBuilder {
         structured: vec![],
-        chat: vec![],
+        chat: vec![text_out("AI is always on here")],
         always_tool: None,
         on_stream_block: false,
     }
@@ -1899,23 +1878,22 @@ async fn interactive_permit_shares_provider_semaphore_and_chat_checks_master_swi
         is_local_override: Some(true),
         jobs: None,
     };
-    let err = run_chat_turn(
+    run_chat_turn(
         h.state.db.pool(),
         h.state.secrets.store(),
         &SendChatInput {
             budget_id: h.budget.id.clone(),
             conversation_id: None,
             message: "hi".into(),
-            request_id: "r-off".into(),
+            request_id: "r-on".into(),
         },
         &ctx,
         CancellationToken::new(),
         Arc::new(|_| {}),
     )
     .await
-    .unwrap_err();
-    assert!(matches!(err, AiError::Disabled));
-    assert_eq!(gw.calls.load(Ordering::SeqCst), 0);
+    .unwrap();
+    assert!(gw.calls.load(Ordering::SeqCst) >= 1);
 }
 
 // ---------------------------------------------------------------------------

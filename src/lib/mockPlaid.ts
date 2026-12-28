@@ -121,7 +121,7 @@ export class MockPlaidService {
   private autoSyncEnabled = true;
   private syncIntervalMinutes = 240;
   private learnPfcMappings = true;
-  private autoAiOnSync = false;
+  private autoAiOnSync = true;
   private usePlaidRecurring = false;
 
   private readonly items = new Map<string, MockPlaidItemInternal>();

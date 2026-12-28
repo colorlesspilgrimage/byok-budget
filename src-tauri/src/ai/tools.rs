@@ -82,6 +82,17 @@ pub fn tool_specs() -> Vec<ToolSpec> {
             }),
         },
         ToolSpec {
+            name: "get_savings_goals".into(),
+            description: "Get savings goal progress: target, funded, remaining, percent complete, monthly needed pace, target date, and overdue status.".into(),
+            parameters: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "month": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}$" }
+                }
+            }),
+        },
+        ToolSpec {
             name: "get_upcoming_bills".into(),
             description: "Detect likely recurring weekly or monthly bills/subscriptions from local ledger history and their expected next dates.".into(),
             parameters: json!({
@@ -180,6 +191,7 @@ pub fn is_allowed_tool_name(name: &str) -> bool {
         "get_budget_summary"
             | "get_category_spending"
             | "search_transactions"
+            | "get_savings_goals"
             | "get_upcoming_bills"
             | "simulate_budget_change"
             | "propose_recategorization"
@@ -199,6 +211,7 @@ pub fn tool_label(name: &str) -> &'static str {
         "get_budget_summary" => "Reading budget summary",
         "get_category_spending" => "Analyzing category spending",
         "search_transactions" => "Searching transactions",
+        "get_savings_goals" => "Reviewing savings goals",
         "get_upcoming_bills" => "Finding upcoming bills",
         "simulate_budget_change" => "Simulating budget change",
         "propose_recategorization" => "Drafting recategorization proposal",
@@ -477,6 +490,7 @@ pub async fn execute_tool(
         "get_budget_summary" => tool_budget_summary(ctx, args).await,
         "get_category_spending" => tool_category_spending(ctx, args).await,
         "search_transactions" => tool_search_transactions(ctx, args).await,
+        "get_savings_goals" => tool_savings_goals(ctx, args).await,
         "get_upcoming_bills" => tool_upcoming_bills(ctx, args).await,
         "simulate_budget_change" => tool_simulate(ctx, args).await,
         "propose_recategorization" => tool_propose_recategorization(ctx, args).await,
@@ -1306,5 +1320,38 @@ async fn tool_propose_allocation(
         }),
         summary: format!("Created pending budget allocation proposal for {month}"),
         created_proposal: Some(proposal),
+    })
+}
+
+async fn tool_savings_goals(ctx: &ToolContext<'_>, args: &Value) -> Result<ToolOutput, AiError> {
+    let month = args
+        .get("month")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let goals =
+        crate::ledger::goals::compute_goal_views(ctx.pool, ctx.budget_id, false, month.as_deref())
+            .await
+            .map_err(|e| AiError::Config(e.to_string()))?;
+    let items: Vec<Value> = goals
+        .iter()
+        .map(|g| {
+            json!({
+                "categoryId": g.category_id,
+                "name": g.name,
+                "target": ctx.amount_str(g.target_minor),
+                "funded": ctx.amount_str(g.funded_minor),
+                "remaining": ctx.amount_str(g.remaining_minor),
+                "percentComplete": g.percent_complete,
+                "monthlyNeeded": g.monthly_needed_minor.map(|m| ctx.amount_str(m)),
+                "targetDate": g.target_date,
+                "overdue": g.overdue,
+            })
+        })
+        .collect();
+    Ok(ToolOutput {
+        model_payload: json!({ "goals": items }),
+        ui_card: None,
+        summary: format!("Loaded {} savings goal(s)", goals.len()),
+        created_proposal: None,
     })
 }

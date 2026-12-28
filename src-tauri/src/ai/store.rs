@@ -24,6 +24,7 @@ pub struct AiProviderRow {
     pub base_url: String,
     pub allow_private_network: i64,
     pub context_window: i64,
+    pub auth_mode: String,
     pub key_last4: Option<String>,
     pub capabilities_json: Option<String>,
     pub probed_at: Option<String>,
@@ -41,6 +42,7 @@ impl<'r> FromRow<'r, sqlx::sqlite::SqliteRow> for AiProviderRow {
             base_url: row.try_get("base_url")?,
             allow_private_network: row.try_get("allow_private_network")?,
             context_window: row.try_get("context_window")?,
+            auth_mode: row.try_get("auth_mode")?,
             key_last4: row.try_get("key_last4")?,
             capabilities_json: row.try_get("capabilities_json")?,
             probed_at: row.try_get("probed_at")?,
@@ -59,6 +61,7 @@ pub struct AiProviderView {
     pub base_url: String,
     pub allow_private_network: bool,
     pub context_window: i64,
+    pub auth_mode: String,
     pub has_key: bool,
     pub key_last4: Option<String>,
     pub capabilities: Option<Value>,
@@ -76,6 +79,7 @@ impl AiProviderView {
             base_url: row.base_url.clone(),
             allow_private_network: row.allow_private_network != 0,
             context_window: row.context_window,
+            auth_mode: row.auth_mode.clone(),
             has_key,
             key_last4: row.key_last4.clone(),
             capabilities: row
@@ -89,7 +93,7 @@ impl AiProviderView {
     }
 }
 
-pub const PROVIDER_COLS: &str = "id, kind, name, base_url, allow_private_network, context_window, key_last4, capabilities_json, probed_at, created_at, updated_at";
+pub const PROVIDER_COLS: &str = "id, kind, name, base_url, allow_private_network, context_window, auth_mode, key_last4, capabilities_json, probed_at, created_at, updated_at";
 
 pub async fn get_provider_row(
     pool: &SqlitePool,
@@ -145,9 +149,16 @@ struct AiSettingsRow {
 impl From<AiSettingsRow> for AiSettings {
     fn from(r: AiSettingsRow) -> Self {
         Self {
-            enabled: r.enabled != 0,
+            // Core AI: never toggleable. Stored flag is forced to 1 by migration 0008 and triggers.
+            enabled: {
+                let _ = r.enabled;
+                true
+            },
             local_only_mode: r.local_only_mode != 0,
-            categorize_enabled: r.categorize_enabled != 0,
+            categorize_enabled: {
+                let _ = r.categorize_enabled;
+                true
+            },
             auto_apply_enabled: r.auto_apply_enabled != 0,
             auto_apply_threshold: r.auto_apply_threshold,
             monthly_cost_cap_micros: r.monthly_cost_cap_micros,
@@ -169,9 +180,9 @@ pub async fn load_settings(pool: &SqlitePool) -> Result<AiSettings, sqlx::Error>
     .fetch_optional(pool)
     .await?;
     Ok(row.map(AiSettings::from).unwrap_or(AiSettings {
-        enabled: false,
+        enabled: true,
         local_only_mode: false,
-        categorize_enabled: false,
+        categorize_enabled: true,
         auto_apply_enabled: false,
         auto_apply_threshold: 0.90,
         monthly_cost_cap_micros: Some(5_000_000),
@@ -223,15 +234,16 @@ pub async fn update_settings(
     patch: AiSettingsPatch,
 ) -> Result<AiSettings, AiError> {
     let mut cur = load_settings(pool).await?;
-    if let Some(v) = patch.enabled {
-        cur.enabled = v;
+    if patch.enabled == Some(false) || patch.categorize_enabled == Some(false) {
+        return Err(AiError::Config(
+            "AI is a core feature and cannot be disabled".into(),
+        ));
     }
+    cur.enabled = true;
     if let Some(v) = patch.local_only_mode {
         cur.local_only_mode = v;
     }
-    if let Some(v) = patch.categorize_enabled {
-        cur.categorize_enabled = v;
-    }
+    cur.categorize_enabled = true;
     if let Some(v) = patch.auto_apply_enabled {
         cur.auto_apply_enabled = v;
     }
@@ -352,12 +364,8 @@ pub async fn build_gateway_for_provider(
     secrets: &dyn SecretStore,
     row: &AiProviderRow,
     model: &str,
-    enforce_master_switch: bool,
 ) -> Result<BuiltGateway, AiError> {
     let settings = load_settings(pool).await?;
-    if enforce_master_switch && !settings.enabled {
-        return Err(AiError::Disabled);
-    }
     if model.trim().is_empty() {
         return Err(AiError::Config("model name must not be empty".into()));
     }
@@ -368,7 +376,18 @@ pub async fn build_gateway_for_provider(
     )
     .await?;
     let secret_name = api_key_secret_name(&row.id);
-    let api_key = secrets.get_secret(&secret_name)?.filter(|k| !k.is_empty());
+    let mut api_key = secrets.get_secret(&secret_name)?.filter(|k| !k.is_empty());
+    if api_key.is_none() {
+        if endpoint.is_loopback {
+            // Local loopback servers (Ollama, LM Studio) accept any bearer token.
+            api_key = Some("local-llm".to_string());
+        } else {
+            return Err(AiError::Auth(
+                "AI credential missing — configure an API key or subscription token in Settings"
+                    .into(),
+            ));
+        }
+    }
 
     build_gateway_with_explicit_key(row, model, endpoint, api_key, pool)
 }
@@ -384,6 +403,7 @@ pub fn build_gateway_with_explicit_key(
     let gateway: Arc<dyn InferenceGateway> = match row.kind.as_str() {
         "openai" => Arc::new(OpenAiGateway::new(super::gateway::ProviderRuntime {
             kind: row.kind.clone(),
+            auth_mode: row.auth_mode.clone(),
             base_url: endpoint.normalized_url.clone(),
             model: model.trim().to_string(),
             api_key,
@@ -392,6 +412,7 @@ pub fn build_gateway_with_explicit_key(
         })),
         "anthropic" => Arc::new(AnthropicGateway::new(super::gateway::ProviderRuntime {
             kind: row.kind.clone(),
+            auth_mode: row.auth_mode.clone(),
             base_url: endpoint.normalized_url.clone(),
             model: model.trim().to_string(),
             api_key,
@@ -401,6 +422,7 @@ pub fn build_gateway_with_explicit_key(
         "openai_compatible" => Arc::new(
             OpenAiCompatibleGateway::new(super::gateway::ProviderRuntime {
                 kind: row.kind.clone(),
+                auth_mode: row.auth_mode.clone(),
                 base_url: endpoint.normalized_url.clone(),
                 model: model.trim().to_string(),
                 api_key,
