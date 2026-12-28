@@ -48,10 +48,6 @@ pub async fn prepare_ai_call(
     ctx: &AiGatewayContext,
 ) -> Result<PreparedCall, AiError> {
     let settings = load_settings(pool).await?;
-    if !settings.enabled {
-        return Err(AiError::Disabled);
-    }
-
     let route = resolve_route(pool, task).await?;
     if let Some(gw) = &ctx.gateway_override {
         let provider_id = ctx
@@ -96,7 +92,7 @@ pub async fn prepare_ai_call(
     let row = get_provider_row(pool, &route.provider_id)
         .await?
         .ok_or_else(|| AiError::Config(format!("provider {} not found", route.provider_id)))?;
-    let built = build_gateway_for_provider(pool, secrets, &row, &route.model, true).await?;
+    let built = build_gateway_for_provider(pool, secrets, &row, &route.model).await?;
     let scope = load_privacy_scope(pool, &row.id).await?;
     let is_local = ctx.is_local_override.unwrap_or(built.is_local);
     Ok(PreparedCall {

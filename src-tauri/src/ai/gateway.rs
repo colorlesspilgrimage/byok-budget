@@ -152,6 +152,7 @@ pub struct ProviderRuntime {
     pub base_url: String,
     pub model: String,
     pub api_key: Option<String>,
+    pub auth_mode: String,
     pub client: reqwest::Client,
     pub is_local: bool,
 }
@@ -166,6 +167,7 @@ impl std::fmt::Debug for ProviderRuntime {
                 "has_api_key",
                 &self.api_key.as_ref().is_some_and(|k| !k.is_empty()),
             )
+            .field("auth_mode", &self.auth_mode)
             .field("is_local", &self.is_local)
             .finish()
     }
@@ -313,16 +315,29 @@ pub(crate) async fn read_http_body_bounded(
 
 impl ProviderRuntime {
     pub fn apply_auth(&self, req: RequestBuilder) -> RequestBuilder {
+        let cred = self.api_key.as_deref().filter(|k| !k.is_empty());
+        if self.auth_mode == "oauth" {
+            let mut r = match self.kind.as_str() {
+                "anthropic" => req
+                    .header("anthropic-version", "2023-06-01")
+                    .header("anthropic-beta", "oauth-2025-04-20"),
+                _ => req,
+            };
+            if let Some(k) = cred {
+                r = r.bearer_auth(k);
+            }
+            return r;
+        }
         match self.kind.as_str() {
             "anthropic" => {
                 let mut r = req.header("anthropic-version", "2023-06-01");
-                if let Some(k) = self.api_key.as_deref().filter(|k| !k.is_empty()) {
+                if let Some(k) = cred {
                     r = r.header("x-api-key", k);
                 }
                 r
             }
             _ => {
-                if let Some(k) = self.api_key.as_deref().filter(|k| !k.is_empty()) {
+                if let Some(k) = cred {
                     req.bearer_auth(k)
                 } else {
                     req
@@ -532,6 +547,7 @@ mod tests {
             api_key: Some("super-secret-key-12345".into()),
             client: reqwest::Client::new(),
             is_local: true,
+            auth_mode: "api_key".into(),
         };
         assert!(!format!("{rt:?}").contains("super-secret"));
         assert!(!rt
@@ -567,6 +583,7 @@ mod tests {
             api_key: None,
             client: reqwest::Client::new(),
             is_local: true,
+            auth_mode: "api_key".into(),
         };
         let err = rt
             .post_json(&serde_json::json!({}), CancellationToken::new())

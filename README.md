@@ -2,11 +2,11 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**Local-first desktop envelope budgeting with Plaid bank sync and Bring-Your-Own-Key (BYOK) AI.**
+**Local-first desktop envelope budgeting with an always-on AI budget manager, Plaid bank sync, and Bring-Your-Own-Key (BYOK) AI.**
 
 Version **1.0.0** · Bundle ID `com.byokbudget.app` · MIT license
 
-byok-budget runs on **macOS (Apple Silicon & Intel), Windows, and Linux** as a native Tauri 2 desktop app backed by a local SQLite database. Your ledger, envelope math, CSV import, and rules all run offline on your machine — AI and bank sync are optional, off/unconnected until you opt in, and never routed through a byok-budget middleman server.
+byok-budget runs on **macOS (Apple Silicon & Intel), Windows, and Linux** as a native Tauri 2 desktop app backed by a local SQLite database. Your ledger, envelope math, CSV import, and rules all live on your machine in SQLite. **AI is a required, core part of the app** — you connect an API key, a subscription OAuth token, or a local model (Ollama / LM Studio) once at activation, and an AI budget manager lives alongside your transaction feed. AI calls never pass through a byok-budget middleman server. Plaid bank sync remains optional.
 
 - **[Download the latest stable release](https://github.com/colorlesspilgrimage/byok-budget/releases/latest)** (all releases and prereleases on the [Releases page](https://github.com/colorlesspilgrimage/byok-budget/releases))
 - **[User Guide](docs/USER_GUIDE.md)** — installation, unsigned first-launch steps, budgeting equations, Plaid & AI setup, backups, troubleshooting
@@ -27,23 +27,27 @@ byok-budget runs on **macOS (Apple Silicon & Intel), Windows, and Linux** as a n
   - **Plaid Hosted Link in your system browser** (`/link/token/get` polling — no embedded Link SDK CSP relaxation, no public webhook server or tunnel).
   - Atomic cursor-based `/transactions/sync` pagination, pending-to-posted merging, protection of user-edited fields, and `removed` tombstone review with Undo.
   - **Update Mode** for `ITEM_LOGIN_REQUIRED` (`needs_reauth`) and **14-day OAuth consent expiry** banners to avoid duplicate Items and institution Item-limit invalidation; safe Disconnect options (`keep_history` vs. undoable `delete_imported_history`).
-- **BYOK AI — off by default:**
-  - **OpenAI, Anthropic, Ollama, LM Studio, OpenRouter**, or any custom **OpenAI-compatible** endpoint; keys stored in the OS keychain, SSRF guard, capability Probe (reachable / structured output / tools / latency), and per-task model routing (`categorize`, `merchant_clean`, `budget_plan`, `chat`, `csv_map`).
+- **AI is core and always on — API key or subscription required:**
+  - A non-dismissible **AI Activation Gate** verifies an API key, a subscription OAuth token (`authMode: oauth`, sent as `Authorization: Bearer` with Anthropic OAuth headers, plus inference fallback when subscription tokens cannot list `/models`), or a local Ollama/LM Studio endpoint (local placeholder credential auto-supplied) before the workspace opens.
+  - One-click **subscription import** from local Claude Code (`~/.claude/.credentials.json`) and Codex CLI (`~/.codex/auth.json`) logins: tokens move straight into the OS secret store in Rust without ever being exposed to the webview.
+  - Activation runs a live inference probe and checks structured-output support, stores a SHA-256 credential fingerprint locally (so transient network outages do **not** lock you out of your local budget), and locks the workspace only if the credential is removed, replaced, or the secret vault is locked. SQLite triggers and settings validation prevent AI or categorization from being switched off (`ai_disabled` no longer exists).
+  - **OpenAI, Anthropic, Ollama, LM Studio, OpenRouter**, or any custom **OpenAI-compatible** endpoint; keys stored in the OS keychain, SSRF guard, capability Probe, and per-task model routing (activated provider/model fills all routing tasks by default, editable afterwards).
   - Local-only mode, per-provider privacy scopes (exclude accounts, `include_real_merchants` off by default with `MERCHANT_…` pseudonymization, memo & amount-rounding toggles), Rust redaction of emails/phones/9+ digit sequences and `Account A` aliases, and a **Data Egress Preview** modal.
   - Default **$5/month** cloud cost cap (`monthlyCostCapMicros`, loopback local models exempt) with an editable token price table and usage log.
-- **AI Review, AI Budget Plan & AI Chat:**
-  - Confidence-scored review queue with accept/reject, opt-in auto-apply above threshold (default `0.90`), and batch Undo.
-  - Deterministic trailing 3–6 month aggregates + LLM rationale + zero-sum pass in the **AI Budget Plan**, and streaming **AI Chat** with read-only tools (`get_budget_summary`, `get_category_spending`, `search_transactions`, `get_upcoming_bills`, `simulate_budget_change`).
-  - **AI proposes, you approve:** mutations arrive only as Apply/Reject proposal diff cards guarded by a revision check and recorded for Undo — never auto-applied.
-- **Goals, recurring bills & reports:** savings goals linked to envelope Available, local recurring bill detection (optional Plaid recurring enrichment off by default), Cash flow and Spending by category reports, and a removable six-month synthetic demo budget (`DEMO DATA` badge).
+- **Single-page AI-managed transaction feed + persistent Budget Agent (no sidebar pages):**
+  - The main window is a single transaction feed with inline category dropdowns, inline **Accept / Dismiss** on AI suggestions, search & filter chips (`All activity`, `Uncategorized`, `AI suggestions`), month summary cards, and an **Agent-tracked goals** strip. Plaid sync and CSV import automatically enqueue AI categorization for new uncategorized rows (proposals/suggestions are still reviewed before applying).
+  - The persistent right-hand **Budget Agent** panel combines deterministic **proactive insights** (uncategorized backlog, overspent envelopes, unassigned Ready to Assign, savings-goal progress/overdue, bills due, spending spikes — computed locally with zero tokens), quick-prompt chips, and streaming chat with read-only tools (including `get_savings_goals`).
+  - Budget grid, full ledger, accounts, banks, goals & bills, CSV import, rules, reports, AI Review, AI Settings, and Settings open as contextual modals from the header, **More tools** menu, native **Navigate** menu, or `Ctrl/Cmd+K` palette.
+  - **AI proposes, you approve:** envelope allocation and budget changes arrive only as Apply/Reject proposal diff cards guarded by a revision check and recorded for Undo — never auto-applied (auto-apply above a confidence threshold for categorization remains opt-in).
+- **Goals, recurring bills & reports:** savings goals linked to envelope Available (tracked both in the feed goal strip and by the agent via `get_savings_goals`), deterministic **AI Budget Plan** with zero-sum reconciliation, local recurring bill detection (optional Plaid recurring enrichment off by default), Cash flow and Spending by category reports, and a removable six-month synthetic demo budget (`DEMO DATA` badge).
 - **Encrypted backups & full JSON round-trip:** Argon2id + AES-256-GCM `.bbkp` backups (`BBKP0001`, minimum 12-character passphrase) covering all budgets with automatic pre-restore snapshots in `backups/`; full JSON export/import into new budgets with remapped IDs and CSV exports. Backups and exports **never include keychain secrets or Plaid `access_token`s**.
-- **Desktop polish (M6):** 5-step onboarding wizard (reopenable from Settings), `Ctrl/Cmd+K` Command Palette, `Ctrl/Cmd+N` New Transaction modal, native menus, `F1` / `Ctrl/Cmd+/` Help modal, dark mode, window-state persistence, **opt-in** minimize-to-tray background sync (`Show byok-budget` / `Sync banks now` / `Quit` tray menu), and **opt-in** OS notifications for Plaid re-auth and 14-day consent expiry (deduped at most once per item per day per issue).
+- **Desktop polish (M6):** 5-step onboarding wizard with mandatory verified AI activation on step 4 (reopenable from Settings), `Ctrl/Cmd+K` Command Palette, `Ctrl/Cmd+N` New Transaction modal, native menus, `F1` / `Ctrl/Cmd+/` Help modal, dark mode, window-state persistence, **opt-in** minimize-to-tray background sync (`Show byok-budget` / `Sync banks now` / `Quit` tray menu), and **opt-in** OS notifications for Plaid re-auth and 14-day consent expiry (deduped at most once per item per day per issue).
 - **Signed updater bundles on unsigned OS builds:** Tauri Updater with **minisign signature verification** against a pinned public key (separate from Apple/Microsoft OS code signing), explicit **Download and restart** click with a progress bar, opt-in `auto_check_updates` startup check that shows only a dismissible header pill (never auto-downloads), and `SHA256SUMS.txt` on every release. Stable-only update channel via `releases/latest/download/latest.json` (prereleases use `--prerelease --latest=false`). **Linux auto-update applies to AppImage only** — `.deb` users install new `.deb` packages manually.
 
 ## Privacy & security model
 
 - **Local data ownership:** ledger lives in local SQLite (`budget.db`, `0600` on Unix) under app data — macOS `~/Library/Application Support/com.byokbudget.app/`, Windows `%APPDATA%\com.byokbudget.app\`, Linux `~/.local/share/com.byokbudget.app/`.
-- **Secrets stay out of SQLite and the webview:** Plaid `secret`, Plaid `access_token`s, and AI API keys are held in macOS Keychain, Windows Credential Manager, or Linux Secret Service under service namespace `com.byokbudget.app` (only `last4` returned to the UI). On Linux without a Secret Service, the fallback is an Argon2id + AES-256-GCM encrypted file vault (`secrets.enc`) unlocked with a passphrase — never plaintext, and a forgotten passphrase cannot be recovered. Full-disk encryption (FileVault / BitLocker / LUKS) is recommended because the live `budget.db` itself is not SQLCipher-encrypted in v1.
+- **Secrets stay out of SQLite and the webview:** Plaid `secret`, Plaid `access_token`s, and AI API keys / OAuth tokens are held in macOS Keychain, Windows Credential Manager, or Linux Secret Service under service namespace `com.byokbudget.app` (only `last4` returned to the UI). On Linux without a Secret Service, the fallback is an Argon2id + AES-256-GCM encrypted file vault (`secrets.enc`) unlocked with a passphrase — never plaintext, and a forgotten passphrase cannot be recovered. Full-disk encryption (FileVault / BitLocker / LUKS) is recommended because the live `budget.db` itself is not SQLCipher-encrypted in v1.
 - **Direct connections only:** Plaid calls go straight from Rust to `sandbox.plaid.com` / `production.plaid.com`; AI calls go directly to your configured endpoints; network update checks only contact GitHub Releases (and never download without your click unless you click Download).
 - **Strict webview boundary:** strict CSP with no remote or `unsafe-inline` scripts, React escaping, narrow validated Tauri IPC surface, and allowlisted HTTPS external links.
 
@@ -81,7 +85,8 @@ pnpm install --frozen-lockfile
 pnpm tauri dev          # native desktop dev window (Vite dev server on :1420)
 pnpm tauri build        # production frontend + native release build + OS bundles
 
-# Optional: browser-only dev with the in-memory mock IPC bridge
+# Optional: browser-only dev with the in-memory mock IPC bridge.
+# Note: AI activation is required here too — enter any non-empty test key on the activation screen.
 pnpm dev
 ```
 

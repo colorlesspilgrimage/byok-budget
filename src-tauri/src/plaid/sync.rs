@@ -278,13 +278,8 @@ impl PlaidService {
         }
         tx.commit().await?;
 
-        // Optional explicit opt-in: enqueue AI categorization on synced uncategorized rows.
-        let auto_ai: i64 =
-            sqlx::query_scalar("SELECT auto_ai_on_sync FROM plaid_settings WHERE id = 1")
-                .fetch_one(self.pool())
-                .await
-                .unwrap_or(0);
-        if auto_ai == 1 && !new_uncategorized_ids.is_empty() {
+        // Core AI: always enqueue AI categorization on newly synced uncategorized rows.
+        if !new_uncategorized_ids.is_empty() {
             if let Some(jobs) = &self.jobs {
                 let mut by_budget: BTreeSet<String> = BTreeSet::new();
                 for bid in &budgets_touched {

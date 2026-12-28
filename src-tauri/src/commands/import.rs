@@ -32,7 +32,16 @@ pub async fn commit_csv_import_inner(
     state: &AppState,
     input: &CommitCsvImportInput,
 ) -> Result<CommitCsvImportResult, CommandError> {
-    Ok(commit_csv_import_pool(state.db.pool(), input).await?)
+    let res = commit_csv_import_pool(state.db.pool(), input).await?;
+    if res.imported_count > 0 {
+        // Core AI: automatically queue AI categorization for newly imported uncategorized rows.
+        let opts = crate::ai::categorize::CategorizeRunOptions {
+            lane: Some(crate::jobs::LANE_BACKGROUND.to_string()),
+            ..Default::default()
+        };
+        let _ = crate::jobs::enqueue_categorize_job(&state.jobs, &res.budget_id, &opts).await;
+    }
+    Ok(res)
 }
 
 pub async fn rollback_import_batch_inner(

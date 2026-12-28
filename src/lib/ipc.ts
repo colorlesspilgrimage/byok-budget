@@ -1,7 +1,9 @@
 import type {
   AcceptSuggestionsInput,
   AcceptSuggestionsResult,
+  ActivateAiProviderInput,
   AiJobRow,
+  AiReadiness,
   AiProviderView,
   AiReviewCounts,
   AiRoutingView,
@@ -26,6 +28,7 @@ import type {
   PrivacyScopeView,
   ProbeOptions,
   ProbeResult,
+  ProactiveInsight,
   UpsertProviderInput,
 } from '../types';
 import { Channel, invoke } from '@tauri-apps/api/core';
@@ -232,6 +235,10 @@ export interface IpcBridge {
 
 
   // M3: AI settings, providers, routing, privacy, jobs, suggestions, usage
+  aiGetReadiness(): Promise<AiReadiness>;
+  aiActivateProvider(input: ActivateAiProviderInput): Promise<AiReadiness>;
+  aiImportLocalSubscription(source: 'claude_code' | 'codex_cli', providerId: string): Promise<ApiKeyStatus>;
+  aiProactiveInsights(budgetId: string, month?: string | null): Promise<ProactiveInsight[]>;
   aiGetSettings(): Promise<AiSettings>;
   aiUpdateSettings(patch: AiSettingsPatch): Promise<AiSettings>;
   aiListProviders(): Promise<AiProviderView[]>;
@@ -704,6 +711,22 @@ export class TauriIpc implements IpcBridge {
     return invoke<RemoveDemoResult>('remove_demo_budgets');
   }
   // M3: AI
+  aiGetReadiness(): Promise<AiReadiness> {
+    return invoke<AiReadiness>('ai_get_readiness');
+  }
+  aiActivateProvider(input: ActivateAiProviderInput): Promise<AiReadiness> {
+    return invoke<AiReadiness>('ai_activate_provider', {
+      providerId: input.providerId,
+      model: input.model ?? null,
+      apiKey: input.apiKey ?? null,
+    });
+  }
+  aiImportLocalSubscription(source: 'claude_code' | 'codex_cli', providerId: string): Promise<ApiKeyStatus> {
+    return invoke<ApiKeyStatus>('ai_import_local_subscription', { source, providerId });
+  }
+  aiProactiveInsights(budgetId: string, month?: string | null): Promise<ProactiveInsight[]> {
+    return invoke<ProactiveInsight[]>('ai_proactive_insights', { budgetId, month: month ?? null });
+  }
   aiGetSettings(): Promise<AiSettings> {
     return invoke<AiSettings>('ai_get_settings');
   }

@@ -369,7 +369,7 @@ impl PlaidService {
         .bind(patch.sync_interval_minutes)
         .bind(patch.learn_pfc_mappings.map(i64::from))
         .bind(patch.use_plaid_recurring.map(i64::from))
-        .bind(patch.auto_ai_on_sync.map(i64::from))
+        .bind(Some(1_i64))
         .bind(now_iso())
         .execute(self.pool())
         .await?;

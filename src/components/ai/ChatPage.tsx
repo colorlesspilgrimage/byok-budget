@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState, type JSX, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type JSX, type KeyboardEvent, type ReactNode } from 'react';
 import { Plus, Send, Sparkles, Square, Trash2 } from 'lucide-react';
+import { Select } from '../ui/input';
 import type { IpcBridge } from '../../lib/ipc';
 import { formatIpcError } from '../../lib/ipc';
 import type {
@@ -28,6 +29,9 @@ export function ChatPage({
   onOpenAiSettings,
   onOpenTransactions,
   onDataChanged,
+  variant = 'page',
+  headerSlot,
+  externalPrompt,
 }: {
   ipc: IpcBridge;
   budgetId: string | null;
@@ -35,7 +39,11 @@ export function ChatPage({
   onOpenAiSettings?: () => void;
   onOpenTransactions?: () => void;
   onDataChanged?: () => void;
+  variant?: 'page' | 'panel';
+  headerSlot?: ReactNode;
+  externalPrompt?: { text: string; nonce: number } | null;
 }): JSX.Element {
+  const isPanel = variant === 'panel';
   const [conversations, setConversations] = useState<ChatConversationView[]>([]);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessageView[]>([]);
@@ -194,7 +202,11 @@ export function ChatPage({
   }
 
   async function handleSend() {
-    const text = draft.trim();
+    await sendText(draft);
+  }
+
+  async function sendText(rawText: string) {
+    const text = rawText.trim();
     if (!budgetId || !text || isStreaming) return;
 
     const requestId = `chat-${Date.now()}-${++requestCounterRef.current}`;
@@ -236,6 +248,18 @@ export function ChatPage({
         }
       });
   }
+
+  const sendTextRef = useRef(sendText);
+  sendTextRef.current = sendText;
+  const lastExternalNonceRef = useRef<number | null>(null);
+  const externalNonce = externalPrompt?.nonce ?? null;
+
+  useEffect(() => {
+    if (!externalPrompt || externalNonce === null) return;
+    if (lastExternalNonceRef.current === externalNonce) return;
+    lastExternalNonceRef.current = externalNonce;
+    void sendTextRef.current(externalPrompt.text);
+  }, [externalPrompt, externalNonce]);
 
   async function selectConversation(id: string) {
     activeConversationIdRef.current = id;
@@ -286,7 +310,8 @@ export function ChatPage({
 
   const activeConversation = conversations.find((c) => c.id === activeConversationId);
   const aiDisabledError =
-    error !== null && /ai_disabled|ai features are disabled|ai is disabled/i.test(error);
+    error !== null &&
+    /ai_disabled|ai_auth_failed|no model routed|api key|subscription token|credential|ai features are disabled/i.test(error);
 
   function onComposerKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -295,26 +320,62 @@ export function ChatPage({
     }
   }
 
+  const panelToolbar = (
+    <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1 dark:border-slate-800 dark:bg-slate-900">
+      <Select
+        aria-label="Active conversation"
+        value={activeConversationId ?? ''}
+        onChange={(e) => {
+          const val = e.target.value;
+          if (val) void selectConversation(val);
+          else startNewChat();
+        }}
+        className="h-7 min-w-0 flex-1 border-0 bg-transparent px-1 text-xs shadow-none"
+      >
+        <option value="">New conversation</option>
+        {conversations.map((c) => (
+          <option key={c.id} value={c.id}>
+            {c.title}
+          </option>
+        ))}
+      </Select>
+      <Button size="sm" variant="ghost" disabled={isStreaming} onClick={startNewChat} title="New chat">
+        <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+        New
+      </Button>
+      {onOpenAiSettings && (
+        <Button size="sm" variant="ghost" onClick={onOpenAiSettings}>
+          AI Settings
+        </Button>
+      )}
+    </div>
+  );
+
   return (
-    <div className="flex h-full min-h-[32rem] flex-col gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">AI Chat</h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            {activeConversation ? 'Conversation saved locally' : 'Start a new conversation'}
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          {onOpenTransactions && (
-            <Button size="sm" variant="ghost" onClick={onOpenTransactions}>
-              Transactions
+    <div className={isPanel ? 'flex h-full min-h-0 flex-col gap-2' : 'flex h-full min-h-[32rem] flex-col gap-4'}>
+      {isPanel ? (
+        panelToolbar
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">AI Chat</h1>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {activeConversation ? 'Conversation saved locally' : 'Start a new conversation'}
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {onOpenTransactions && (
+              <Button size="sm" variant="ghost" onClick={onOpenTransactions}>
+                Transactions
+              </Button>
+            )}
+            <Button size="sm" variant="secondary" onClick={onOpenAiSettings}>
+              AI Settings
             </Button>
-          )}
-          <Button size="sm" variant="secondary" onClick={onOpenAiSettings}>
-            AI Settings
-          </Button>
+          </div>
         </div>
-      </div>
+      )}
+      {headerSlot}
 
       {error && (
         <div
@@ -330,7 +391,8 @@ export function ChatPage({
         </div>
       )}
 
-      <div className="grid flex-1 gap-4 md:grid-cols-[16rem_1fr]">
+      <div className={isPanel ? 'flex min-h-[10rem] flex-1 flex-col' : 'grid flex-1 gap-4 md:grid-cols-[16rem_1fr]'}>
+        {!isPanel && (
         <aside
           data-testid="chat-conversation-list"
           className="flex flex-col gap-2 rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900"
@@ -372,9 +434,10 @@ export function ChatPage({
             )}
           </div>
         </aside>
+        )}
 
-        <section className="flex flex-col rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-          <div className="flex-1 space-y-4 overflow-y-auto p-4">
+        <section className={isPanel ? 'flex min-h-0 flex-1 flex-col rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900' : 'flex flex-col rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900'}>
+          <div className={isPanel ? 'flex-1 space-y-3 overflow-y-auto p-3' : 'flex-1 space-y-4 overflow-y-auto p-4'}>
             {messages.length === 0 && !isStreaming && (
               <p className="py-8 text-center text-sm text-slate-400">
                 Ask about your budget, spending, upcoming bills, or proposals. Nothing is applied

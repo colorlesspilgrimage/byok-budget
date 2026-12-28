@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { CheckCircle2, Copy, ExternalLink, Sparkles } from 'lucide-react';
+import { CheckCircle2, Copy, Sparkles } from 'lucide-react';
 import type { IpcBridge } from '../../lib/ipc';
 import { formatIpcError } from '../../lib/ipc';
 import type { AiProviderKind, Budget, ProbeResult } from '../../types';
 import { PlaidCredentialsCard } from '../plaid/PlaidCredentialsCard';
-import type { TabId } from '../Sidebar';
+import type { TabId } from '../../lib/tabs';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Input, Select } from '../ui/input';
@@ -75,7 +75,7 @@ const STEP_TITLES = [
   'Welcome & budget',
   'Starting point',
   'Plaid setup (optional)',
-  'AI / BYOK setup (optional)',
+  'AI / BYOK setup (required)',
   'Ready summary',
 ];
 
@@ -98,12 +98,12 @@ export function OnboardingWizard({
   const [demoBudget, setDemoBudget] = useState<Budget | null>(null);
 
   const [plaidReady, setPlaidReady] = useState(false);
-  const [enableAi, setEnableAi] = useState(false);
   const [presetKey, setPresetKey] = useState<AiPreset['key']>('ollama');
   const [apiKey, setApiKey] = useState('');
   const [providerId, setProviderId] = useState<string | null>(null);
   const [providerLabel, setProviderLabel] = useState<string | null>(null);
   const [aiEnabled, setAiEnabled] = useState(false);
+  const [authMode, setAuthMode] = useState<'api_key' | 'oauth'>('api_key');
   const [probe, setProbe] = useState<ProbeResult | null>(null);
   const [probeError, setProbeError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -186,33 +186,25 @@ export function OnboardingWizard({
     });
   }
 
-  async function createAiProvider(silentEnableCheck = false): Promise<string | null> {
+  async function createAiProvider(): Promise<string> {
     const created = await ipc.aiUpsertProvider({
+      id: providerId,
       kind: preset.kind,
       name: preset.providerName,
       baseUrl: preset.baseUrl,
       contextWindow: preset.contextWindow,
+      authMode,
     });
-    if (apiKey.trim() || preset.key === 'ollama' || preset.key === 'lmstudio') {
-      if (apiKey.trim()) {
-        await ipc.aiSaveApiKey(created.id, apiKey.trim());
-      }
+    const localPlaceholder =
+      !apiKey.trim() && (preset.key === 'ollama' || preset.key === 'lmstudio') ? 'local-llm' : '';
+    const keyToSave = apiKey.trim() || localPlaceholder;
+    if (keyToSave) {
+      await ipc.aiSaveApiKey(created.id, keyToSave);
     }
     setProviderId(created.id);
     setProviderLabel(`${preset.title} · ${preset.baseUrl}`);
     setApiKey('');
-
-    if (enableAi && !silentEnableCheck) {
-      await ipc.aiUpdateSettings({
-        enabled: true,
-        defaultProviderId: created.id,
-        defaultModel: preset.model,
-      });
-      setAiEnabled(true);
-    } else if (!silentEnableCheck) {
-      await ipc.aiUpdateSettings({ enabled: false });
-      setAiEnabled(false);
-    }
+    setAiEnabled(false);
     return created.id;
   }
 
@@ -225,40 +217,36 @@ export function OnboardingWizard({
   async function handleProbe() {
     setProbeError(null);
     await runAction(async () => {
-      const id = providerId ?? (await createAiProvider(true));
-      if (!id) return;
+      const id = await createAiProvider();
       const result = await ipc.aiProbeProvider(id, preset.model);
       setProbe(result);
     });
   }
 
-  async function handleSkipAi() {
-    await runAction(async () => {
-      await ipc.aiUpdateSettings({ enabled: false });
-      setAiEnabled(false);
-      setStep(5);
-    });
-  }
-
   async function handleStep4Next() {
     await runAction(async () => {
-      if (enableAi && providerId) {
-        await ipc.aiUpdateSettings({
-          enabled: true,
-          defaultProviderId: providerId,
-          defaultModel: preset.model,
-        });
-        setAiEnabled(true);
-      } else {
-        await ipc.aiUpdateSettings({ enabled: false });
-        setAiEnabled(false);
+      const id = await createAiProvider();
+      const r = await ipc.aiActivateProvider({
+        providerId: id,
+        model: preset.model,
+      });
+      if (!r.ready) {
+        throw new Error(r.reason);
       }
+      setAiEnabled(true);
+      window.dispatchEvent(new CustomEvent('byok:ai-readiness-changed'));
       setStep(5);
     });
   }
 
   async function handleFinish() {
     await runAction(async () => {
+      const r = await ipc.aiGetReadiness();
+      if (!r.ready) {
+        setStep(4);
+        setAiEnabled(false);
+        throw new Error('Verify and activate an AI provider credential before finishing setup.');
+      }
       await ipc.setAppFlag('onboarding_completed', 'true');
       const landingTab: TabId =
         source === 'csv' ? 'import' : source === 'plaid' ? 'banks' : 'budget';
@@ -300,9 +288,11 @@ export function OnboardingWizard({
               Step {step} of 5 · {STEP_TITLES[step - 1]}
             </p>
           </div>
-          <Button type="button" size="sm" variant="ghost" onClick={() => void handleSkip()} disabled={busy}>
-            Skip
-          </Button>
+          {step < 4 && (
+            <Button type="button" size="sm" variant="ghost" onClick={() => void handleSkip()} disabled={busy}>
+              Skip
+            </Button>
+          )}
         </div>
 
         <div className="grid grid-cols-5 gap-2 px-6 pt-4" aria-label={`Step ${step} of 5`}>
@@ -329,8 +319,8 @@ export function OnboardingWizard({
                 </h2>
                 <p className="text-sm text-slate-600 dark:text-slate-300">
                   byok-budget is local-first and MIT licensed. Your budget database and secrets never leave this
-                  computer unless you explicitly connect Plaid or a cloud AI provider. AI features are{' '}
-                  <strong>off by default</strong>. v1 tracks one home currency per budget.
+                  computer unless you explicitly connect Plaid or a cloud AI provider.{' '}
+                  <strong>AI is a core feature</strong> — you&apos;ll verify an API key or subscription on step 4. v1 tracks one home currency per budget.
                 </p>
               </div>
 
@@ -485,18 +475,14 @@ export function OnboardingWizard({
 
           {step === 4 && (
             <div className="space-y-4">
-              <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-                <label className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  <input
-                    type="checkbox"
-                    checked={enableAi}
-                    onChange={(e) => setEnableAi(e.target.checked)}
-                  />
-                  Enable AI features
-                </label>
-                <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
-                  AI is OFF unless you explicitly check &quot;Enable AI features&quot;. Even then, categorization and
-                  cloud data egress remain scoped by your privacy settings and cost caps.
+              <div className="rounded-xl border border-accent-200 bg-accent-50 p-4 dark:border-accent-900 dark:bg-accent-950/40">
+                <p className="text-sm font-semibold text-accent-900 dark:text-accent-100">
+                  AI is required and always on in byok-budget
+                </p>
+                <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
+                  Your transaction feed, proactive insights, and goals are managed by your AI agent. Connect an API key
+                  or subscription credential and verify it live to continue. Privacy scopes and your monthly cost cap
+                  still apply.
                 </p>
               </div>
 
@@ -510,6 +496,7 @@ export function OnboardingWizard({
                       setProviderId(null);
                       setProbe(null);
                       setProbeError(null);
+                      setAiEnabled(false);
                     }}
                     aria-pressed={presetKey === p.key}
                     className={`cursor-pointer rounded-xl border p-3 text-left ${
@@ -532,17 +519,6 @@ export function OnboardingWizard({
                       <p>
                         Install Ollama on Linux: <code className="font-mono">curl -fsSL https://ollama.com/install.sh | sh</code>
                       </p>
-                      <p>
-                        macOS / Windows: download from{' '}
-                        <a
-                          href="https://ollama.com/download"
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 text-accent-700 underline dark:text-accent-300"
-                        >
-                          https://ollama.com/download <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                        </a>
-                      </p>
                       <div className="flex flex-wrap items-center gap-2">
                         <code className="rounded bg-white px-2 py-1 font-mono dark:bg-slate-950">ollama pull llama3.1:8b</code>
                         <Button
@@ -562,7 +538,7 @@ export function OnboardingWizard({
                           <Copy className="h-3 w-3" aria-hidden="true" /> {copied ? 'Copied' : 'Copy'}
                         </Button>
                         <span className="text-slate-500">
-                          Default context window 8192 (set <code className="font-mono">OLLAMA_CONTEXT_LENGTH=32768</code> for 32k).
+                          A placeholder local token is stored automatically if you leave the key blank.
                         </span>
                       </div>
                     </>
@@ -573,30 +549,68 @@ export function OnboardingWizard({
               )}
 
               <div className="grid grid-cols-1 gap-4 rounded-xl border border-slate-200 bg-white p-4 sm:grid-cols-2 dark:border-slate-800 dark:bg-slate-900">
+                {preset.kind !== 'openai_compatible' && (
+                  <div className="sm:col-span-2">
+                    <label htmlFor="onboarding-auth-mode" className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+                      Credential type
+                    </label>
+                    <Select
+                      id="onboarding-auth-mode"
+                      value={authMode}
+                      onChange={(e) => setAuthMode(e.target.value as 'api_key' | 'oauth')}
+                    >
+                      <option value="api_key">API key</option>
+                      <option value="oauth">Subscription OAuth token</option>
+                    </Select>
+                  </div>
+                )}
                 <div className="sm:col-span-2">
                   <label htmlFor="onboarding-ai-key" className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
-                    API key {preset.kind === 'openai_compatible' ? '(optional for local loopback servers)' : '(stored in OS keychain)'}
+                    {authMode === 'oauth' ? 'Subscription OAuth token' : 'API key'}{' '}
+                    {preset.kind === 'openai_compatible'
+                      ? '(optional — local placeholder used if blank)'
+                      : '(required, stored in OS keychain)'}
                   </label>
                   <Input
                     id="onboarding-ai-key"
                     type="password"
                     value={apiKey}
                     onChange={(e) => setApiKey(e.target.value)}
-                    placeholder={preset.kind === 'openai_compatible' ? 'Leave blank for local Ollama / LM Studio' : 'sk-...'}
+                    placeholder={preset.kind === 'openai_compatible' ? 'Leave blank to use local placeholder token' : authMode === 'oauth' ? 'Paste subscription access token' : 'sk-...'}
                     autoComplete="new-password"
                   />
                 </div>
                 <div className="flex flex-wrap items-center gap-2 sm:col-span-2">
-                  <Button type="button" size="sm" onClick={() => void handleCreateProvider()} disabled={busy}>
-                    Create provider
+                  <Button type="button" size="sm" variant="secondary" onClick={() => void handleCreateProvider()} disabled={busy}>
+                    Save credential
                   </Button>
-                  <Button type="button" size="sm" variant="secondary" onClick={() => void handleProbe()} disabled={busy}>
+                  <Button type="button" size="sm" variant="ghost" onClick={() => void handleProbe()} disabled={busy}>
                     Test connection (Probe)
                   </Button>
+                  {preset.kind !== 'openai_compatible' && (
+                    <>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        disabled={busy}
+                        onClick={() =>
+                          void runAction(async () => {
+                            const id = await createAiProvider();
+                            await ipc.aiImportLocalSubscription(preset.kind === 'anthropic' ? 'claude_code' : 'codex_cli', id);
+                            setProviderId(id);
+                            setProviderLabel(`${preset.title} · subscription token imported`);
+                          })
+                        }
+                      >
+                        Import {preset.kind === 'anthropic' ? 'Claude Code' : 'Codex'} login
+                      </Button>
+                    </>
+                  )}
                   {providerLabel && (
                     <Badge variant="success">
                       <CheckCircle2 className="mr-1 h-3 w-3" aria-hidden="true" />
-                      Provider created: {preset.title}
+                      Saved
                     </Badge>
                   )}
                 </div>
@@ -607,7 +621,6 @@ export function OnboardingWizard({
                         {probe.reachable ? 'reachable' : 'not reachable'}
                       </Badge>
                       {probe.supportsStructuredOutput && <Badge variant="accent">structured output</Badge>}
-                      {probe.supportsTools && <Badge variant="accent">tools</Badge>}
                       <span className="text-slate-600 dark:text-slate-300">latency {probe.latencyMs} ms</span>
                     </div>
                     {probe.detail && <p className="text-slate-500 dark:text-slate-400">{probe.detail}</p>}
@@ -658,7 +671,7 @@ export function OnboardingWizard({
                 <div>
                   <dt className="text-xs text-slate-500">AI features</dt>
                   <dd className="font-medium text-slate-800 dark:text-slate-200">
-                    {aiEnabled && enableAi ? `Enabled (${preset.title})` : 'Off by default'}
+                    {aiEnabled ? `Verified & active (${preset.title})` : 'Required — verify on step 4 before finishing'}
                   </dd>
                 </div>
               </dl>
@@ -696,14 +709,9 @@ export function OnboardingWizard({
               </>
             )}
             {step === 4 && (
-              <>
-                <Button type="button" variant="secondary" onClick={() => void handleSkipAi()} disabled={busy}>
-                  Skip AI for now
-                </Button>
-                <Button type="button" onClick={() => void handleStep4Next()} disabled={busy}>
-                  Next
-                </Button>
-              </>
+              <Button type="button" onClick={() => void handleStep4Next()} disabled={busy}>
+                {busy ? 'Verifying…' : 'Verify & activate AI'}
+              </Button>
             )}
             {step === 5 && (
               <Button type="button" onClick={() => void handleFinish()} disabled={busy}>

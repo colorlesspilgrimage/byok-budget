@@ -11,9 +11,7 @@ use crate::ai::privacy::{
     build_categorization_prompt, load_category_prompt_entries, load_privacy_scope, AccountAliasRow,
     PrivacyScope,
 };
-use crate::ai::ssrf::{
-    is_loopback_host_literal, validate_base_url_syntax, validate_llm_base_url_with_options,
-};
+use crate::ai::ssrf::{validate_base_url_syntax, validate_llm_base_url_with_options};
 use crate::ai::store::{
     build_gateway_with_explicit_key, estimate_batch_cost_micros, get_provider_row,
     list_provider_rows, load_settings, month_non_local_spend_micros, resolve_route,
@@ -91,6 +89,8 @@ pub struct UpsertProviderInput {
     pub allow_private_network: Option<bool>,
     #[serde(default)]
     pub context_window: Option<i64>,
+    #[serde(default)]
+    pub auth_mode: Option<String>,
 }
 
 pub async fn ai_list_providers_inner(
@@ -108,6 +108,11 @@ pub async fn ai_upsert_provider_inner(
     state: &AppState,
     input: UpsertProviderInput,
 ) -> Result<AiProviderView, CommandError> {
+    if let Some(am) = &input.auth_mode {
+        if am != "api_key" && am != "oauth" {
+            return Err(AiError::Config("authMode must be api_key or oauth".into()).into());
+        }
+    }
     if !matches!(
         input.kind.as_str(),
         "openai" | "anthropic" | "openai_compatible"
@@ -150,11 +155,23 @@ pub async fn ai_upsert_provider_inner(
     };
 
     let id = existing_id.clone().unwrap_or_else(new_id);
+    let auth_mode: String = match input.auth_mode.clone() {
+        Some(m) => m,
+        None => match &existing_id {
+            Some(eid) => {
+                sqlx::query_scalar::<_, String>("SELECT auth_mode FROM ai_providers WHERE id = ?1")
+                    .bind(eid)
+                    .fetch_one(pool)
+                    .await?
+            }
+            None => "api_key".to_string(),
+        },
+    };
     if input.id.is_some() && existing_id.is_none() {
         // Insert with explicit ID (tests or deterministic setup).
         sqlx::query(
-            "INSERT INTO ai_providers (id, kind, name, base_url, allow_private_network, context_window, created_at, updated_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+            "INSERT INTO ai_providers (id, kind, name, base_url, allow_private_network, context_window, auth_mode, created_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
         )
         .bind(&id)
         .bind(&input.kind)
@@ -162,12 +179,13 @@ pub async fn ai_upsert_provider_inner(
         .bind(&normalized)
         .bind(allow_private)
         .bind(context_window)
+        .bind(&auth_mode)
         .bind(&now)
         .execute(pool)
         .await?;
     } else if existing_id.is_some() {
         sqlx::query(
-            "UPDATE ai_providers SET kind = ?2, name = ?3, base_url = ?4, allow_private_network = ?5, context_window = ?6, updated_at = ?7 WHERE id = ?1",
+            "UPDATE ai_providers SET kind = ?2, name = ?3, base_url = ?4, allow_private_network = ?5, context_window = ?6, auth_mode = ?7, updated_at = ?8 WHERE id = ?1",
         )
         .bind(&id)
         .bind(&input.kind)
@@ -175,13 +193,14 @@ pub async fn ai_upsert_provider_inner(
         .bind(&normalized)
         .bind(allow_private)
         .bind(context_window)
+        .bind(&auth_mode)
         .bind(&now)
         .execute(pool)
         .await?;
     } else {
         sqlx::query(
-            "INSERT INTO ai_providers (id, kind, name, base_url, allow_private_network, context_window, created_at, updated_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+            "INSERT INTO ai_providers (id, kind, name, base_url, allow_private_network, context_window, auth_mode, created_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
         )
         .bind(&id)
         .bind(&input.kind)
@@ -189,6 +208,7 @@ pub async fn ai_upsert_provider_inner(
         .bind(&normalized)
         .bind(allow_private)
         .bind(context_window)
+        .bind(&auth_mode)
         .bind(&now)
         .execute(pool)
         .await?;
@@ -242,35 +262,16 @@ pub async fn ai_save_api_key_inner(
     api_key: &str,
 ) -> Result<ApiKeyStatus, CommandError> {
     let pool = state.db.pool();
-    let row = get_provider_row(pool, provider_id)
+    let _row = get_provider_row(pool, provider_id)
         .await?
         .ok_or_else(|| AiError::Config("provider not found".into()))?;
     let trimmed = api_key.trim();
 
     if trimmed.is_empty() {
-        // Empty keys are allowed ONLY for loopback openai_compatible local servers.
-        let (url, _) = validate_base_url_syntax(&row.base_url)?;
-        let loopback = is_loopback_host_literal(url.host_str().unwrap_or(""));
-        if row.kind != "openai_compatible" || !loopback {
-            return Err(AiError::Config(
-                "an API key is required (empty key is only allowed for loopback OpenAI-compatible endpoints)"
-                    .into(),
-            )
-            .into());
-        }
-        state
-            .secrets
-            .store()
-            .delete_secret(&api_key_secret_name(provider_id))?;
-        sqlx::query("UPDATE ai_providers SET key_last4 = NULL, updated_at = ?1 WHERE id = ?2")
-            .bind(now_iso())
-            .bind(provider_id)
-            .execute(pool)
-            .await?;
-        return Ok(ApiKeyStatus {
-            has_key: false,
-            key_last4: None,
-        });
+        return Err(AiError::Config(
+            "an API key or subscription token is required — AI cannot be unconfigured".into(),
+        )
+        .into());
     }
 
     if trimmed.len() > 16 * 1024 {
@@ -754,10 +755,6 @@ pub async fn ai_enqueue_categorize_job_inner(
     budget_id: &str,
     options: Option<CategorizeRunOptions>,
 ) -> Result<JobRow, CommandError> {
-    let settings = load_settings(state.db.pool()).await?;
-    if !settings.enabled {
-        return Err(AiError::Disabled.into());
-    }
     let opts = options.unwrap_or_default();
     let lane = opts
         .lane
@@ -1142,4 +1139,176 @@ pub async fn ai_set_model_price(
         output_per_million_micros,
     )
     .await
+}
+
+// ---------------------------------------------------------------------------
+// Core AI readiness, activation, subscription token import, proactive insights
+// ---------------------------------------------------------------------------
+
+use crate::ai::activation::{
+    compute_ai_readiness, credential_sha256, provider_default_model, read_local_subscription_token,
+    write_activation_record, ActivationRecord, AiReadiness,
+};
+use crate::ai::insights::{compute_proactive_insights, ProactiveInsight};
+
+pub async fn ai_get_readiness_inner(state: &AppState) -> Result<AiReadiness, CommandError> {
+    Ok(compute_ai_readiness(state.db.pool(), state.secrets.store()).await?)
+}
+
+pub async fn ai_activate_provider_inner(
+    state: &AppState,
+    provider_id: &str,
+    model: Option<String>,
+    api_key: Option<String>,
+) -> Result<AiReadiness, CommandError> {
+    let pool = state.db.pool();
+    let row = get_provider_row(pool, provider_id)
+        .await?
+        .ok_or_else(|| AiError::Config("provider not found".into()))?;
+
+    if let Some(k) = api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+        ai_save_api_key_inner(state, provider_id, k).await?;
+    }
+
+    let stored = state
+        .secrets
+        .store()
+        .get_secret(&api_key_secret_name(provider_id))?
+        .filter(|k| !k.trim().is_empty())
+        .ok_or_else(|| {
+            AiError::Auth("Enter an API key or subscription token before activating".into())
+        })?;
+
+    let model = model
+        .filter(|m| !m.trim().is_empty())
+        .map(|m| m.trim().to_string())
+        .unwrap_or_else(|| provider_default_model(&row));
+
+    // Live verification: probe /models plus a tiny structured-output inference ping.
+    let probe = ai_probe_provider_inner(
+        state,
+        provider_id,
+        Some(model.clone()),
+        Some(ProbeOptions {
+            run_inference_test: true,
+            api_key: None,
+        }),
+    )
+    .await?;
+
+    if !probe.reachable {
+        return Err(if probe.detail.contains("Authentication failed") {
+            AiError::Auth(probe.detail).into()
+        } else {
+            AiError::Network(probe.detail).into()
+        });
+    }
+    if !probe.supports_structured_output {
+        return Err(AiError::Config(format!(
+            "Provider connected, but the structured-output capability test failed: {}",
+            probe.detail
+        ))
+        .into());
+    }
+
+    update_settings(
+        pool,
+        AiSettingsPatch {
+            enabled: Some(true),
+            categorize_enabled: Some(true),
+            default_provider_id: Some(Some(provider_id.to_string())),
+            default_model: Some(Some(model.clone())),
+            ..Default::default()
+        },
+    )
+    .await?;
+
+    // Route every built-in AI task to the verified provider/model by default.
+    for task in ROUTING_TASKS {
+        sqlx::query(
+            "INSERT INTO ai_routing (task, provider_id, model, updated_at) VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT(task) DO UPDATE SET provider_id = excluded.provider_id, model = excluded.model, updated_at = excluded.updated_at",
+        )
+        .bind(task)
+        .bind(provider_id)
+        .bind(&model)
+        .bind(now_iso())
+        .execute(pool)
+        .await?;
+    }
+
+    sqlx::query("UPDATE plaid_settings SET auto_ai_on_sync = 1, updated_at = ?1 WHERE id = 1")
+        .bind(now_iso())
+        .execute(pool)
+        .await?;
+
+    write_activation_record(
+        pool,
+        &ActivationRecord {
+            provider_id: provider_id.to_string(),
+            model,
+            credential_sha256: credential_sha256(&stored),
+            verified_at: now_iso(),
+        },
+    )
+    .await?;
+
+    state.jobs.wake();
+    ai_get_readiness_inner(state).await
+}
+
+pub async fn ai_import_local_subscription_inner(
+    state: &AppState,
+    source: &str,
+    provider_id: &str,
+) -> Result<ApiKeyStatus, CommandError> {
+    let source_owned = source.to_string();
+    let token = tokio::task::spawn_blocking(move || read_local_subscription_token(&source_owned))
+        .await
+        .map_err(|e| AiError::Config(format!("subscription import task failed: {e}")))??;
+    // Write straight into the secret store; the raw OAuth token never crosses into the webview.
+    ai_save_api_key_inner(state, provider_id, &token).await
+}
+
+pub async fn ai_proactive_insights_inner(
+    state: &AppState,
+    budget_id: &str,
+    month: Option<&str>,
+) -> Result<Vec<ProactiveInsight>, CommandError> {
+    Ok(compute_proactive_insights(state.db.pool(), budget_id, month).await?)
+}
+
+#[tauri::command]
+pub async fn ai_get_readiness(
+    state: tauri::State<'_, AppState>,
+) -> Result<AiReadiness, CommandError> {
+    ai_get_readiness_inner(&state).await
+}
+
+#[tauri::command]
+pub async fn ai_activate_provider(
+    provider_id: String,
+    model: Option<String>,
+    api_key: Option<String>,
+    state: tauri::State<'_, AppState>,
+) -> Result<AiReadiness, CommandError> {
+    ai_activate_provider_inner(&state, &provider_id, model, api_key).await
+}
+
+#[tauri::command]
+pub async fn ai_import_local_subscription(
+    source: String,
+    provider_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<ApiKeyStatus, CommandError> {
+    ai_import_local_subscription_inner(&state, &source, &provider_id).await
+}
+
+#[tauri::command]
+pub async fn ai_proactive_insights(
+    budget_id: String,
+    month: Option<String>,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<ProactiveInsight>, CommandError> {
+    ai_proactive_insights_inner(&state, &budget_id, month.as_deref()).await
 }

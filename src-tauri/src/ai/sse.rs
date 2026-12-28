@@ -304,6 +304,7 @@ mod tests {
             api_key: None,
             client: reqwest::Client::new(),
             is_local: true,
+            auth_mode: "api_key".into(),
         };
         let err = stream_sse_events(
             &rt,
@@ -325,6 +326,7 @@ mod tests {
             .await;
         let rt_err = ProviderRuntime {
             base_url: format!("{}/v1err", server.uri()),
+            auth_mode: "api_key".into(),
             ..rt
         };
         let err2 = stream_sse_events(

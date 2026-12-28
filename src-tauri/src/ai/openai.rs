@@ -579,6 +579,7 @@ mod stream_size_tests {
             api_key: None,
             client: reqwest::Client::new(),
             is_local: true,
+            auth_mode: "api_key".into(),
         };
         let req = ChatRequest {
             system: "sys".into(),

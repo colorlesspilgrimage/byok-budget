@@ -1,6 +1,6 @@
 # byok-budget User Guide (v1.0)
 
-**byok-budget 1.0.0** is a local-first desktop envelope budgeting app with optional **Plaid** bank sync (using your own Plaid developer credentials) and optional **BYOK (Bring Your Own Key)** AI (OpenAI, Anthropic, Ollama, LM Studio, or any OpenAI-compatible endpoint). It is licensed under the [MIT license](../LICENSE), uses bundle identifier `com.byokbudget.app`, and its product/binary name is `byok-budget`.
+**byok-budget** is a local-first desktop envelope budgeting app managed by an **always-on AI budget agent** using your own API key, AI subscription OAuth token, or local model (**BYOK** — OpenAI, Anthropic, Ollama, LM Studio, or any OpenAI-compatible endpoint). AI is a **required core feature**; **Plaid** bank sync (using your own Plaid developer credentials) is optional. It is licensed under the [MIT license](../LICENSE), uses bundle identifier `com.byokbudget.app`, and its product/binary name is `byok-budget`.
 
 Every budget number is computed by deterministic Rust code over a local SQLite database in integer cents. The full app works offline with AI turned off and without Plaid.
 
@@ -124,7 +124,7 @@ Service namespace: **`com.byokbudget.app`**.
 - **Linux without a running Secret Service:** on startup the app probes the OS keychain. If it is unavailable (for example on a minimal window-manager setup without GNOME Keyring or KWallet D-Bus service), it falls back to an **encrypted file vault**, `secrets.enc` in the app data/config directory (`0600` permissions):
   - Key derivation: **Argon2id** from your vault passphrase + random salt.
   - Encryption: **AES-256-GCM** with random nonces; entries bound to their key names. Plaintext secrets are never written to disk.
-  - Unlock: on launch while locked, open **Settings → Unlock encrypted secret vault** ("OS keychain is unavailable. Enter your vault passphrase to unlock secrets.enc."), enter your `Vault passphrase`, and click **Unlock**. Secret-dependent actions stay disabled while locked.
+  - Unlock: on launch while locked, use the **Unlock secret vault** card right inside the AI Activation Gate (or **Settings → Unlock encrypted secret vault** once unlocked) ("OS keychain is unavailable. Enter your vault passphrase to unlock secrets.enc."), enter your `Vault passphrase`, and click **Unlock**. Secret-dependent actions stay disabled while locked.
 - **Forgotten vault passphrase cannot be recovered.** There is no backdoor or reset key. Resetting the vault (see the [troubleshooting matrix](#13-troubleshooting-matrix)) permanently loses the API keys and Plaid `access_token`s inside `secrets.enc` — you must re-enter AI API keys, re-enter Plaid `secret`, and **re-link Plaid banks** (which creates new Plaid Items). Your SQLite budget data itself is unaffected.
 - Settings → **Secret Vault test** lets you verify storage under an isolated `vault:` label (max 64 chars, `[A-Za-z0-9_.-]`). Reserved namespaces such as `plaid:` and `ai:` cannot be overwritten from that test card.
 
@@ -132,11 +132,11 @@ Service namespace: **`com.byokbudget.app`**.
 
 ## 3. First launch: the onboarding wizard
 
-On a fresh database, `app_settings` has `onboarding_completed = false` by default, so the **onboarding wizard** opens automatically. Clicking **Skip** or **Finish** sets `onboarding_completed` to `"true"`. You can reopen it anytime from **Settings → Reopen onboarding guide**.
+On a fresh database, `app_settings` has `onboarding_completed = false` by default, so the **onboarding wizard** opens automatically. Clicking **Skip** (available on steps 1–3) sets `onboarding_completed` to `"true"` and closes the wizard — **but it does not bypass the AI Activation Gate**: the workspace stays locked until an AI credential is verified. Step 4 (AI) itself cannot be skipped. You can reopen onboarding anytime from **Settings → Reopen onboarding guide**.
 
 ### Step 1 — Welcome & budget
 
-- Short local-first privacy summary (data stays on your device; AI is off by default).
+- Short local-first privacy summary (data stays on your device; AI is a core always-on feature that you activate with your own key or subscription on step 4).
 - **Budget name** (default `"My Budget"`) and **Home currency**: `USD`, `CAD`, `EUR`, `GBP`, or `AUD`. **v1 tracks one home currency per budget** — multi-currency conversion is not part of v1.
 - Radio choice: **`Use current budget`** (if a budget already exists, e.g. when reopened from Settings) or **`Create a new budget`**.
 
@@ -158,49 +158,66 @@ Choose one of four cards:
 - Notes that **Hosted Link** opens in your system browser.
 - **`Continue without Plaid`** is always available — CSV import and manual entry are first-class, permanent workflows.
 
-### Step 4 — AI / BYOK setup (optional)
+### Step 4 — AI / BYOK setup (required)
 
-- **AI is OFF unless you explicitly check `"Enable AI features"`** (and even then, categorization and cloud use remain scoped by your privacy settings).
+- **AI is required and always on.** There is no master-switch checkbox and no `Skip AI for now` button.
 - Provider preset cards:
-  - **`Ollama (local, free)`** — includes the Linux install snippet `curl -fsSL https://ollama.com/install.sh | sh`, macOS/Windows download link `https://ollama.com/download`, model pull command `ollama pull llama3.1:8b` with a copy button, default base URL `http://127.0.0.1:11434/v1`, and context window `8192` (or `32768` when `OLLAMA_CONTEXT_LENGTH` is set accordingly).
+  - **`Ollama (local, free)`** — includes the Linux install snippet `curl -fsSL https://ollama.com/install.sh | sh`, model pull command `ollama pull llama3.1:8b` with a copy button, and default base URL `http://127.0.0.1:11434/v1`. If you leave the key field blank, a local placeholder token (`local-llm`) is stored automatically.
   - **`LM Studio (local)`** — base URL `http://127.0.0.1:1234/v1`.
-  - **`OpenAI`** — base URL `https://api.openai.com/v1`, model `gpt-4o-mini`.
-  - **`Anthropic`** — base URL `https://api.anthropic.com`.
+  - **`OpenAI`** — base URL `https://api.openai.com/v1`, model `gpt-4o-mini`. Supports **API key** or **Subscription OAuth token** credential type, plus **Import Codex login** from `~/.codex/auth.json`.
+  - **`Anthropic`** — base URL `https://api.anthropic.com`. Supports **API key** or **Subscription OAuth token** (`Bearer` + `anthropic-beta: oauth-2025-04-20`), plus **Import Claude Code login** from `~/.claude/.credentials.json`.
 - Buttons:
-  - **`Create provider`** — creates the provider configuration (and stores any API key in the OS keychain).
-  - **`Test connection (Probe)`** — runs a real probe against the endpoint/model and displays capability badges (**reachable**, **structured output**, **tools**) plus **latency** in ms.
-  - **`Skip AI for now`** — leaves AI off and continues.
+  - **`Save credential`** — creates/updates the provider configuration and stores the API key or OAuth token in the OS keychain (never in SQLite, and never exposed raw back to the UI).
+  - **`Test connection (Probe)`** — runs a probe against the endpoint/model and displays capability badges plus **latency** in ms.
+  - **`Verify & activate AI`** — saves the current credential, runs a live inference probe requiring structured output, configures default provider/model and all routing tasks, records the credential fingerprint, and advances to step 5 only on success. An invalid or missing credential shows an inline error and keeps you on step 4.
 
 ### Step 5 — Ready summary + Finish
 
-Reviews your choices (budget, currency, data source, Plaid and AI status). Clicking **Finish** lands you on:
-
-- `import` if you chose CSV import,
-- `banks` if you chose to connect with Plaid,
-- `budget` in all other cases.
+Reviews your choices (budget, currency, data source, Plaid and AI status — `Verified & active (...)`). Clicking **Finish** re-checks AI readiness (returning you to step 4 if not ready), sets `onboarding_completed = true`, and returns to the **single-page transaction feed + Budget Agent** (opening the **Import** or **Banks** modal automatically if you chose CSV import or Plaid).
 
 ---
 
-## 4. Pages, keyboard shortcuts, menus & command palette
+## 4. Single-page workspace, AI activation, keyboard shortcuts, menus & command palette
 
-### The 12 main pages
+### AI Activation Gate (workspace lock)
 
-The sidebar and the **Navigate** menu give access to all 12 pages (and **Go to …** commands in the palette):
+Before you can use the workspace, byok-budget requires a verified AI credential:
 
-| Page | Purpose |
+- If no provider credential has been verified — or the saved credential is cleared, changed, or locked inside an encrypted fallback vault — a **non-dismissible full-screen AI activation dialog** appears. It has no close button and `Esc` does not dismiss it.
+- You can pick a preset (**OpenAI**, **Anthropic**, **Local Ollama / LM Studio**), choose **Credential type** (`API key` or `Subscription OAuth token`), paste a token, or click **Use Claude Code login** / **Use Codex login** to import an existing local CLI subscription token directly into the secret store.
+- Clicking **Verify & activate AI** runs a real model inference check and verifies structured-output support. For OAuth subscription tokens that cannot list `/models` (HTTP 401/403 on `/models`), the probe falls back to an inference ping.
+- **Lockout model:** once activated, byok-budget stores a SHA-256 hash of the verified credential in `app_settings`. Day-to-day readiness checks are local — a temporary internet outage after activation does **not** lock you out of your local budget. Removing/replacing the credential (or locking the secret vault) immediately makes readiness `false` and brings back the gate. Global onboarding **Skip** also lands on this gate if AI is not yet activated.
+
+### Single-page layout: transaction feed + Budget Agent
+
+There is **no sidebar menu of pages**. The main screen is a single two-column workspace:
+
+**Left — AI-managed transaction feed (`FeedView`):**
+- **Envelope summary cards:** Ready to Assign, Assigned this month, Spent this month — clicking opens the **Envelope budget** modal (or AI Budget Plan).
+- **Agent-tracked goals strip:** savings goal progress bars linked to envelope Available. Click a goal card to ask your agent how it is tracking; `New goal` creates a goal inline, and `Manage goals & bills` opens the full Goals & Bills modal.
+- **Filter chips & search:** `All activity`, `Uncategorized`, `AI suggestions (N)`, payee/memo search box, and month selector, plus a **Categorize with AI** button.
+- **Date-grouped transactions:** change a row's category inline from its category `<select>` (saved immediately with Undo support), click the row to open the full `TransactionModal` (splits, rules, reconciliation), or click **Accept** / **Dismiss** right on an inline `AI suggests: …` chip. AI categorization runs automatically on new Plaid sync and CSV import rows (suggestions still require approval unless opt-in auto-apply is enabled).
+
+**Right — persistent Budget Agent (`AgentPanel`):**
+- Streaming chat with read-only tools and Apply/Reject proposal cards, conversation switcher, and **New** chat button. Quick-prompt chips send common questions with one click.
+- **Proactive insights** cards are computed deterministically in Rust with **zero model tokens** (uncategorized backlog with a one-click `Categorize now` action, overspent envelopes, unassigned Ready to Assign cash, savings-goal progress/overdue status, bills due within 7 days, and spending spikes vs. 3-month average). Clicking **Ask agent →** on an insight sends its question straight into chat.
+- The agent tracks goals via the `get_savings_goals` tool and can draft allocation proposals toward them.
+
+**Contextual modals from the header, More tools menu, Navigate menu, or Command Palette:**
+
+| Surface (open via) | Purpose |
 |---|---|
-| **Budget** | Month-by-month envelope grid: Ready to Assign, Budgeted, Activity, Available, Move Money, Hold for next month, CC payment envelopes, overspending policy |
-| **Transactions** | Filterable ledger (source filter `plaid` / `manual` / `csv`, **Bank** badge on Plaid rows), splits, categories, reconciliation flags, Undo History panel |
-| **Accounts** | On-budget and off-budget accounts, balances, reconciliation (cleared/reconciled), Plaid balance comparison banner |
-| **Banks & Sync** | Plaid credentials, Hosted Link connect, Update Mode reconnect, account mapping, Sync now, Force refresh, tombstone review, PFC mappings, Sandbox tools |
-| **Goals & Bills** | Savings goals linked to envelope categories and recurring bill/subscription detection |
-| **Import** | Four-step CSV import wizard and import batch history / rollback |
-| **Rules** | Deterministic categorization rules, priority order, dry run & apply, merchant memory |
-| **Reports** | Cash flow and Spending by category reports |
-| **AI Review** | Review AI category suggestions (confidence badges, accept/reject, opt-in auto-apply, Undo last AI batch) |
-| **AI Chat** | Streaming conversational assistant with read-only tools and click-to-apply proposal cards |
-| **AI Settings** | Master AI switch, Local-only mode, categorization toggle, cost cap, providers & Test Connection probe, model routing, privacy scopes, Data Egress Preview, model pricing & usage |
-| **Settings** | System health, vault unlock, Plaid credentials, Secret Vault test, Export & full JSON, Backup & restore, Demo data, plus Updates, tray/background sync, notifications, and Reopen onboarding guide controls |
+| **Budget** (header `Budget` or summary cards) | Month-by-month envelope grid: Ready to Assign, Budgeted, Activity, Available, Move Money, Hold, CC envelopes, AI Budget Plan, Undo History |
+| **Full transaction ledger** (`More tools` → `Full transaction ledger`) | Advanced filters (source `plaid`/`manual`/`csv`, account, clearing, review status), splits, Undo History |
+| **Accounts** (`More tools` → `Accounts`) | Accounts, balances, reconciliation, Plaid balance comparison |
+| **Banks** (header `Banks` or `Banks & Sync` navigation) | Plaid credentials, Hosted Link connect, Update Mode, mapping, Sync now, tombstones, PFC mappings |
+| **Goals & Bills** (`More tools` → `Goals & Bills` or `Goals & Bills` navigation) | Savings goals and recurring bill detection |
+| **Import** (header `Import`) | Four-step CSV import wizard and batch rollback history |
+| **Rules** (`More tools` → `Rules & merchant memory`) | Categorization rules, dry run & apply, merchant memory |
+| **Reports** (header `Reports`) | Cash flow and Spending by category reports |
+| **AI Review** (`More tools` → `AI Review`) | Batch review queue (confidence badges, accept/reject, opt-in auto-apply, Undo last AI batch) |
+| **AI Settings** (agent panel `AI Settings` or `More tools` → `AI Settings`) | Always-on status badges, Local-only mode, monthly cost cap, providers & credentials (API key or OAuth token, Test Connection, Verify & activate AI, CLI login import), model routing, privacy scopes, Data Egress Preview, pricing & usage |
+| **Settings** (header `⚙`) | System health, vault unlock, Secret Vault test, Export/JSON, Backup & restore, Demo data, Appearance, Updates, tray/notifications, Reopen onboarding guide |
 
 ### Keyboard shortcuts
 
@@ -221,7 +238,7 @@ The sidebar and the **Navigate** menu give access to all 12 pages (and **Go to �
 - **File:** **New Transaction** (`CmdOrCtrl+N`), **Import CSV…** (`CmdOrCtrl+I`), **Export Data…** (`CmdOrCtrl+E`), **Undo Last Budget Change** (`CmdOrCtrl+Shift+Z`), Close Window.
 - **Edit:** native text editing **Undo**, Redo, Cut, Copy, Paste, SelectAll (standard shortcuts inside text fields are preserved).
 - **View:** Toggle Fullscreen, Zoom In, Zoom Out, Reset Zoom, Toggle Dark Mode.
-- **Navigate:** all 12 pages.
+- **Navigate:** Budget, Transactions (feed), Accounts, Banks, Goals & Bills, Import, Rules, Reports, AI Review, AI Chat (opens the Agent panel/modal), AI Settings, Settings — mapped to feed focus or contextual modals in the single-page shell.
 - **Help:**
   - **Keyboard shortcuts & Help** (`F1` menu accelerator; `Cmd+/` / `Ctrl+/` handled by the in-app shortcut listener) — opens the in-app Help modal.
   - **Check for Updates…** — opens **Settings**' Updates card and triggers an update check.
@@ -233,15 +250,15 @@ The sidebar and the **Navigate** menu give access to all 12 pages (and **Go to �
 
 Available palette commands:
 
-- Go to any of the **12 pages** (Budget, Transactions, Accounts, Banks & Sync, Goals & Bills, Import, Rules, Reports, AI Review, AI Chat, AI Settings, Settings).
+- Go to Budget, Transactions (feed), Accounts, Banks & Sync, Goals & Bills, Import, Rules, Reports, AI Review, AI Chat (agent), AI Settings, or Settings (each maps to the feed or its contextual modal).
 - **New transaction** — global transaction modal.
 - **Sync Plaid banks now** — runs Plaid cursor sync for connected Items.
-- **Run AI categorization** — queues AI categorization (subject to the AI master switch and cost cap).
+- **Run AI categorization** — queues AI categorization (subject to cost cap and provider routing; AI itself cannot be switched off).
 - **Open AI Budget Plan** — opens the AI Budget Plan modal for the active budget (also available via the `byok:open-budget-plan` window event).
 - **Export transactions CSV** — navigates to the Settings export card.
 - **Undo last change** — runs the budget undo batch.
-- **Theme & accent (Appearance)** — open **Settings → Appearance** to choose **Light** or **Dark** mode, pick one of 10 curated accent presets (Teal default, Cyan, Blue, Indigo, Violet, Fuchsia, Rose, Orange, Amber, Emerald), or choose any **Custom hex color** with the color picker. Accent choices immediately recolor primary buttons, active sidebar items, links, focus rings, and badges across the whole app (Reports income series stays teal for semantic consistency). Both theme and accent are saved on the device (`byok-theme`, `byok-accent`), applied before first paint by `/theme-init.js` so there is no light-mode flash on launch, and respected by OS **reduce motion** settings.
-- **Motion & transitions** — pages fade/slide in on navigation, modals and the command palette pop in with spring-like easing, sidebar items animate an active accent pill and icon hover, buttons lift/press subtly, and toasts animate in. All animations are disabled automatically when `prefers-reduced-motion: reduce` is enabled.
+- **Theme & accent (Appearance)** — open **Settings → Appearance** to choose **Light** or **Dark** mode, pick one of 10 curated accent presets (Teal default, Cyan, Blue, Indigo, Violet, Fuchsia, Rose, Orange, Amber, Emerald), or choose any **Custom hex color** with the color picker. Accent choices immediately recolor primary buttons, active chips/tabs, links, focus rings, and badges across the whole app (Reports income series stays teal for semantic consistency). Both theme and accent are saved on the device (`byok-theme`, `byok-accent`), applied before first paint by `/theme-init.js` so there is no light-mode flash on launch, and respected by OS **reduce motion** settings.
+- **Motion & transitions** — feed content fades/slides in on load, modals and the command palette pop in with spring-like easing, buttons lift/press subtly, and toasts animate in. All animations are disabled automatically when `prefers-reduced-motion: reduce` is enabled.
 - **Toggle theme** — light/dark mode via the header moon/sun button (synced with Settings → Appearance) or `Cmd/Ctrl+K` → Toggle Dark Mode.
 - **Open Plaid connect** — navigates to Banks & Sync to start the Plaid bank connection flow.
 - **Check for updates** — opens Settings Updates card and checks.
@@ -407,7 +424,7 @@ Four steps, also reachable via **File → Import CSV…** (`Ctrl/Cmd+I`):
 - **Merchant memory & categorization priority:**
   1. Enabled deterministic **user rules** in priority order.
   2. User-approved **merchant memory** and **explicitly saved/learned Plaid PFC mappings** (`Plaid category (PFC) → budget category mappings` on Banks & Sync — Plaid's PFCv2 is never blindly applied without your mapping, and auto-learn only learns from your own category edits when `learn_pfc_mappings` is enabled).
-  3. Otherwise left **`Uncategorized` (`needs_review`)** for manual categorization or opt-in **AI Review**.
+  3. Otherwise left **`Uncategorized` (`needs_review`)** for manual categorization or review **AI suggestions** inline in the feed / AI Review.
 
 ---
 
@@ -535,20 +552,25 @@ Both options call **`/item/remove`** on Plaid on a best-effort basis (still proc
 
 ## 8. AI / BYOK setup, privacy & features
 
-AI is **completely optional and OFF by default**. The deterministic budget, CSV import, rules, Plaid sync, reports, and backups all work with AI never enabled.
+AI is **a required, core, always-on feature**. You must activate a working API key, subscription OAuth token, or local model endpoint to unlock the app, and neither the AI master switch nor categorization can be turned off. Database migrations and SQLite triggers force `enabled = 1` and `categorize_enabled = 1`, `aiUpdateSettings` rejects `enabled: false` / `categorizeEnabled: false` patches with a `validation_error`, and `ai_disabled` is no longer emitted. Local deterministic accounting still runs offline if your provider's network is unreachable after activation.
 
-### AI Settings switches and cost cap
+### AI Settings status and cost cap
 
-In **AI Settings → AI switches and budget cap**:
+In **AI Settings → Core AI and budget cap**:
 
-- **`Master AI switch`** (`enabled`, default **off**) — gates AI jobs. `Test Connection` probing works even while the master switch is off, so you can test a provider safely before enabling AI.
-- **`Local-only mode`** (`localOnlyMode`, default **off**) — restricts AI calls to loopback/local endpoints so no transaction data can be sent to cloud LLM providers.
-- **`Enable AI categorization`** (`categorizeEnabled`, default **off**) — allows the background categorization job.
+- **`AI always on` / `Categorization active` badges** (replacing the old master/categorization checkboxes) — AI and AI categorization are permanently enabled.
+- **`Local-only mode`** (`localOnlyMode`, default **off**) — restricts AI calls to loopback/local endpoints so no transaction data can be sent to cloud LLM providers. (With Local-only mode on, route all tasks to local providers — unrouted or cloud-routed AI Review runs remain blocked with an explanation.)
 - **Monthly cost cap:** **`Monthly cost cap (USD)`** defaults to **$5.00/month** (`monthlyCostCapMicros = 5_000_000`) for **non-local** providers. Click **Save monthly cost cap** after editing; leaving the field **empty** explicitly clears the cap (`"Monthly cost cap cleared (no cap)."`), so only do that intentionally. **Loopback/local models are exempt** from the cost cap. A progress bar shows **Month non-local spend** against the cap, and a **`Model pricing`** table lets you edit USD input/output prices per 1M tokens (used for estimates and cap accounting). **Recent AI usage** lists the last 50 calls with model, task, tokens, estimated cost, duration, and status. When the cap is reached, cloud AI calls stop with a clear banner until you raise/clear the cap, switch to local models, or wait for next month.
 
 ### Provider setup and recommended settings
 
-In **AI Settings → Providers**, choose kind **`OpenAI`**, **`Anthropic`**, or **`OpenAI-compatible (local/custom)`**, give it a name and base URL, enter the Context window and API key (stored in the OS keychain; never returned after saving), check **`Allow private network (LAN endpoints)`** only if connecting to a non-loopback machine on your LAN (the SSRF guard blocks private/link-local targets unless allowed), and click **Add provider** (`Save provider` when editing). Use **Test Connection** (per provider card) to probe a model and see badges for **Reachable**, structured output support, tool support, and latency (`ms`). In the onboarding wizard these buttons are labeled **`Create provider`** and **`Test connection (Probe)`**.
+In **AI Settings → Providers**, choose kind **`OpenAI`**, **`Anthropic`**, or **`OpenAI-compatible (local/custom)`**, give it a name and base URL, pick **Credential type** (`API key` or `Subscription OAuth token`), enter the Context window and secret (stored in the OS keychain; only `last4` returned after saving), check **`Allow private network (LAN endpoints)`** only if connecting to a non-loopback machine on your LAN, and click **Add provider** (`Save provider` when editing). Each provider card has:
+- **Test Connection** — probes reachability, structured output, tools, and latency without changing activation.
+- **Verify & activate AI** — saves a typed key/token if entered, runs the live inference + structured-output check, and sets the verified credential fingerprint for workspace access.
+- **Import Claude Code login** / **Import Codex login** — reads `~/.claude/.credentials.json` (checking token expiry) or `~/.codex/auth.json` directly in Rust and saves the OAuth access token straight into the secret store (it never crosses into JavaScript/webview memory).
+- **Clear API key** — removes the stored credential; doing so immediately revokes AI readiness and locks the workspace behind the Activation Gate.
+
+OAuth (`authMode: 'oauth'`) requests send `Authorization: Bearer <token>` (with Anthropic sending `anthropic-version: 2023-06-01` and `anthropic-beta: oauth-2025-04-20` instead of `x-api-key`). Note that subscription OAuth tokens are intended for your own subscription access — check your provider's terms of service, and note they can expire sooner than API keys.
 
 | Provider | Base URL | Model & API key | Notes |
 |---|---|---|---|
@@ -581,7 +603,7 @@ Set the provider's **Context window** field in AI Settings to match (`8192` or `
 - `chat` (AI Chat assistant)
 - `csv_map` (CSV column mapping assistance)
 
-A common cost-saving setup is a local Ollama model (or `gpt-4o-mini`) for `categorize` / `merchant_clean` and a stronger cloud model for `chat` / `budget_plan` — or keep everything on local providers with `Local-only mode` on.
+Activating a provider in the gate (or via **Verify & activate AI**) sets that provider/model as the default for all five tasks so everything works out of the box. You can then customize per-task overrides — for example a local Ollama model (or `gpt-4o-mini`) for `categorize` / `merchant_clean` and a stronger cloud model for `chat` / `budget_plan`.
 
 ### Privacy scopes and data egress
 
@@ -600,10 +622,12 @@ Configure per provider in **AI Settings → Privacy scopes & data egress**:
 
 Click **`Data Egress Preview`** (opens the **Data Egress Preview** modal) to inspect an exact preview of the prompt/payload structure and what would be sent to the selected provider **before** you trust it with data. Security safeguards also wrap bank memos in untrusted-data delimiters, give background categorization **zero tools**, and require human clicks on all mutations.
 
-### AI Review queue (`AI Review` page)
+### Inline feed suggestions and AI Review queue
 
-1. Turn on **Master AI switch** and **Enable AI categorization** in AI Settings (and configure model routing for `categorize`).
-2. Run categorization (from AI Review or the command palette **Run AI categorization**). The gateway validates structured JSON against schemas and rejects hallucinated category IDs — invalid output produces **zero** ledger writes.
+Suggestions appear **directly in the transaction feed** as `AI suggests: <Category>` chips with **Accept** and **Dismiss** buttons, and in the **AI Review** modal (for bulk selection and auto-apply). Categorization is always enabled and runs automatically on new Plaid syncs and CSV imports once a credential is activated:
+
+1. Ensure a provider with a saved credential is routed for `categorize` (automatic after activation). If `categorize` is unrouted, missing a credential, or blocked by Local-only mode, the Run button explains why (`ai-unrouted`, `ai-missing-credential`, or `ai-local-only-blocked`) — never because a master switch is off.
+2. Run categorization from the feed **Categorize with AI** button, AI Review, or the command palette **Run AI categorization**. The gateway validates structured JSON against schemas and rejects hallucinated category IDs — invalid output produces **zero** ledger writes.
 3. Review suggestions on **AI Review**:
    - Each row shows a **confidence** badge and suggested category, with an option to override the category per row.
    - Click **Accept** / **Reject** per row, or select multiple and click **Accept selected (N)** / **Reject selected** (rejected items are dismissed and excluded from future runs). Accepting can also optionally create a rule.
@@ -612,12 +636,12 @@ Click **`Data Egress Preview`** (opens the **Data Egress Preview** modal) to ins
 
 ### AI Budget Plan and AI Chat (propose, never auto-apply)
 
-- **AI Chat** (`AI Chat` page):
-  - Streams responses via Tauri's `Channel` with a cap of **8 tool-call iterations** per turn and renders native UI cards (tables, bar/line charts, budget summaries) with clickable transaction drill-downs. A single user chat message is limited to **32,000 characters**.
+- **Budget Agent (chat panel)** (persistent right column on desktop, or the `Agent` modal on narrow screens / `AI Chat` palette item):
+  - Streams responses via Tauri's `Channel` with a cap of **8 tool-call iterations** per turn and renders native UI cards (tables, bar/line charts, budget summaries) with clickable transaction drill-downs. A single user chat message is limited to **32,000 characters**. If a call fails with an auth/credential/routing error, the error alert includes an **Open AI Settings** button to fix your key/token.
   - The assistant has **read-only tools** only:
-    `get_budget_summary`, `get_category_spending`, `search_transactions`, `get_upcoming_bills`, and `simulate_budget_change` (dry-run what-if calculations).
+    `get_budget_summary`, `get_category_spending`, `search_transactions`, `get_upcoming_bills`, `get_savings_goals`, and `simulate_budget_change` (dry-run what-if calculations).
   - Any change it wants to make to your budget (recategorization, new rules, budget allocation changes) is emitted as a **proposal** rendered in an **Apply / Reject proposal card** (or diff table). Nothing writes to the ledger until you click **Apply**.
-- **AI Budget Plan** (opened from the Budget page or via command palette **Open AI Budget Plan**):
+- **AI Budget Plan** (opened from the Budget modal, envelope summary card, or command palette **Open AI Budget Plan**):
   - Rust computes deterministic trailing **3–6 month aggregates** (median/mean, fixed vs. variable hints, income volatility, current cash available) → the LLM drafts target allocations with a written rationale → Rust runs a **deterministic zero-sum reconciliation pass** → you see an **editable diff table** → click **Apply**.
   - **Safety guarantees:** `ai_proposals` apply only if the budget's data revision hasn't changed since the proposal was generated (a stale revision check stops applying against outdated balances), Apply runs inside a `Recorder` `change_batches` transaction (so every AI mutation is **undoable** from budget Undo History), and all allocation floor checks (`RTA` and `Available` rules) still apply.
 
@@ -625,10 +649,10 @@ Click **`Data Egress Preview`** (opens the **Data Egress Preview** modal) to ins
 
 ## 9. Goals, bills & reports
 
-- **Goals & Bills** (`Goals & Bills` page):
-  - **Savings goals** are linked to envelope categories: **Funded = that envelope's Available**, with remaining amount, progress %, and monthly-needed math (same-month / overdue aware). Budget money into the envelope on the Budget page to fund the goal. Goals can be archived.
+- **Goals & Bills** (feed goal strip, agent tracking, and `Goals & Bills` modal):
+  - **Savings goals** are linked to envelope categories: **Funded = that envelope's Available**, with remaining amount, progress %, and monthly-needed math (same-month / overdue aware). Budget money into the envelope to fund the goal. Your **AI agent tracks goals** via `get_savings_goals` and proactive goal insight cards (overdue goals surface as warnings); you can also create, edit, and archive goals in the Goals & Bills modal.
   - **Recurring bills**: deterministic local recurring bill/subscription detector on your local transactions (`get_recurring_bills`), switchable between **Next 30 days** and **Next 60 days**. Optional Plaid `/transactions/recurring/get` enrichment (`use_plaid_recurring`) is **off by default** — check pay-as-you-go Plaid pricing before enabling it.
-- **Reports** (`Reports` page): **Cash flow** and **Spending by category** summaries computed from your local ledger.
+- **Reports** (`Reports` header button modal): **Cash flow** and **Spending by category** summaries computed from your local ledger.
 
 ---
 
@@ -753,7 +777,7 @@ What byok-budget protects against:
   - Your configured AI provider endpoints when AI is enabled and used (local loopback when using Ollama/LM Studio).
   - GitHub Releases when checking for or downloading updates (only on explicit check unless you opt in to `auto_check_updates`, and only download when you click).
 - **Webview XSS / CSP:** strict Tauri Content Security Policy with no remote scripts and no `unsafe-inline` scripts; React escaping; narrow allowlisted IPC command surface with validation; no generic SQL/HTTP bridge; external URL opening restricted to allowlisted `https://` URLs (`plaid.com` / `*.plaid.com` for Plaid links).
-- **Prompt injection and AI data leakage:** AI off by default; per-feature toggles; local-only mode; per-provider account exclusions, merchant pseudonymization, memo/amount scopes; Rust PII redaction and Data Egress Preview; untrusted-data delimiters in prompts; zero tools on background categorization; read-only tools in chat; human click + revision check on every mutation.
+- **Prompt injection and AI data leakage:** local-only mode; monthly cost caps; credential-fingerprinted activation gate; per-provider account exclusions, merchant pseudonymization, memo/amount scopes; Rust PII redaction and Data Egress Preview; untrusted-data delimiters in prompts; zero tools on background categorization; read-only tools in chat; human click + revision check on every mutation.
 
 **Honest limitations in v1:**
 
@@ -774,7 +798,7 @@ What byok-budget protects against:
 | 6 | **Duplicate Plaid Items / duplicate bank accounts, or Schwab/Chase connection suddenly stopped after linking elsewhere** | Same bank credentials linked via `Connect a bank` more than once creates separate `item_id`s; Schwab allows one OAuth Item per user per app (new link invalidates old), and Chase can invalidate existing Items on fresh link with different account selections. | Keep **one Item per institution**. Use **`Reconnect (Update Mode)`** for future re-auth. If duplicates already exist on **Banks & Sync**: verify which Item is `active` and linked to your desired accounts (use `Map accounts` → **`Link to existing account`** to consolidate onto one set of local accounts), then **`Disconnect`** the redundant Item choosing `Keep local transaction history` (or `Also delete imported Plaid transactions` on the *newly duplicated* stream only after confirming which rows it imported — deletion is undoable). Check institution masks/types so you never run two Plaid Items into the same budget category stream. |
 | 7 | **AI categorization fails with schema / JSON parse / invalid category errors on Ollama or LM Studio** | Small local model or prompt truncation (default Ollama context window too small) breaks structured output. | 1) Start Ollama with an explicit larger context: `OLLAMA_CONTEXT_LENGTH=8192 ollama serve` (or `32768`) and set the provider **Context window** to match (`8192`/`32768`). 2) Switch to `llama3.1:8b` or `qwen2.5:7b` (or a larger `14b` model — bigger models follow JSON schemas and tools much more reliably). 3) In AI Settings click **Test Connection** on the provider and check the **Reachable**, structured output, and tools badges — pick a model that reports structured output support. 4) Keep batches small and disable auto-apply while reviewing in AI Review. |
 | 8 | **Local AI provider "unreachable" / connection refused on Probe** | Ollama server not running, LM Studio Local Server not started, wrong port, or non-loopback LAN address blocked by SSRF guard. | For Ollama: run `ollama serve` (or open the Ollama app) and verify `ollama list` shows your model (pull with `ollama pull llama3.1:8b`); base URL must be `http://127.0.0.1:11434/v1` (with `/v1` for OpenAI-compatible kind). For LM Studio: open Developer / Local Server and **Start Server** on port `1234`; base URL `http://127.0.0.1:1234/v1`. If connecting to another machine on your LAN instead of loopback, check **`Allow private network (LAN endpoints)`** on the provider and verify firewall rules. |
-| 9 | **AI cost cap banner appears / background cloud AI calls stop running** | Estimated non-local monthly spend reached the monthly cost cap (default **$5/month**). Loopback models are exempt. | In **AI Settings → AI switches and budget cap**, raise **`Monthly cost cap (USD)`** and save (or switch **Model routing** for `categorize` / `merchant_clean` to a local Ollama or LM Studio model, which does not count against the cap). You can also leave the cap field empty and save to remove the cap entirely (only if you accept uncapped billing on your API key). Otherwise wait for the next calendar month's reset, or turn off **Enable AI categorization**. Verify **Recent AI usage** and edit **`Model pricing`** rates if a custom provider's pricing was overestimated. |
+| 9 | **AI cost cap banner appears / background cloud AI calls stop running** | Estimated non-local monthly spend reached the monthly cost cap (default **$5/month**). Loopback models are exempt. | In **AI Settings → Core AI and budget cap**, raise **`Monthly cost cap (USD)`** and save (or switch **Model routing** for `categorize` / `merchant_clean` to a local Ollama or LM Studio model, which does not count against the cap). You can also leave the cap field empty and save to remove the cap entirely (only if you accept uncapped billing on your API key). Otherwise wait for the next calendar month's reset or switch routing to a local model — AI cannot be switched off. AI Settings card title is now **Core AI and budget cap**. Verify **Recent AI usage** and edit **`Model pricing`** rates if a custom provider's pricing was overestimated. |
 | 10 | **"Budget out of balance" feeling / imported bank rows sit in Uncategorized / bank balance differs from budget** | Imported Plaid/CSV rows are **not** given budgeted money automatically — budgeting assigns *your cash* from Ready to Assign, it doesn't come from bank transactions. Uncategorized non-transfer on-budget rows are normalized into the built-in **`Uncategorized`** expense category so every dollar stays inside the equations. | 1) Categorize Uncategorized rows (Rules dry run/apply, bulk category edit, or AI Review). 2) Look at **Ready to Assign** and budget that cash into your envelopes (and into credit-card payment envelopes for statement/card balances — pre-existing CC opening debt needs explicit budgeting into the CC payment envelope). 3) If envelopes are overspent (negative Available), use Move Money to cover them or let your overspending policy handle month rollover (`subtract-from-next-month-to-budget` deducts from next month's RTA). 4) If local account balance ≠ bank balance, run **Reconcile** on Accounts against the statement ending balance to find uncleared/missing rows — Plaid's `plaid_balance_current_minor` is informational only. Master identity `RTA + Σ Available + Held = Cash` always holds. |
 | 11 | **macOS Gatekeeper blocks app ("cannot be opened" / "damaged") or re-blocks after an in-app update** | No Apple Developer ID signature; macOS re-applies quarantine (`com.apple.quarantine`) to updated/replaced app bundles. | Verify SHA-256 checksum first. Right-click `byok-budget.app` → **Open** → **Open**, or **System Settings → Privacy & Security → Open Anyway**. If macOS still refuses (especially after an update), quit the app completely and run `xattr -cr /Applications/byok-budget.app` (adjust path if not in `/Applications`), then right-click → **Open**. Always install by copying the `.app` from the DMG into `/Applications` before running/updating. |
 | 12 | **Windows SmartScreen blocks the installer or app ("Windows protected your PC")** | Installer is unsigned with an Authenticode certificate. | Verify SHA-256 hash against `SHA256SUMS.txt`, then click **More info** → **Run anyway**. Note that updates are still protected by Tauri minisign signatures; SmartScreen reputation warnings are separate from update integrity. |

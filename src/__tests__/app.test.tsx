@@ -3,18 +3,20 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { MockIpc } from '../lib/ipc';
+import { activateMockAi, openMoreTool } from './testUtils';
 
 describe('App budget selector and shell', () => {
   it('renders active budget and currency badge, switches budgets, and toggles theme', async () => {
     const user = userEvent.setup();
     const ipc = new MockIpc();
+    await activateMockAi(ipc);
     render(<App ipc={ipc} />);
 
     const selector = await screen.findByLabelText('Active budget');
     expect(await screen.findByRole('option', { name: 'Personal' })).toBeInTheDocument();
     expect(screen.getByText('USD', { selector: 'span' })).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: /New budget/i }));
+    await openMoreTool(user, 'New budget');
     await user.type(await screen.findByLabelText('Budget name'), 'Household');
     await user.selectOptions(screen.getByLabelText('Currency'), 'EUR');
     await user.click(screen.getByRole('button', { name: /Create budget/i }));
@@ -38,9 +40,10 @@ describe('App budget selector and shell', () => {
     expect(document.documentElement.classList.contains('dark')).toBe(false);
   });
 
-  it('navigates across real M1 budget, ledger, and report tabs without placeholders', async () => {
+  it('renders the single-page transaction feed and opens budget, ledger, accounts, and report modals', async () => {
     const user = userEvent.setup();
     const ipc = new MockIpc();
+    await activateMockAi(ipc);
     await ipc.createAccount({
       budgetId: 'mock-budget-personal',
       type: 'checking',
@@ -51,12 +54,20 @@ describe('App budget selector and shell', () => {
     render(<App ipc={ipc} />);
     await screen.findByLabelText('Active budget');
 
-    await user.click(screen.getByRole('button', { name: 'Transactions' }));
-    expect(await screen.findByRole('button', { name: /New transaction/i })).toBeInTheDocument();
-    expect(screen.queryByText(/Arrives in Milestone/i)).not.toBeInTheDocument();
+    // Single-page feed is the default main surface; there is no sidebar navigation landmark.
+    expect(screen.queryByRole('navigation', { name: 'Primary' })).toBeNull();
+    expect(await screen.findByRole('region', { name: 'Savings goals' })).toBeInTheDocument();
+    expect(screen.getByTestId('agent-panel')).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: 'Accounts' }));
+    await openMoreTool(user, 'Full transaction ledger');
+    expect(await screen.findByRole('dialog', { name: 'Transaction ledger' })).toBeInTheDocument();
+    expect((await screen.findAllByRole('button', { name: /New transaction/i })).length).toBeGreaterThan(0);
+    await user.click(screen.getByRole('button', { name: /Close Transaction ledger/i }));
+
+    await openMoreTool(user, 'Accounts');
+    expect(await screen.findByRole('dialog', { name: 'Accounts' })).toBeInTheDocument();
     expect((await screen.findAllByText('Checking')).length).toBeGreaterThan(0);
+    await user.click(screen.getByRole('button', { name: /Close Accounts/i }));
 
     await user.click(screen.getByRole('button', { name: 'Reports' }));
     expect(await screen.findByRole('img', { name: /Cash flow/i })).toBeInTheDocument();

@@ -2,6 +2,9 @@ import type {
   AcceptSuggestionsInput,
   AcceptSuggestionsResult,
   AiJobRow,
+  AiReadiness,
+  ProactiveInsight,
+  ActivateAiProviderInput,
   AiProviderView,
   AiReviewCounts,
   AiRoutingView,
@@ -2337,6 +2340,78 @@ export class MockIpc implements IpcBridge, MockAiHost {
     return id;
   }
 
+  aiGetReadiness(): Promise<AiReadiness> { return this.ai.aiGetReadiness(); }
+  aiActivateProvider(input: ActivateAiProviderInput): Promise<AiReadiness> { return this.ai.aiActivateProvider(input); }
+  aiImportLocalSubscription(source: 'claude_code' | 'codex_cli', providerId: string): Promise<ApiKeyStatus> { return this.ai.aiImportLocalSubscription(source, providerId); }
+  async aiProactiveInsights(budgetId: string, month?: string | null): Promise<ProactiveInsight[]> {
+    const ym = month || todayIsoDate().slice(0, 7);
+    const out: ProactiveInsight[] = [];
+    const s = this.getState(budgetId);
+    const uncat = s.txns.filter((x) => !x.categoryId && !x.transferPairId && x.isOpeningBalance === 0 && !x.sourceDeletedAt).length;
+    if (uncat > 0) {
+      out.push({
+        id: 'uncategorized-backlog',
+        kind: 'review',
+        severity: 'warning',
+        title: `${uncat} transaction${uncat === 1 ? '' : 's'} need categorizing`,
+        body: 'I can draft AI category suggestions for your review — nothing is applied without your approval.',
+        metricLabel: `${uncat} uncategorized`,
+        actionKind: 'categorize',
+        prompt: null,
+      });
+    }
+    const m = computeMonthSummary(s, this.getBudget(budgetId), ym);
+    const overspent = m.categories.filter((c) => c.availableMinor < 0);
+    if (overspent.length > 0) {
+      out.push({
+        id: 'overspent-envelopes',
+        kind: 'budget',
+        severity: 'warning',
+        title: `${overspent.length} envelope${overspent.length === 1 ? '' : 's'} overspent`,
+        body: `${overspent.map((c) => c.name).slice(0, 3).join(', ')} are over budget this month. Ask me to rebalance from less-used envelopes.`,
+        metricLabel: null,
+        actionKind: 'ask',
+        prompt: 'Which envelopes are overspent this month and how should I cover them? Draft a budget allocation proposal.',
+      });
+    } else if (m.rtaMinor >= 5000) {
+      out.push({
+        id: 'unallocated-rta',
+        kind: 'budget',
+        severity: 'info',
+        title: `$${(m.rtaMinor / 100).toFixed(2)} Ready to Assign`,
+        body: 'Unassigned cash could be working harder toward your savings goals or upcoming bills.',
+        metricLabel: 'Unallocated',
+        actionKind: 'ask',
+        prompt: 'How should I allocate my remaining Ready to Assign cash across envelopes and goals? Draft a proposal.',
+      });
+    }
+    const goals = await this.getSavingsGoals(budgetId, false, ym);
+    for (const g of goals.slice(0, 2)) {
+      out.push({
+        id: `goal-${g.id}`,
+        kind: 'goal',
+        severity: g.overdue ? 'warning' : g.percentComplete >= 100 ? 'positive' : 'info',
+        title: g.percentComplete >= 100 ? `Goal reached: ${g.name}` : `${g.name} goal: ${g.percentComplete}%`,
+        body: `$${(g.fundedMinor / 100).toFixed(2)} funded of $${(g.targetMinor / 100).toFixed(2)}. $${(g.remainingMinor / 100).toFixed(2)} remaining.`,
+        metricLabel: `${g.percentComplete}%`,
+        actionKind: 'ask',
+        prompt: `How is my ${g.name} goal tracking, and how should I adjust this month's allocation to stay on pace?`,
+      });
+    }
+    if (out.length === 0) {
+      out.push({
+        id: 'welcome-snapshot',
+        kind: 'briefing',
+        severity: 'info',
+        title: 'Your AI-managed budget is ready',
+        body: 'Ask about cash flow, goals, or spending — or have me draft allocation and category updates for your approval.',
+        metricLabel: null,
+        actionKind: 'ask',
+        prompt: 'Give me a concise snapshot of my financial health this month, including goals and upcoming bills.',
+      });
+    }
+    return out.slice(0, 5);
+  }
   aiGetSettings(): Promise<AiSettings> { return this.ai.aiGetSettings(); }
   aiUpdateSettings(patch: AiSettingsPatch): Promise<AiSettings> { return this.ai.aiUpdateSettings(patch); }
   aiListProviders(): Promise<AiProviderView[]> { return this.ai.aiListProviders(); }
@@ -2541,7 +2616,6 @@ export class MockIpc implements IpcBridge, MockAiHost {
 
   async aiGenerateBudgetPlan(input: GenerateBudgetPlanInput): Promise<BudgetPlanPreview> {
     const settings = await this.aiGetSettings();
-    if (!settings.enabled) throw new MockIpcError('ai_disabled', 'AI features are disabled');
     const ym = toMonthYm(input.month);
     validateYm(ym);
     const reserve = Math.max(0, Math.trunc(input.reserveMinor ?? 0));
@@ -2838,11 +2912,6 @@ export class MockIpc implements IpcBridge, MockAiHost {
   }
 
   async aiChatSend(input: SendChatInput, onEvent: (ev: ChatEvent) => void): Promise<void> {
-    const settings = await this.aiGetSettings();
-    if (!settings.enabled) {
-      onEvent({ type: 'error', requestId: input.requestId, message: 'AI features are disabled' });
-      return;
-    }
     const message = input.message.trim();
     if (!message) return;
     const budgetId = input.budgetId;
@@ -2890,6 +2959,17 @@ export class MockIpc implements IpcBridge, MockAiHost {
     };
 
     // Scripted deterministic tool use for realistic mock interactions and tests.
+    if (lower.includes('simulate auth failure')) {
+      await delay(10);
+      if (!isCancelled()) {
+        onEvent({
+          type: 'error',
+          requestId: input.requestId,
+          message: 'ai_auth_failed: Invalid API key or subscription token (HTTP 401). Update your credential in AI Settings.',
+        });
+      }
+      return;
+    }
     if (lower.includes('execute_sql') || lower.includes('drop table')) {
       trace.push({ name: 'execute_sql', summary: "Blocked non-allowlisted tool 'execute_sql'", status: 'blocked' });
       reply = 'I cannot run SQL or arbitrary code. I can read budget summaries, spending, and transactions using safe read-only tools.';
@@ -2962,6 +3042,16 @@ export class MockIpc implements IpcBridge, MockAiHost {
         });
         reply = 'There are no uncategorized expense transactions right now to propose recategorizing.';
       }
+    } else if (lower.includes('goal')) {
+      const goals = await this.getSavingsGoals(budgetId, false, null);
+      await runTool('get_savings_goals', 'Reviewing savings goals', () => ({
+        summary: `Loaded ${goals.length} savings goal(s)`,
+        card: null,
+        modelSummary: `${goals.length} goals`,
+      }));
+      reply = goals.length
+        ? `Here's where your savings goals stand:\n\n${goals.map((g) => `- ${g.name}: ${g.percentComplete}% ($${(g.fundedMinor / 100).toFixed(2)} of $${(g.targetMinor / 100).toFixed(2)})`).join('\n')}\n\nAsk me to draft an allocation proposal if you want to put more Ready to Assign cash toward a goal.`
+        : 'You have no active savings goals yet. Create one from the Goals strip above and I will track its funding pace.';
     } else if (lower.includes('bill') || lower.includes('subscription') || lower.includes('upcoming')) {
       const bills = this.m4SimulatedBills(budgetId);
       await runTool('get_upcoming_bills', 'Finding upcoming bills', () => ({

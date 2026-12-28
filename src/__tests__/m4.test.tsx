@@ -42,9 +42,10 @@ function sumAmountInputs(container: HTMLElement): number {
 }
 
 describe('BudgetPlanModal', () => {
-  it('returns null when closed and shows AI disabled alert when master switch is off', async () => {
+  it('returns null when closed and rejects master-switch-off patches while planning stays available', async () => {
     const user = userEvent.setup();
-    const { ipc, budgetId } = await seedBudget({ aiEnabled: false });
+    const { ipc, budgetId } = await seedBudget();
+    await expect(ipc.aiUpdateSettings({ enabled: false })).rejects.toMatchObject({ code: 'validation_error' });
     const onClose = vi.fn();
     const { rerender } = render(
       <BudgetPlanModal
@@ -66,16 +67,13 @@ describe('BudgetPlanModal', () => {
         onClose={onClose}
       />,
     );
-    const dialog = screen.getByTestId('budget-plan-modal');
+    screen.getByTestId('budget-plan-modal');
     expect(screen.getByLabelText('Plan month')).toHaveValue(MONTH);
     expect(screen.getByLabelText('Reserve in Ready to Assign')).toHaveValue('0.00');
     expect(screen.getByLabelText('Priorities or preferences')).toBeInTheDocument();
 
     await user.click(screen.getByTestId('budget-plan-generate'));
-    const alert = await screen.findByRole('alert');
-    expect(alert.textContent).toMatch(/AI features are disabled|ai_disabled/i);
-    expect(within(dialog).queryByTestId('budget-plan-apply')).toBeNull();
-    expect(await ipc.aiListProposals(budgetId)).toHaveLength(0);
+    expect(await screen.findByTestId('budget-plan-apply')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Close' }));
     expect(onClose).toHaveBeenCalledTimes(1);
@@ -523,15 +521,15 @@ describe('ChatPage', () => {
     expect(msgs.some((m) => m.role === 'assistant')).toBe(true);
   });
 
-  it('shows an Open AI Settings action when chat fails because AI is disabled', async () => {
+  it('shows an Open AI Settings action when chat fails because of a credential/auth error', async () => {
     const user = userEvent.setup();
-    const { ipc, budgetId } = await seedBudget({ aiEnabled: false });
+    const { ipc, budgetId } = await seedBudget();
     const onOpenAiSettings = vi.fn();
     render(<ChatPage ipc={ipc} budgetId={budgetId} onOpenAiSettings={onOpenAiSettings} />);
 
-    await sendMessage(user, 'How is my budget?');
+    await sendMessage(user, 'simulate auth failure');
     const alert = await screen.findByRole('alert');
-    expect(alert).toHaveTextContent('AI features are disabled');
+    expect(alert).toHaveTextContent(/Invalid API key|ai_auth_failed/i);
     await user.click(screen.getByRole('button', { name: 'Open AI Settings' }));
     expect(onOpenAiSettings).toHaveBeenCalledTimes(1);
   });

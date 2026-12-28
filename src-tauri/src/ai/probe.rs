@@ -49,6 +49,35 @@ where
             models_found.dedup();
         }
         Ok(Ok((status, _, _detail))) if matches!(status, 401 | 403) => {
+            // Subscription OAuth tokens can be scoped for inference only (no /models permission).
+            // When an inference ping is requested, verify with a real call before declaring auth failure.
+            if run_inference_test {
+                return match ping().await {
+                    Ok(()) => ProbeResult {
+                        reachable: true,
+                        models_found: Vec::new(),
+                        supports_structured_output: true,
+                        supports_tools: true,
+                        supports_vision: false,
+                        latency_ms: start.elapsed().as_millis() as u64,
+                        detail: format!(
+                            "/models restricted (HTTP {status}); structured-output inference ping passed."
+                        ),
+                    },
+                    Err(e) => ProbeResult {
+                        reachable: false,
+                        models_found: Vec::new(),
+                        supports_structured_output: false,
+                        supports_tools: false,
+                        supports_vision: false,
+                        latency_ms: start.elapsed().as_millis() as u64,
+                        detail: format!(
+                            "Authentication failed (HTTP {status} on /models; inference test: {}). Check the API key or subscription token.",
+                            rt.sanitize_error_text(&e.to_string(), 140)
+                        ),
+                    },
+                };
+            }
             return ProbeResult {
                 reachable: false,
                 models_found: Vec::new(),
@@ -56,7 +85,9 @@ where
                 supports_tools: false,
                 supports_vision: false,
                 latency_ms: start.elapsed().as_millis() as u64,
-                detail: format!("Authentication failed (HTTP {status}). Check the saved API key."),
+                detail: format!(
+                    "Authentication failed (HTTP {status}). Check the saved API key or token."
+                ),
             };
         }
         Ok(Ok((status, _, detail))) => {

@@ -574,16 +574,13 @@ async fn execute_job(
             let mut payload: Value =
                 serde_json::from_str(&job.payload_json).unwrap_or_else(|_| json!({}));
             let settings = load_settings(&inner.pool).await?;
-            if !settings.enabled {
-                return Err(AiError::Disabled);
-            }
 
             let target = resolve_categorize_target(&inner.pool).await?;
             let (provider_id, model, kind, is_local) = match target {
                 Some(t) => t,
                 None if inner.gateway_override.is_some() => {
                     let prow = sqlx::query_as::<_, AiProviderRow>(
-                        "SELECT id, kind, name, base_url, allow_private_network, context_window, key_last4, capabilities_json, probed_at, created_at, updated_at FROM ai_providers ORDER BY created_at ASC LIMIT 1",
+                        "SELECT id, kind, name, base_url, allow_private_network, context_window, auth_mode, key_last4, capabilities_json, probed_at, created_at, updated_at FROM ai_providers ORDER BY created_at ASC LIMIT 1",
                     )
                     .fetch_optional(&inner.pool)
                     .await?;

@@ -756,6 +756,7 @@ export interface AiProviderView {
   baseUrl: string;
   allowPrivateNetwork: boolean;
   contextWindow: number;
+  authMode: AiAuthMode;
   hasKey: boolean;
   keyLast4: string | null;
   capabilities: Record<string, unknown> | null;
@@ -764,6 +765,8 @@ export interface AiProviderView {
   updatedAt: string;
 }
 
+export type AiAuthMode = 'api_key' | 'oauth';
+
 export interface UpsertProviderInput {
   id?: string | null;
   kind: AiProviderKind;
@@ -771,6 +774,39 @@ export interface UpsertProviderInput {
   baseUrl?: string | null;
   allowPrivateNetwork?: boolean | null;
   contextWindow?: number | null;
+  authMode?: AiAuthMode;
+}
+
+export interface AiReadiness {
+  ready: boolean;
+  hasCredential: boolean;
+  activated: boolean;
+  vaultLocked: boolean;
+  providerId: string | null;
+  providerName: string | null;
+  providerKind: string | null;
+  authMode: AiAuthMode | string;
+  model: string | null;
+  keyLast4: string | null;
+  lastVerifiedAt: string | null;
+  reason: string;
+}
+
+export interface ProactiveInsight {
+  id: string;
+  kind: 'goal' | 'spending' | 'bills' | 'review' | 'budget' | 'briefing' | string;
+  severity: 'warning' | 'positive' | 'info' | string;
+  title: string;
+  body: string;
+  metricLabel: string | null;
+  actionKind: 'ask' | 'categorize' | string;
+  prompt: string | null;
+}
+
+export interface ActivateAiProviderInput {
+  providerId: string;
+  model?: string | null;
+  apiKey?: string | null;
 }
 
 export interface ApiKeyStatus {

@@ -55,6 +55,7 @@ async fn make_runtime(
         api_key: key.map(str::to_string),
         client,
         is_local: ep.is_local,
+        auth_mode: "api_key".into(),
     }
 }
 
@@ -85,6 +86,7 @@ async fn setup_loopback_provider(h: &mut common::Harness, base_url: &str, model:
             base_url: Some(base_url.to_string()),
             allow_private_network: None,
             context_window: None,
+            auth_mode: None,
         },
     )
     .await
@@ -109,14 +111,15 @@ async fn setup_loopback_provider(h: &mut common::Harness, base_url: &str, model:
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn migration_five_applied_and_ai_defaults_off() {
+async fn core_ai_migration_applied_and_ai_always_on() {
     let h = common::Harness::new("subtract-from-next-month-to-budget")
         .await
         .unwrap();
     let count = h.state.db.migration_count().await.unwrap();
-    assert_eq!(count, 7);
+    assert_eq!(count, 8);
     let s = ai_get_settings_inner(&h.state).await.unwrap();
-    assert!(!s.enabled);
+    assert!(s.enabled);
+    assert!(s.categorize_enabled);
     assert!(!s.local_only_mode);
     assert!(!s.auto_apply_enabled);
     assert!((s.auto_apply_threshold - 0.90).abs() < 1e-9);
@@ -124,11 +127,27 @@ async fn migration_five_applied_and_ai_defaults_off() {
     assert_eq!(s.default_max_concurrency_cloud, 3);
     assert_eq!(s.default_max_concurrency_local, 1);
 
-    // Master switch off blocks job enqueue.
-    let err = ai_enqueue_categorize_job_inner(&h.state, &h.budget.id, None)
+    // Master/categorization switches cannot be turned off via settings patch or raw SQL.
+    let err = ai_update_settings_inner(
+        &h.state,
+        AiSettingsPatch {
+            enabled: Some(false),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "validation_error");
+    sqlx::query("UPDATE ai_settings SET enabled = 0, categorize_enabled = 0 WHERE id = 1")
+        .execute(h.state.db.pool())
         .await
-        .unwrap_err();
-    assert_eq!(err.code, "ai_disabled");
+        .unwrap();
+    let s2 = ai_get_settings_inner(&h.state).await.unwrap();
+    assert!(s2.enabled && s2.categorize_enabled);
+
+    // Readiness starts false until a provider credential is saved and verified; enqueue is allowed
+    // to queue (workers surface credential errors rather than a master-switch error).
+    assert!(!ai_get_readiness_inner(&h.state).await.unwrap().ready);
 }
 
 // ---------------------------------------------------------------------------
@@ -1689,6 +1708,7 @@ async fn cost_cap_blocks_cloud_before_http_but_loopback_exempt() {
             base_url: Some("https://api.openai.com/v1".to_string()),
             allow_private_network: None,
             context_window: None,
+            auth_mode: None,
         },
     )
     .await
@@ -1779,7 +1799,7 @@ async fn cost_cap_blocks_cloud_before_http_but_loopback_exempt() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn api_keys_stored_only_in_secret_store_and_probe_works_with_master_switch_off() {
+async fn api_keys_stored_only_in_secret_store_and_probe_works_without_activation() {
     let h = common::Harness::new("subtract-from-next-month-to-budget")
         .await
         .unwrap();
@@ -1793,6 +1813,7 @@ async fn api_keys_stored_only_in_secret_store_and_probe_works_with_master_switch
             base_url: Some("https://api.openai.com/v1".to_string()),
             allow_private_network: None,
             context_window: None,
+            auth_mode: None,
         },
     )
     .await
@@ -1811,7 +1832,7 @@ async fn api_keys_stored_only_in_secret_store_and_probe_works_with_master_switch
     let lp = listed.iter().find(|p| p.id == p_cloud.id).unwrap();
     assert!(lp.has_key && lp.key_last4.as_deref() == Some("abcd"));
 
-    // Empty key allowed for loopback openai_compatible provider.
+    // Blank key rejected even for loopback providers; explicit clear removes stored key.
     let p_local = ai_upsert_provider_inner(
         &h.state,
         UpsertProviderInput {
@@ -1821,14 +1842,20 @@ async fn api_keys_stored_only_in_secret_store_and_probe_works_with_master_switch
             base_url: Some("http://127.0.0.1:11434/v1".to_string()),
             allow_private_network: None,
             context_window: None,
+            auth_mode: None,
         },
     )
     .await
     .unwrap();
-    let empty_status = ai_save_api_key_inner(&h.state, &p_local.id, "   ")
+    let blank_err = ai_save_api_key_inner(&h.state, &p_local.id, "   ")
+        .await
+        .unwrap_err();
+    assert_eq!(blank_err.code, "validation_error");
+    ai_save_api_key_inner(&h.state, &p_local.id, "local-secret")
         .await
         .unwrap();
-    assert!(!empty_status.has_key && empty_status.key_last4.is_none());
+    let cleared = ai_clear_api_key_inner(&h.state, &p_local.id).await.unwrap();
+    assert!(!cleared.has_key && cleared.key_last4.is_none());
 
     // Deleting provider removes its key from SecretStore and cleans routing.
     ai_set_routing_inner(
@@ -1857,7 +1884,7 @@ async fn api_keys_stored_only_in_secret_store_and_probe_works_with_master_switch
         .provider_id
         .is_none());
 
-    // Probe against local wiremock with master switch OFF works and saves capabilities.
+    // Probe against local wiremock works without workspace activation and saves capabilities.
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/v1/models"))
@@ -1869,7 +1896,7 @@ async fn api_keys_stored_only_in_secret_store_and_probe_works_with_master_switch
         .mount(&server)
         .await;
     let settings = ai_get_settings_inner(&h.state).await.unwrap();
-    assert!(!settings.enabled);
+    assert!(settings.enabled);
     // Point local provider at wiremock.
     let p_lm = ai_upsert_provider_inner(
         &h.state,
@@ -1880,6 +1907,7 @@ async fn api_keys_stored_only_in_secret_store_and_probe_works_with_master_switch
             base_url: Some(format!("{}/v1", server.uri())),
             allow_private_network: None,
             context_window: None,
+            auth_mode: None,
         },
     )
     .await

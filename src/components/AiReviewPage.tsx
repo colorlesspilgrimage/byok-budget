@@ -131,20 +131,21 @@ export function AiReviewPage({
     : null;
 
   let runDisabledReason: { code: string; text: string } | null = null;
-  if (!settings?.enabled) {
-    runDisabledReason = {
-      code: 'ai-disabled',
-      text: 'AI master switch is off. Turn on the master AI switch in AI Settings to run AI.',
-    };
-  } else if (!categorizeRoute || categorizeRoute.source === 'unrouted' || !categorizeRoute.providerId) {
+  if (!categorizeRoute || categorizeRoute.source === 'unrouted' || !categorizeRoute.providerId) {
     runDisabledReason = {
       code: 'ai-unrouted',
       text: 'Categorize route is unrouted. Configure a default provider/model or categorize override in AI Settings.',
     };
-  } else if (settings.localOnlyMode && routeProvider && !isLocalBaseUrl(routeProvider.baseUrl)) {
+  } else if (settings?.localOnlyMode && routeProvider && !isLocalBaseUrl(routeProvider.baseUrl)) {
     runDisabledReason = {
       code: 'ai-local-only-blocked',
       text: `Local-only mode blocks the cloud categorize provider (${routeProvider.name}). Switch to a local provider or disable local-only mode.`,
+    };
+  }
+  if (!runDisabledReason && routeProvider && !routeProvider.hasKey) {
+    runDisabledReason = {
+      code: 'ai-missing-credential',
+      text: `No API key or subscription token saved for ${routeProvider.name}. Add and verify a credential in AI Settings to run AI.`,
     };
   }
 
