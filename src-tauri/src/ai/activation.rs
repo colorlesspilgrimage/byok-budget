@@ -203,6 +203,23 @@ pub async fn compute_ai_readiness(
         });
     };
 
+    if row.oauth_refresh_error.is_some() {
+        return Ok(AiReadiness {
+            ready: false,
+            has_credential: true,
+            activated: false,
+            vault_locked: false,
+            provider_id: Some(row.id.clone()),
+            provider_name: Some(row.name.clone()),
+            provider_kind: Some(row.kind.clone()),
+            auth_mode: row.auth_mode.clone(),
+            model: Some(model),
+            key_last4: row.key_last4.clone(),
+            last_verified_at: record.map(|r| r.verified_at),
+            reason: "Your AI subscription session expired or was revoked and auto-refresh failed. Re-import your Claude Code or Codex login, or paste a fresh token and verify to unlock.".to_string(),
+        });
+    }
+
     let sha = credential_sha256(&secret_val);
     let matched = record
         .as_ref()
@@ -233,55 +250,108 @@ pub async fn compute_ai_readiness(
     })
 }
 
-/// Extract an OAuth access token from a local CLI subscription credentials JSON document.
-pub fn parse_cli_subscription_token(source: &str, raw_json: &str) -> Result<String, AiError> {
-    let v: serde_json::Value = serde_json::from_str(raw_json)
-        .map_err(|e| AiError::Config(format!("credential file is not valid JSON: {e}")))?;
-    let token = match source {
-        "claude_code" => v
-            .get("claudeAiOauth")
-            .and_then(|o| o.get("accessToken"))
-            .and_then(|t| t.as_str()),
-        "codex_cli" => v
-            .get("tokens")
-            .and_then(|o| o.get("access_token"))
-            .and_then(|t| t.as_str()),
-        other => {
-            return Err(AiError::Config(format!(
-                "unsupported subscription source '{other}' (expected claude_code or codex_cli)"
-            )))
-        }
-    };
-    let token = token
-        .map(str::trim)
-        .filter(|t| !t.is_empty())
-        .ok_or_else(|| {
-            AiError::Config(format!(
-                "no access token found in {source} credentials — sign in to that CLI subscription first"
-            ))
-        })?;
-
-    if source == "claude_code" {
-        if let Some(exp_ms) = v
-            .get("claudeAiOauth")
-            .and_then(|o| o.get("expiresAt"))
-            .and_then(|e| e.as_i64())
-        {
-            let now_ms = chrono::Utc::now().timestamp_millis();
-            if exp_ms <= now_ms {
-                return Err(AiError::Auth(
-                    "Claude Code OAuth token is expired — open Claude Code once to refresh it, then retry".into(),
-                ));
-            }
-        }
-    }
-
-    Ok(token.to_string())
+/// OAuth credentials extracted from a local CLI login file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CliSubscriptionCredentials {
+    pub access_token: String,
+    pub refresh_token: Option<String>,
+    pub expires_at_ms: Option<i64>,
 }
 
-pub fn read_local_subscription_token(source: &str) -> Result<String, AiError> {
+/// Extract OAuth access + refresh tokens from a local CLI credentials JSON document.
+///
+/// `expires_at_ms` is epoch milliseconds. An expired access token is allowed when a
+/// refresh token is present, because import refreshes it immediately.
+pub fn parse_cli_subscription_credentials(
+    source: &str,
+    raw_json: &str,
+) -> Result<CliSubscriptionCredentials, AiError> {
+    let v: serde_json::Value = serde_json::from_str(raw_json)
+        .map_err(|e| AiError::Config(format!("credential file is not valid JSON: {e}")))?;
+    match source {
+        "claude_code" => {
+            let o = v.get("claudeAiOauth").ok_or_else(|| {
+                AiError::Config("no claudeAiOauth entry found in Claude Code credentials".into())
+            })?;
+            let access_token = o
+                .get("accessToken")
+                .and_then(|t| t.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    AiError::Config(
+                        "no accessToken found in Claude Code credentials — sign in to Claude Code first"
+                            .into(),
+                    )
+                })?
+                .to_string();
+            let refresh_token = o
+                .get("refreshToken")
+                .and_then(|t| t.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let expires_at_ms = o.get("expiresAt").and_then(|e| e.as_i64());
+            Ok(CliSubscriptionCredentials {
+                access_token,
+                refresh_token,
+                expires_at_ms,
+            })
+        }
+        "codex_cli" => {
+            let o = v.get("tokens").ok_or_else(|| {
+                AiError::Config(
+                    "no tokens entry found in Codex credentials — run `codex login`".into(),
+                )
+            })?;
+            let access_token = o
+                .get("access_token")
+                .and_then(|t| t.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    AiError::Config(
+                        "no access_token found in Codex credentials — run `codex login`".into(),
+                    )
+                })?
+                .to_string();
+            let refresh_token = o
+                .get("refresh_token")
+                .and_then(|t| t.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let id_token = o
+                .get("id_token")
+                .and_then(|t| t.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let expires_at_ms = super::oauth_refresh::jwt_exp_ms(&access_token)
+                .or_else(|| id_token.and_then(super::oauth_refresh::jwt_exp_ms));
+            Ok(CliSubscriptionCredentials {
+                access_token,
+                refresh_token,
+                expires_at_ms,
+            })
+        }
+        other => Err(AiError::Config(format!(
+            "unsupported subscription source '{other}' (expected claude_code or codex_cli)"
+        ))),
+    }
+}
+
+pub fn read_local_subscription_credentials(
+    source: &str,
+) -> Result<CliSubscriptionCredentials, AiError> {
     let home = std::env::home_dir()
         .ok_or_else(|| AiError::Config("could not locate home directory".into()))?;
+    read_subscription_credentials_from_dir(source, &home)
+}
+
+pub fn read_subscription_credentials_from_dir(
+    source: &str,
+    home: &std::path::Path,
+) -> Result<CliSubscriptionCredentials, AiError> {
     let path = match source {
         "claude_code" => home.join(".claude").join(".credentials.json"),
         "codex_cli" => home.join(".codex").join("auth.json"),
@@ -298,7 +368,32 @@ pub fn read_local_subscription_token(source: &str) -> Result<String, AiError> {
             path.display()
         ))
     })?;
-    parse_cli_subscription_token(source, &raw)
+    parse_cli_subscription_credentials(source, &raw)
+}
+
+/// Legacy access-token-only parser retained for callers/tests that only need the token string.
+pub fn parse_cli_subscription_token(source: &str, raw_json: &str) -> Result<String, AiError> {
+    let creds = parse_cli_subscription_credentials(source, raw_json)?;
+    if let Some(exp_ms) = creds.expires_at_ms {
+        if exp_ms <= chrono::Utc::now().timestamp_millis() && creds.refresh_token.is_none() {
+            return Err(AiError::Auth(
+                "Subscription access token is expired and has no refresh token — open your CLI once to sign in again, then retry".into(),
+            ));
+        }
+    }
+    Ok(creds.access_token)
+}
+
+pub fn read_local_subscription_token(source: &str) -> Result<String, AiError> {
+    let creds = read_local_subscription_credentials(source)?;
+    if let Some(exp_ms) = creds.expires_at_ms {
+        if exp_ms <= chrono::Utc::now().timestamp_millis() && creds.refresh_token.is_none() {
+            return Err(AiError::Auth(
+                "Subscription access token is expired and has no refresh token — open your CLI once to refresh it, then retry".into(),
+            ));
+        }
+    }
+    Ok(creds.access_token)
 }
 
 #[cfg(test)]

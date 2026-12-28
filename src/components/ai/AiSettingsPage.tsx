@@ -19,6 +19,7 @@ import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Card, CardContent, CardHeader } from '../ui/card';
 import { Input, Select } from '../ui/input';
+import { SubscriptionTosNotice } from './SubscriptionTosNotice';
 import {
   ROUTING_TASKS,
   ROUTING_TASK_LABELS,
@@ -718,6 +719,7 @@ function ProviderCard({
   const [keyDraft, setKeyDraft] = useState('');
   const [keyBusy, setKeyBusy] = useState(false);
   const [cardError, setCardError] = useState<string | null>(null);
+  const [tosAccepted, setTosAccepted] = useState(false);
 
   async function runProbe() {
     setProbing(true);
@@ -754,6 +756,10 @@ function ProviderCard({
   }
 
   async function activate() {
+    if (provider.authMode === 'oauth' && !tosAccepted) {
+      setCardError('Please acknowledge the subscription Terms of Service disclaimer before activating a subscription.');
+      return;
+    }
     setKeyBusy(true);
     setCardError(null);
     try {
@@ -782,6 +788,10 @@ function ProviderCard({
   }
 
   async function importSubscription(source: 'claude_code' | 'codex_cli') {
+    if (!tosAccepted) {
+      setCardError('Please acknowledge the subscription Terms of Service disclaimer before importing a subscription login.');
+      return;
+    }
     setKeyBusy(true);
     setCardError(null);
     try {
@@ -796,7 +806,7 @@ function ProviderCard({
         supportsTools: true,
         supportsVision: false,
         latencyMs: 0,
-        detail: `Imported ${source === 'claude_code' ? 'Claude Code' : 'Codex'} subscription token (••••${status.keyLast4 ?? ''}). Click "Verify & activate AI" to use it.`,
+        detail: `Imported ${source === 'claude_code' ? 'Claude Code' : 'Codex'} subscription login (••••${status.keyLast4 ?? ''}). Auto-refresh ${source === 'claude_code' ? 'is linked to keep this token fresh' : 'links refresh tokens when present'}. Acknowledge the Terms of Service above and click "Verify & activate AI" to use it.`,
       });
     } catch (err) {
       setCardError(formatIpcError(err));
@@ -830,6 +840,14 @@ function ProviderCard({
             <span className="font-semibold text-slate-900 dark:text-slate-100">{provider.name}</span>
             <Badge variant="neutral">{provider.kind}</Badge>
             <Badge variant="neutral">{provider.authMode === 'oauth' ? 'Subscription OAuth' : 'API key'}</Badge>
+            {provider.authMode === 'oauth' && provider.hasRefreshToken && (
+              <Badge variant="accent">
+                Auto-refresh on{provider.oauthExpiresAt ? ` (renews before expiry)` : ''}
+              </Badge>
+            )}
+            {provider.autoRefreshError && (
+              <Badge variant="warning">Session expired — re-import login</Badge>
+            )}
             {provider.hasKey ? (
               <Badge variant="success">Key saved · last4: {provider.keyLast4 ?? '••••'}</Badge>
             ) : (
@@ -896,7 +914,7 @@ function ProviderCard({
               </Button>
               <Button
                 size="sm"
-                disabled={keyBusy}
+                disabled={keyBusy || (provider.authMode === 'oauth' && !tosAccepted)}
                 data-testid={`activate-${provider.id}`}
                 onClick={() => void activate()}
               >
@@ -957,11 +975,17 @@ function ProviderCard({
               Clear API key
             </Button>
           </div>
+          <SubscriptionTosNotice
+            checkboxId={`card-tos-${provider.id}`}
+            acknowledged={tosAccepted}
+            onAcknowledgedChange={setTosAccepted}
+            compact
+          />
           <div className="flex flex-wrap items-center gap-1.5 pt-1">
-            <Button size="sm" variant="ghost" disabled={keyBusy} onClick={() => void importSubscription('claude_code')}>
+            <Button size="sm" variant="ghost" disabled={keyBusy || !tosAccepted} onClick={() => void importSubscription('claude_code')}>
               Import Claude Code login
             </Button>
-            <Button size="sm" variant="ghost" disabled={keyBusy} onClick={() => void importSubscription('codex_cli')}>
+            <Button size="sm" variant="ghost" disabled={keyBusy || !tosAccepted} onClick={() => void importSubscription('codex_cli')}>
               Import Codex login
             </Button>
           </div>

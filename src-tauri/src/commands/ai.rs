@@ -1,11 +1,16 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::ai::activation::{
+    compute_ai_readiness, credential_sha256, provider_default_model,
+    read_local_subscription_credentials, write_activation_record, ActivationRecord, AiReadiness,
+};
 use crate::ai::categorize::{
     accept_suggestions_tx, list_suggestions, reject_suggestions_tx, reset_dismissals_tx,
     review_counts, AcceptSuggestionsInput, AcceptSuggestionsResult, AiReviewCounts,
     AiSuggestionItem, CategorizeRunOptions,
 };
+use crate::ai::oauth_refresh::{ensure_fresh_oauth_token, is_expiring_soon};
 use crate::ai::pricing::{list_model_prices, ModelPrice};
 use crate::ai::privacy::{
     build_categorization_prompt, load_category_prompt_entries, load_privacy_scope, AccountAliasRow,
@@ -17,7 +22,9 @@ use crate::ai::store::{
     list_provider_rows, load_settings, month_non_local_spend_micros, resolve_route,
     update_settings, AiProviderRow, AiProviderView, AiSettings, AiSettingsPatch,
 };
-use crate::ai::{api_key_secret_name, AiError, ProbeOptions, ProbeResult};
+use crate::ai::{
+    api_key_secret_name, oauth_refresh_token_secret_name, AiError, ProbeOptions, ProbeResult,
+};
 use crate::jobs::{get_job, list_jobs, JobRow};
 use crate::ledger::{new_id, now_iso};
 use crate::state::AppState;
@@ -52,7 +59,12 @@ async fn provider_view(state: &AppState, row: &AiProviderRow) -> Result<AiProvid
         .store()
         .has_secret(&api_key_secret_name(&row.id))?
         || row.key_last4.is_some();
-    Ok(AiProviderView::from_row(row, has_key))
+    let has_refresh_token = state
+        .secrets
+        .store()
+        .has_secret(&oauth_refresh_token_secret_name(&row.id))
+        .unwrap_or(false);
+    Ok(AiProviderView::from_row(row, has_key, has_refresh_token))
 }
 
 // ---------------------------------------------------------------------------
@@ -214,6 +226,19 @@ pub async fn ai_upsert_provider_inner(
         .await?;
     }
 
+    if auth_mode != "oauth" {
+        let _ = state
+            .secrets
+            .store()
+            .delete_secret(&oauth_refresh_token_secret_name(&id));
+        sqlx::query(
+            "UPDATE ai_providers SET oauth_source = NULL, oauth_expires_at = NULL, oauth_refresh_error = NULL WHERE id = ?1",
+        )
+        .bind(&id)
+        .execute(pool)
+        .await?;
+    }
+
     let row = get_provider_row(pool, &id)
         .await?
         .expect("provider just written");
@@ -228,6 +253,10 @@ pub async fn ai_delete_provider_inner(
         .secrets
         .store()
         .delete_secret(&api_key_secret_name(provider_id));
+    let _ = state
+        .secrets
+        .store()
+        .delete_secret(&oauth_refresh_token_secret_name(provider_id));
     let mut tx = state.db.pool().begin().await?;
     sqlx::query("DELETE FROM ai_routing WHERE provider_id = ?1")
         .bind(provider_id)
@@ -281,8 +310,14 @@ pub async fn ai_save_api_key_inner(
         .secrets
         .store()
         .set_secret(&api_key_secret_name(provider_id), trimmed)?;
+    // A manually saved key replaces any linked subscription session — drop its refresh token so a
+    // stale session cannot silently overwrite the user's new credential.
+    let _ = state
+        .secrets
+        .store()
+        .delete_secret(&oauth_refresh_token_secret_name(provider_id));
     let last4 = compute_key_last4(trimmed);
-    sqlx::query("UPDATE ai_providers SET key_last4 = ?1, updated_at = ?2 WHERE id = ?3")
+    sqlx::query("UPDATE ai_providers SET key_last4 = ?1, oauth_source = NULL, oauth_expires_at = NULL, oauth_refresh_error = NULL, updated_at = ?2 WHERE id = ?3")
         .bind(&last4)
         .bind(now_iso())
         .bind(provider_id)
@@ -302,7 +337,11 @@ pub async fn ai_clear_api_key_inner(
         .secrets
         .store()
         .delete_secret(&api_key_secret_name(provider_id))?;
-    sqlx::query("UPDATE ai_providers SET key_last4 = NULL, updated_at = ?1 WHERE id = ?2")
+    state
+        .secrets
+        .store()
+        .delete_secret(&oauth_refresh_token_secret_name(provider_id))?;
+    sqlx::query("UPDATE ai_providers SET key_last4 = NULL, oauth_source = NULL, oauth_expires_at = NULL, oauth_refresh_error = NULL, updated_at = ?1 WHERE id = ?2")
         .bind(now_iso())
         .bind(provider_id)
         .execute(state.db.pool())
@@ -354,6 +393,16 @@ pub async fn ai_probe_provider_inner(
     )
     .await?;
 
+    if opts
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .is_none()
+    {
+        // Probe with the current stored credential (refreshing linked OAuth token first if near expiry).
+        ensure_fresh_oauth_token(pool, state.secrets.store(), &row, false).await?;
+    }
     let stored_key = state
         .secrets
         .store()
@@ -1145,14 +1194,25 @@ pub async fn ai_set_model_price(
 // Core AI readiness, activation, subscription token import, proactive insights
 // ---------------------------------------------------------------------------
 
-use crate::ai::activation::{
-    compute_ai_readiness, credential_sha256, provider_default_model, read_local_subscription_token,
-    write_activation_record, ActivationRecord, AiReadiness,
-};
 use crate::ai::insights::{compute_proactive_insights, ProactiveInsight};
 
 pub async fn ai_get_readiness_inner(state: &AppState) -> Result<AiReadiness, CommandError> {
-    Ok(compute_ai_readiness(state.db.pool(), state.secrets.store()).await?)
+    let pool = state.db.pool();
+    let secrets = state.secrets.store();
+    let r = compute_ai_readiness(pool, secrets).await?;
+    if let Some(pid) = r.provider_id.clone() {
+        if let Some(row) = get_provider_row(pool, &pid).await? {
+            if row.oauth_refresh_error.is_none()
+                && matches!(
+                    ensure_fresh_oauth_token(pool, secrets, &row, false).await,
+                    Ok(Some(_))
+                )
+            {
+                return Ok(compute_ai_readiness(pool, secrets).await?);
+            }
+        }
+    }
+    Ok(r)
 }
 
 pub async fn ai_activate_provider_inner(
@@ -1242,12 +1302,26 @@ pub async fn ai_activate_provider_inner(
         .execute(pool)
         .await?;
 
+    // Re-read the secret AFTER probing because the probe may have refreshed a near-expiry OAuth token.
+    let current_secret = state
+        .secrets
+        .store()
+        .get_secret(&api_key_secret_name(provider_id))?
+        .filter(|k| !k.trim().is_empty())
+        .unwrap_or(stored);
+    sqlx::query(
+        "UPDATE ai_providers SET oauth_refresh_error = NULL, updated_at = ?1 WHERE id = ?2",
+    )
+    .bind(now_iso())
+    .bind(provider_id)
+    .execute(pool)
+    .await?;
     write_activation_record(
         pool,
         &ActivationRecord {
             provider_id: provider_id.to_string(),
             model,
-            credential_sha256: credential_sha256(&stored),
+            credential_sha256: credential_sha256(&current_secret),
             verified_at: now_iso(),
         },
     )
@@ -1263,11 +1337,105 @@ pub async fn ai_import_local_subscription_inner(
     provider_id: &str,
 ) -> Result<ApiKeyStatus, CommandError> {
     let source_owned = source.to_string();
-    let token = tokio::task::spawn_blocking(move || read_local_subscription_token(&source_owned))
+    let creds =
+        tokio::task::spawn_blocking(move || read_local_subscription_credentials(&source_owned))
+            .await
+            .map_err(|e| AiError::Config(format!("subscription import task failed: {e}")))??;
+    import_subscription_credentials_with_overrides_inner(state, source, provider_id, creds, None)
         .await
-        .map_err(|e| AiError::Config(format!("subscription import task failed: {e}")))??;
-    // Write straight into the secret store; the raw OAuth token never crosses into the webview.
-    ai_save_api_key_inner(state, provider_id, &token).await
+}
+
+pub async fn import_subscription_credentials_inner(
+    state: &AppState,
+    source: &str,
+    provider_id: &str,
+    creds: crate::ai::activation::CliSubscriptionCredentials,
+) -> Result<ApiKeyStatus, CommandError> {
+    import_subscription_credentials_with_overrides_inner(state, source, provider_id, creds, None)
+        .await
+}
+
+/// Store parsed CLI OAuth credentials (access + refresh tokens) in the secret store and link
+/// auto-refresh metadata on the provider row. The raw tokens never enter the webview.
+pub async fn import_subscription_credentials_with_overrides_inner(
+    state: &AppState,
+    source: &str,
+    provider_id: &str,
+    creds: crate::ai::activation::CliSubscriptionCredentials,
+    token_url_override: Option<&str>,
+) -> Result<ApiKeyStatus, CommandError> {
+    let pool = state.db.pool();
+    let _row = get_provider_row(pool, provider_id)
+        .await?
+        .ok_or_else(|| AiError::Config("provider not found".into()))?;
+    let expires_iso = creds
+        .expires_at_ms
+        .and_then(chrono::DateTime::from_timestamp_millis)
+        .map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+    let has_refresh = creds
+        .refresh_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some();
+
+    if is_expiring_soon(expires_iso.as_deref(), 300) && !has_refresh {
+        return Err(AiError::Auth(
+            "Subscription access token is expired (or expires in under 5 minutes) and no refresh token is present — sign in to the CLI again to refresh it".into(),
+        )
+        .into());
+    }
+
+    // Save access token via the standard path (clears any previous refresh-token linkage), then
+    // attach the new refresh token and OAuth metadata directly in Rust.
+    ai_save_api_key_inner(state, provider_id, &creds.access_token).await?;
+
+    let now = now_iso();
+    if let Some(rt) = creds
+        .refresh_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        state
+            .secrets
+            .store()
+            .set_secret(&oauth_refresh_token_secret_name(provider_id), rt)?;
+    }
+
+    sqlx::query(
+        "UPDATE ai_providers SET auth_mode = 'oauth', oauth_source = ?1, oauth_expires_at = ?2, oauth_refresh_error = NULL, updated_at = ?3 WHERE id = ?4",
+    )
+    .bind(source)
+    .bind(&expires_iso)
+    .bind(&now)
+    .bind(provider_id)
+    .execute(pool)
+    .await?;
+
+    // If the imported access token is already expired or expiring soon, exchange the refresh token
+    // immediately so the subsequent activation probe uses a live access token.
+    if has_refresh && is_expiring_soon(expires_iso.as_deref(), 300) {
+        if let Some(row) = get_provider_row(pool, provider_id).await? {
+            crate::ai::oauth_refresh::ensure_fresh_oauth_token_with_overrides(
+                pool,
+                state.secrets.store(),
+                &row,
+                false,
+                token_url_override,
+                None,
+            )
+            .await?;
+        }
+    }
+
+    let row = get_provider_row(pool, provider_id)
+        .await?
+        .ok_or_else(|| AiError::Config("provider not found".into()))?;
+    Ok(ApiKeyStatus {
+        has_key: true,
+        key_last4: row.key_last4,
+    })
 }
 
 pub async fn ai_proactive_insights_inner(

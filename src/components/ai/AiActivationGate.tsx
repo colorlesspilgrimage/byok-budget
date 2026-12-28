@@ -5,6 +5,7 @@ import { formatIpcError } from '../../lib/ipc';
 import type { AiAuthMode, AiProviderKind, AiProviderView, AiReadiness } from '../../types';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
+import { SubscriptionTosNotice } from './SubscriptionTosNotice';
 import { Input, Select } from '../ui/input';
 
 type PresetKey = 'openai' | 'anthropic' | 'ollama';
@@ -54,6 +55,7 @@ export function AiActivationGate({
   const [baseUrl, setBaseUrl] = useState(PRESETS.openai.baseUrl);
   const [model, setModel] = useState(PRESETS.openai.model);
   const [authMode, setAuthMode] = useState<AiAuthMode>('api_key');
+  const [tosAccepted, setTosAccepted] = useState(false);
   const [apiKey, setApiKey] = useState('');
   const [passphrase, setPassphrase] = useState('');
   const [showUnlock, setShowUnlock] = useState(false);
@@ -145,6 +147,10 @@ export function AiActivationGate({
   }
 
   async function handleActivate() {
+    if (authMode === 'oauth' && !tosAccepted) {
+      setError('Please read and acknowledge the subscription Terms of Service disclaimer before connecting a subscription.');
+      return;
+    }
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -174,6 +180,10 @@ export function AiActivationGate({
   }
 
   async function handleImportSubscription(source: 'claude_code' | 'codex_cli') {
+    if (!tosAccepted) {
+      setError('Please read and acknowledge the subscription Terms of Service disclaimer before importing a subscription login.');
+      return;
+    }
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -378,13 +388,20 @@ export function AiActivationGate({
             </div>
           </div>
 
+          <SubscriptionTosNotice
+            checkboxId="gate-subscription-tos"
+            acknowledged={tosAccepted}
+            onAcknowledgedChange={setTosAccepted}
+            compact
+          />
+
           <div className="flex flex-wrap items-center gap-2 rounded-xl border border-dashed border-slate-300 p-3 dark:border-slate-700">
             <span className="text-xs font-medium text-slate-600 dark:text-slate-300">Already signed in to a CLI subscription?</span>
             <Button
               type="button"
               size="sm"
               variant="secondary"
-              disabled={busy}
+              disabled={busy || !tosAccepted}
               onClick={() => void handleImportSubscription('claude_code')}
             >
               <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
@@ -394,7 +411,7 @@ export function AiActivationGate({
               type="button"
               size="sm"
               variant="secondary"
-              disabled={busy}
+              disabled={busy || !tosAccepted}
               onClick={() => void handleImportSubscription('codex_cli')}
             >
               <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
@@ -417,7 +434,7 @@ export function AiActivationGate({
             <Button
               type="button"
               data-testid="gate-activate-btn"
-              disabled={busy || !baseUrl.trim()}
+              disabled={busy || !baseUrl.trim() || (authMode === 'oauth' && !tosAccepted)}
               onClick={() => void handleActivate()}
             >
               <KeyRound className="h-4 w-4" aria-hidden="true" />
