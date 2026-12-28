@@ -245,6 +245,7 @@ pub fn run() {
             commands::ai::ai_get_readiness,
             commands::ai::ai_activate_provider,
             commands::ai::ai_import_local_subscription,
+            commands::ai::ai_browser_oauth_login,
             commands::ai::ai_proactive_insights,
             commands::ai::ai_get_settings,
             commands::ai::ai_update_settings,

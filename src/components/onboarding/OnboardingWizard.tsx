@@ -28,6 +28,9 @@ interface AiPreset {
   description: string;
 }
 
+const CODEX_OAUTH_BASE_URL = 'https://chatgpt.com/backend-api/codex';
+const CODEX_OAUTH_MODEL = 'gpt-6-luna';
+
 const AI_PRESETS: AiPreset[] = [
   {
     key: 'ollama',
@@ -57,7 +60,7 @@ const AI_PRESETS: AiPreset[] = [
     baseUrl: 'https://api.openai.com/v1',
     model: 'gpt-4o-mini',
     contextWindow: 128000,
-    description: 'Cloud provider. Requires your own OpenAI API key (stored in the OS keychain).',
+    description: 'Use an OpenAI API key, or sign in with a ChatGPT Plus/Pro subscription via browser below.',
   },
   {
     key: 'anthropic',
@@ -67,7 +70,7 @@ const AI_PRESETS: AiPreset[] = [
     baseUrl: 'https://api.anthropic.com',
     model: 'claude-3-5-haiku-latest',
     contextWindow: 200000,
-    description: 'Cloud provider. Requires your own Anthropic API key (stored in the OS keychain).',
+    description: 'Use an Anthropic API key, or sign in with a Claude Pro/Max subscription via browser below.',
   },
 ];
 
@@ -106,6 +109,7 @@ export function OnboardingWizard({
   const [aiEnabled, setAiEnabled] = useState(false);
   const [authMode, setAuthMode] = useState<'api_key' | 'oauth'>('api_key');
   const [tosAccepted, setTosAccepted] = useState(false);
+  const [browserOauthSource, setBrowserOauthSource] = useState<'claude_code' | 'codex_cli' | null>(null);
   const [probe, setProbe] = useState<ProbeResult | null>(null);
   const [probeError, setProbeError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -188,23 +192,31 @@ export function OnboardingWizard({
     });
   }
 
+  function effectiveOauthBaseUrl(): string {
+    return browserOauthSource === 'codex_cli' ? CODEX_OAUTH_BASE_URL : preset.baseUrl;
+  }
+
+  function effectiveAiModel(): string {
+    return browserOauthSource === 'codex_cli' ? CODEX_OAUTH_MODEL : preset.model;
+  }
+
   async function createAiProvider(): Promise<string> {
     const created = await ipc.aiUpsertProvider({
       id: providerId,
       kind: preset.kind,
       name: preset.providerName,
-      baseUrl: preset.baseUrl,
-      contextWindow: preset.contextWindow,
-      authMode,
+      baseUrl: browserOauthSource ? effectiveOauthBaseUrl() : preset.baseUrl,
+      contextWindow: browserOauthSource === 'codex_cli' ? 272000 : preset.contextWindow,
+      authMode: browserOauthSource ? 'oauth' : authMode,
     });
     const localPlaceholder =
       !apiKey.trim() && (preset.key === 'ollama' || preset.key === 'lmstudio') ? 'local-llm' : '';
-    const keyToSave = apiKey.trim() || localPlaceholder;
+    const keyToSave = browserOauthSource ? '' : apiKey.trim() || localPlaceholder;
     if (keyToSave) {
       await ipc.aiSaveApiKey(created.id, keyToSave);
     }
     setProviderId(created.id);
-    setProviderLabel(`${preset.title} · ${preset.baseUrl}`);
+    setProviderLabel(`${preset.title} · ${browserOauthSource ? effectiveOauthBaseUrl() : preset.baseUrl}`);
     setApiKey('');
     setAiEnabled(false);
     return created.id;
@@ -220,7 +232,7 @@ export function OnboardingWizard({
     setProbeError(null);
     await runAction(async () => {
       const id = await createAiProvider();
-      const result = await ipc.aiProbeProvider(id, preset.model);
+      const result = await ipc.aiProbeProvider(id, effectiveAiModel());
       setProbe(result);
     });
   }
@@ -230,7 +242,7 @@ export function OnboardingWizard({
       const id = await createAiProvider();
       const r = await ipc.aiActivateProvider({
         providerId: id,
-        model: preset.model,
+        model: effectiveAiModel(),
       });
       if (!r.ready) {
         throw new Error(r.reason);
@@ -495,6 +507,7 @@ export function OnboardingWizard({
                     type="button"
                     onClick={() => {
                       setPresetKey(p.key);
+                      setBrowserOauthSource(null);
                       if (p.kind === 'openai_compatible') setAuthMode('api_key');
                       setProviderId(null);
                       setProbe(null);
@@ -602,6 +615,38 @@ export function OnboardingWizard({
                       <Button
                         type="button"
                         size="sm"
+                        variant="secondary"
+                        disabled={busy || !tosAccepted}
+                        onClick={() =>
+                          void runAction(async () => {
+                            if (!tosAccepted) {
+                              throw new Error('Please acknowledge the subscription Terms of Service disclaimer before signing in with a subscription.');
+                            }
+                            const src = preset.kind === 'anthropic' ? 'claude_code' : 'codex_cli';
+                            // Upsert the base provider without touching any stored browser OAuth tokens.
+                            const baseUrl = src === 'codex_cli' ? CODEX_OAUTH_BASE_URL : preset.baseUrl;
+                            const created = await ipc.aiUpsertProvider({
+                              id: providerId,
+                              kind: preset.kind,
+                              name: preset.providerName,
+                              baseUrl,
+                              contextWindow: src === 'codex_cli' ? 272000 : preset.contextWindow,
+                              authMode: 'oauth',
+                            });
+                            await ipc.aiBrowserOauthLogin(src, created.id);
+                            setBrowserOauthSource(src);
+                            setAuthMode('oauth');
+                            setProviderId(created.id);
+                            setApiKey('');
+                            setProviderLabel(`${preset.title} · browser sign-in connected`);
+                          })
+                        }
+                      >
+                        Sign in with {preset.kind === 'anthropic' ? 'Claude' : 'ChatGPT'} (browser)
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
                         variant="ghost"
                         disabled={busy || !tosAccepted}
                         onClick={() =>
@@ -610,7 +655,9 @@ export function OnboardingWizard({
                               throw new Error('Please acknowledge the subscription Terms of Service disclaimer before importing a subscription login.');
                             }
                             const id = await createAiProvider();
-                            await ipc.aiImportLocalSubscription(preset.kind === 'anthropic' ? 'claude_code' : 'codex_cli', id);
+                            const src = preset.kind === 'anthropic' ? 'claude_code' : 'codex_cli';
+                            await ipc.aiImportLocalSubscription(src, id);
+                            setBrowserOauthSource(src);
                             setProviderId(id);
                             setProviderLabel(`${preset.title} · subscription token imported`);
                           })

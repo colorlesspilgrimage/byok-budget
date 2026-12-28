@@ -579,9 +579,10 @@ async fn execute_job(
             let (provider_id, model, kind, is_local) = match target {
                 Some(t) => t,
                 None if inner.gateway_override.is_some() => {
-                    let prow = sqlx::query_as::<_, AiProviderRow>(
-                        "SELECT id, kind, name, base_url, allow_private_network, context_window, auth_mode, key_last4, capabilities_json, probed_at, created_at, updated_at FROM ai_providers ORDER BY created_at ASC LIMIT 1",
-                    )
+                    let prow = sqlx::query_as::<_, AiProviderRow>(&format!(
+                        "SELECT {} FROM ai_providers ORDER BY created_at ASC LIMIT 1",
+                        crate::ai::store::PROVIDER_COLS
+                    ))
                     .fetch_optional(&inner.pool)
                     .await?;
                     match prow {

@@ -238,6 +238,7 @@ export interface IpcBridge {
   aiGetReadiness(): Promise<AiReadiness>;
   aiActivateProvider(input: ActivateAiProviderInput): Promise<AiReadiness>;
   aiImportLocalSubscription(source: 'claude_code' | 'codex_cli', providerId: string): Promise<ApiKeyStatus>;
+  aiBrowserOauthLogin(source: 'claude_code' | 'codex_cli', providerId: string): Promise<ApiKeyStatus>;
   aiProactiveInsights(budgetId: string, month?: string | null): Promise<ProactiveInsight[]>;
   aiGetSettings(): Promise<AiSettings>;
   aiUpdateSettings(patch: AiSettingsPatch): Promise<AiSettings>;
@@ -723,6 +724,10 @@ export class TauriIpc implements IpcBridge {
   }
   aiImportLocalSubscription(source: 'claude_code' | 'codex_cli', providerId: string): Promise<ApiKeyStatus> {
     return invoke<ApiKeyStatus>('ai_import_local_subscription', { source, providerId });
+  }
+
+  aiBrowserOauthLogin(source: 'claude_code' | 'codex_cli', providerId: string): Promise<ApiKeyStatus> {
+    return invoke<ApiKeyStatus>('ai_browser_oauth_login', { source, providerId });
   }
   aiProactiveInsights(budgetId: string, month?: string | null): Promise<ProactiveInsight[]> {
     return invoke<ProactiveInsight[]>('ai_proactive_insights', { budgetId, month: month ?? null });

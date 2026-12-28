@@ -26,7 +26,7 @@ export function SubscriptionTosNotice({
         <div className="space-y-1.5 text-xs leading-relaxed">
           <p className="font-semibold">Subscription Terms of Service disclaimer</p>
           <p>
-            Connecting a Claude or ChatGPT subscription login (OAuth token or local CLI import) is subject to your
+            Connecting a Claude or ChatGPT subscription login (in-app browser sign-in, pasted OAuth token, or local CLI import) is subject to your
             subscription provider&apos;s Terms of Service. You are solely responsible for reading, understanding, and
             complying with those terms.
           </p>
@@ -38,7 +38,7 @@ export function SubscriptionTosNotice({
           </p>
           <p>
             byok-budget stores tokens only in your OS secret store and rotates access tokens automatically using your
-            refresh token. Re-importing your CLI login or saving a new token manually is always under your control.
+            refresh token. Signing in again in the browser, re-importing your CLI login, or saving a new token manually is always under your control.
           </p>
           <label htmlFor={checkboxId} className="flex cursor-pointer items-start gap-2 pt-1 font-medium">
             <input

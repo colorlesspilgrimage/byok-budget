@@ -787,6 +787,33 @@ function ProviderCard({
     }
   }
 
+  async function browserSignIn(source: 'claude_code' | 'codex_cli') {
+    if (!tosAccepted) {
+      setCardError('Please acknowledge the subscription Terms of Service disclaimer before signing in with a subscription.');
+      return;
+    }
+    setKeyBusy(true);
+    setCardError(null);
+    try {
+      const status = await ipc.aiBrowserOauthLogin(source, provider.id);
+      if (source === 'codex_cli') setModel('gpt-6-luna');
+      await onChanged();
+      setProbe({
+        reachable: true,
+        modelsFound: [],
+        supportsStructuredOutput: true,
+        supportsTools: true,
+        supportsVision: false,
+        latencyMs: 0,
+        detail: `Signed in to ${source === 'claude_code' ? 'Claude' : 'ChatGPT'} via browser (••••${status.keyLast4 ?? ''}). Tokens are stored in your OS secret store with auto-refresh linked. Click "Verify & activate AI" to verify and activate.`,
+      });
+    } catch (err) {
+      setCardError(formatIpcError(err));
+    } finally {
+      setKeyBusy(false);
+    }
+  }
+
   async function importSubscription(source: 'claude_code' | 'codex_cli') {
     if (!tosAccepted) {
       setCardError('Please acknowledge the subscription Terms of Service disclaimer before importing a subscription login.');
@@ -796,6 +823,7 @@ function ProviderCard({
     setCardError(null);
     try {
       const status = await ipc.aiImportLocalSubscription(source, provider.id);
+      if (source === 'codex_cli') setModel('gpt-6-luna');
       await onChanged();
       setProbe(null);
       setCardError(null);
@@ -982,6 +1010,18 @@ function ProviderCard({
             compact
           />
           <div className="flex flex-wrap items-center gap-1.5 pt-1">
+            {provider.kind === 'anthropic' && (
+              <Button size="sm" variant="secondary" disabled={keyBusy || !tosAccepted} onClick={() => void browserSignIn('claude_code')}>
+                Sign in with Claude (browser)
+              </Button>
+            )}
+            {provider.kind === 'openai' && (
+              <Button size="sm" variant="secondary" disabled={keyBusy || !tosAccepted} onClick={() => void browserSignIn('codex_cli')}>
+                Sign in with ChatGPT (browser)
+              </Button>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
             <Button size="sm" variant="ghost" disabled={keyBusy || !tosAccepted} onClick={() => void importSubscription('claude_code')}>
               Import Claude Code login
             </Button>

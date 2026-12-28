@@ -184,6 +184,9 @@ pub fn anthropic_v1_base(base: &str) -> String {
 
 pub fn endpoint_request_url(kind: &str, base_url: &str) -> String {
     let base = base_url.trim_end_matches('/');
+    if base.contains("/backend-api/codex") {
+        return format!("{base}/responses");
+    }
     match kind {
         "anthropic" => format!("{}/messages", anthropic_v1_base(base)),
         _ => format!("{base}/chat/completions"),
@@ -320,7 +323,9 @@ impl ProviderRuntime {
             let mut r = match self.kind.as_str() {
                 "anthropic" => req
                     .header("anthropic-version", "2023-06-01")
-                    .header("anthropic-beta", "oauth-2025-04-20"),
+                    .header("anthropic-beta", "oauth-2025-04-20")
+                    .header("user-agent", "claude-cli/2.1.2 (external, cli)")
+                    .header("x-app", "cli"),
                 _ => req,
             };
             if let Some(k) = cred {

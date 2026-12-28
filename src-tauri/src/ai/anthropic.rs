@@ -14,6 +14,26 @@ use super::{
     InferenceGateway, ProbeOptions, ProbeResult, StructuredResult, ToolCall,
 };
 
+pub(crate) const CLAUDE_CODE_OAUTH_SYSTEM_IDENTITY: &str =
+    "You are Claude Code, Anthropic's official CLI tool for Claude.";
+
+/// Anthropic requires Claude Pro/Max OAuth tokens to present Claude Code's identity block first.
+pub(crate) fn apply_anthropic_oauth_system(runtime: &ProviderRuntime, body: &mut Value) {
+    if runtime.auth_mode != "oauth" {
+        return;
+    }
+    let identity_block = json!({ "type": "text", "text": CLAUDE_CODE_OAUTH_SYSTEM_IDENTITY });
+    let mut blocks = vec![identity_block];
+    match body.get("system") {
+        Some(Value::String(s)) if !s.trim().is_empty() => {
+            blocks.push(json!({ "type": "text", "text": s }));
+        }
+        Some(Value::Array(arr)) => blocks.extend(arr.iter().cloned()),
+        _ => {}
+    }
+    body["system"] = Value::Array(blocks);
+}
+
 pub struct AnthropicGateway {
     pub runtime: ProviderRuntime,
 }
@@ -106,6 +126,8 @@ impl InferenceGateway for AnthropicGateway {
             "tool",
             false,
         );
+        let mut body = body;
+        apply_anthropic_oauth_system(&self.runtime, &mut body);
         let resp = self.runtime.post_json(&body, cancel).await?;
         let parsed = parse_anthropic(&resp.value);
         let truncated = parsed.stop_reason.as_deref() == Some("max_tokens");
@@ -156,6 +178,7 @@ impl InferenceGateway for AnthropicGateway {
             body["tools"] = json!(tools);
             body["tool_choice"] = json!({ "type": "auto" });
         }
+        apply_anthropic_oauth_system(&self.runtime, &mut body);
         let resp = self.runtime.post_json(&body, cancel).await?;
         let parsed = parse_anthropic(&resp.value);
         let mut texts = Vec::new();
@@ -310,7 +333,8 @@ async fn anthropic_chat_completion(
     on_delta: &(dyn Fn(String) + Send + Sync),
     cancel: &CancellationToken,
 ) -> Result<ChatCompletionOut, AiError> {
-    let body = build_anthropic_chat_body(&runtime.model, &req);
+    let mut body = build_anthropic_chat_body(&runtime.model, &req);
+    apply_anthropic_oauth_system(runtime, &mut body);
     if !req.stream {
         let resp = runtime.post_json(&body, cancel.clone()).await?;
         let mut text = String::new();

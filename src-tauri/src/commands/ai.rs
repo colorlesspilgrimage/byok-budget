@@ -232,7 +232,7 @@ pub async fn ai_upsert_provider_inner(
             .store()
             .delete_secret(&oauth_refresh_token_secret_name(&id));
         sqlx::query(
-            "UPDATE ai_providers SET oauth_source = NULL, oauth_expires_at = NULL, oauth_refresh_error = NULL WHERE id = ?1",
+            "UPDATE ai_providers SET oauth_source = NULL, oauth_expires_at = NULL, oauth_refresh_error = NULL, oauth_account_id = NULL WHERE id = ?1",
         )
         .bind(&id)
         .execute(pool)
@@ -317,7 +317,7 @@ pub async fn ai_save_api_key_inner(
         .store()
         .delete_secret(&oauth_refresh_token_secret_name(provider_id));
     let last4 = compute_key_last4(trimmed);
-    sqlx::query("UPDATE ai_providers SET key_last4 = ?1, oauth_source = NULL, oauth_expires_at = NULL, oauth_refresh_error = NULL, updated_at = ?2 WHERE id = ?3")
+    sqlx::query("UPDATE ai_providers SET key_last4 = ?1, oauth_source = NULL, oauth_expires_at = NULL, oauth_refresh_error = NULL, oauth_account_id = NULL, updated_at = ?2 WHERE id = ?3")
         .bind(&last4)
         .bind(now_iso())
         .bind(provider_id)
@@ -341,7 +341,7 @@ pub async fn ai_clear_api_key_inner(
         .secrets
         .store()
         .delete_secret(&oauth_refresh_token_secret_name(provider_id))?;
-    sqlx::query("UPDATE ai_providers SET key_last4 = NULL, oauth_source = NULL, oauth_expires_at = NULL, oauth_refresh_error = NULL, updated_at = ?1 WHERE id = ?2")
+    sqlx::query("UPDATE ai_providers SET key_last4 = NULL, oauth_source = NULL, oauth_expires_at = NULL, oauth_refresh_error = NULL, oauth_account_id = NULL, updated_at = ?1 WHERE id = ?2")
         .bind(now_iso())
         .bind(provider_id)
         .execute(state.db.pool())
@@ -379,10 +379,20 @@ pub async fn ai_probe_provider_inner(
                         .map(str::to_string)
                 })
         })
-        .unwrap_or_else(|| match row.kind.as_str() {
-            "openai" => "gpt-4o-mini".to_string(),
-            "anthropic" => "claude-3-5-haiku-latest".to_string(),
-            _ => "llama3.1".to_string(),
+        .filter(|m| {
+            !(crate::ai::codex_responses::is_codex_oauth(&row.kind, &row.auth_mode)
+                && m == "gpt-4o-mini")
+        })
+        .unwrap_or_else(|| {
+            if crate::ai::codex_responses::is_codex_oauth(&row.kind, &row.auth_mode) {
+                crate::ai::codex_responses::CODEX_DEFAULT_MODEL.to_string()
+            } else {
+                match row.kind.as_str() {
+                    "openai" => "gpt-4o-mini".to_string(),
+                    "anthropic" => "claude-3-5-haiku-latest".to_string(),
+                    _ => "llama3.1".to_string(),
+                }
+            }
         });
 
     let settings = load_settings(pool).await?;
@@ -1242,6 +1252,10 @@ pub async fn ai_activate_provider_inner(
     let model = model
         .filter(|m| !m.trim().is_empty())
         .map(|m| m.trim().to_string())
+        .filter(|m| {
+            !(crate::ai::codex_responses::is_codex_oauth(&row.kind, &row.auth_mode)
+                && m == "gpt-4o-mini")
+        })
         .unwrap_or_else(|| provider_default_model(&row));
 
     // Live verification: probe /models plus a tiny structured-output inference ping.
@@ -1331,6 +1345,161 @@ pub async fn ai_activate_provider_inner(
     ai_get_readiness_inner(state).await
 }
 
+static OAUTH_LOGIN_WINDOW_MUTEX: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Open an isolated in-app browser window for subscription OAuth and intercept the loopback redirect
+/// via `on_navigation` before any HTTP request is made to the redirect URI.
+async fn run_oauth_login_webview(
+    app: &tauri::AppHandle,
+    plan: crate::ai::oauth_browser::BrowserOauthPlan,
+) -> Result<String, AiError> {
+    use tauri::Manager;
+    let _guard = OAUTH_LOGIN_WINDOW_MUTEX.lock().await;
+
+    let label = "subscription-oauth-login";
+    if let Some(existing) = app.get_webview_window(label) {
+        let _ = existing.close();
+    }
+
+    let authorize_url = tauri::Url::parse(&plan.authorize_url)
+        .map_err(|e| AiError::Config(format!("invalid authorize URL: {e}")))?;
+    let (tx, mut rx) = tokio::sync::oneshot::channel::<Result<String, AiError>>();
+    let tx = std::sync::Arc::new(std::sync::Mutex::new(Some(tx)));
+
+    let expected_redirect = plan.redirect_uri.clone();
+    let expected_state = plan.state.clone();
+    let app_for_nav = app.clone();
+
+    let title = match plan.source {
+        "codex_cli" => "Sign in to ChatGPT — byok-budget",
+        _ => "Sign in to Claude — byok-budget",
+    };
+
+    let window =
+        tauri::WebviewWindowBuilder::new(app, label, tauri::WebviewUrl::External(authorize_url))
+            .title(title)
+            .inner_size(520.0, 780.0)
+            .center()
+            .on_navigation(move |url| {
+                if let Some(res) = crate::ai::oauth_browser::extract_loopback_callback(
+                    url,
+                    &expected_redirect,
+                    &expected_state,
+                ) {
+                    if let Ok(mut guard) = tx.lock() {
+                        if let Some(sender) = guard.take() {
+                            let _ = sender.send(res);
+                        }
+                    }
+                    let app_c = app_for_nav.clone();
+                    tauri::async_runtime::spawn(async move {
+                        if let Some(w) = app_c.get_webview_window("subscription-oauth-login") {
+                            let _ = w.close();
+                        }
+                    });
+                    return false;
+                }
+                // Only allow normal HTTPS pages (never file:/javascript:/intent: top-level navigation).
+                url.scheme() == "https"
+            })
+            .build()
+            .map_err(|e| {
+                AiError::Config(format!("could not open subscription sign-in window: {e}"))
+            })?;
+
+    let _ = window.set_focus();
+
+    let result = tokio::select! {
+        r = &mut rx => r.unwrap_or(Err(AiError::Cancelled)),
+        _ = async {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                if app.get_webview_window(label).is_none() {
+                    break;
+                }
+            }
+        } => Err(AiError::Auth(
+            "Sign-in window was closed before login completed".to_string(),
+        )),
+        _ = tokio::time::sleep(std::time::Duration::from_secs(300)) => {
+            Err(AiError::Config(
+                "Subscription sign-in timed out after 5 minutes".to_string(),
+            ))
+        }
+    };
+
+    if let Some(w) = app.get_webview_window(label) {
+        let _ = w.close();
+    }
+    result
+}
+
+/// Browser OAuth login orchestration decoupled from window creation so tests can drive the callback
+/// through a mock `obtain_code` without opening a GUI window.
+pub async fn ai_browser_oauth_login_with_inner<F, Fut>(
+    state: &AppState,
+    source: &str,
+    provider_id: &str,
+    token_url_override: Option<&str>,
+    obtain_code: F,
+) -> Result<ApiKeyStatus, CommandError>
+where
+    F: FnOnce(crate::ai::oauth_browser::BrowserOauthPlan) -> Fut,
+    Fut: std::future::Future<Output = Result<String, AiError>>,
+{
+    let row = get_provider_row(state.db.pool(), provider_id)
+        .await?
+        .ok_or_else(|| AiError::Config("provider not found".into()))?;
+    match source {
+        "claude_code" if row.kind == "anthropic" => {}
+        "codex_cli" if row.kind == "openai" => {}
+        "claude_code" => {
+            return Err(AiError::Config(
+                "Claude browser sign-in requires an Anthropic provider".to_string(),
+            )
+            .into());
+        }
+        "codex_cli" => {
+            return Err(AiError::Config(
+                "ChatGPT browser sign-in requires an OpenAI provider".to_string(),
+            )
+            .into());
+        }
+        other => {
+            return Err(
+                AiError::Config(format!("unsupported browser OAuth source '{other}'")).into(),
+            );
+        }
+    }
+
+    let plan = crate::ai::oauth_browser::create_browser_oauth_plan(source)?;
+    let code = obtain_code(plan.clone()).await?;
+    let token_url = token_url_override.unwrap_or(plan.token_url);
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| AiError::Network(format!("HTTP client init failed: {e}")))?;
+    let creds = crate::ai::oauth_browser::exchange_authorization_code(
+        &client,
+        token_url,
+        source,
+        &code,
+        &plan.redirect_uri,
+        &plan.verifier,
+        &plan.state,
+    )
+    .await?;
+
+    import_subscription_credentials_with_overrides_inner(
+        state,
+        source,
+        provider_id,
+        creds,
+        token_url_override,
+    )
+    .await
+}
+
 pub async fn ai_import_local_subscription_inner(
     state: &AppState,
     source: &str,
@@ -1343,6 +1512,17 @@ pub async fn ai_import_local_subscription_inner(
             .map_err(|e| AiError::Config(format!("subscription import task failed: {e}")))??;
     import_subscription_credentials_with_overrides_inner(state, source, provider_id, creds, None)
         .await
+}
+
+async fn row_base_is_openai_api(
+    pool: &sqlx::SqlitePool,
+    provider_id: &str,
+) -> Result<bool, sqlx::Error> {
+    let b: Option<String> = sqlx::query_scalar("SELECT base_url FROM ai_providers WHERE id = ?1")
+        .bind(provider_id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(b.as_deref() == Some("https://api.openai.com/v1"))
 }
 
 pub async fn import_subscription_credentials_inner(
@@ -1403,11 +1583,24 @@ pub async fn import_subscription_credentials_with_overrides_inner(
             .set_secret(&oauth_refresh_token_secret_name(provider_id), rt)?;
     }
 
+    // Point Codex subscription providers at ChatGPT's Codex backend unless a custom non-OpenAI base URL is set.
+    if source == "codex_cli"
+        && (row_base_is_openai_api(pool, provider_id).await?
+            || _row.base_url.contains("chatgpt.com"))
+    {
+        sqlx::query("UPDATE ai_providers SET base_url = ?1 WHERE id = ?2")
+            .bind(crate::ai::codex_responses::CODEX_DEFAULT_BASE_URL)
+            .bind(provider_id)
+            .execute(pool)
+            .await?;
+    }
+
     sqlx::query(
-        "UPDATE ai_providers SET auth_mode = 'oauth', oauth_source = ?1, oauth_expires_at = ?2, oauth_refresh_error = NULL, updated_at = ?3 WHERE id = ?4",
+        "UPDATE ai_providers SET auth_mode = 'oauth', oauth_source = ?1, oauth_expires_at = ?2, oauth_refresh_error = NULL, oauth_account_id = ?3, updated_at = ?4 WHERE id = ?5",
     )
     .bind(source)
     .bind(&expires_iso)
+    .bind(&creds.account_id)
     .bind(&now)
     .bind(provider_id)
     .execute(pool)
@@ -1461,6 +1654,23 @@ pub async fn ai_activate_provider(
     state: tauri::State<'_, AppState>,
 ) -> Result<AiReadiness, CommandError> {
     ai_activate_provider_inner(&state, &provider_id, model, api_key).await
+}
+
+#[tauri::command]
+pub async fn ai_browser_oauth_login(
+    source: String,
+    provider_id: String,
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<ApiKeyStatus, CommandError> {
+    ai_browser_oauth_login_with_inner(
+        &state,
+        &source,
+        &provider_id,
+        None,
+        move |plan| async move { run_oauth_login_webview(&app, plan).await },
+    )
+    .await
 }
 
 #[tauri::command]
