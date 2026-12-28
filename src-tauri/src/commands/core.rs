@@ -259,6 +259,7 @@ mod tests {
             SecretsState::with_store(Arc::new(MemorySecretStore::new()), SecretBackend::Keyring);
         let jobs = crate::jobs::JobRunner::new(db.pool().clone(), secrets.shared_store());
         let plaid_runtime = crate::plaid::PlaidRuntime::production(&db, secrets.shared_store());
+        let simplefin_runtime = crate::simplefin::SimplefinRuntime::production();
         AppState {
             db,
             secrets,
@@ -266,6 +267,7 @@ mod tests {
             version: "0.1.0-test".to_string(),
             chat_cancels: Default::default(),
             plaid_runtime,
+            simplefin_runtime,
             minimize_to_tray_on_close: Default::default(),
         }
     }
@@ -277,7 +279,7 @@ mod tests {
         let health = get_app_health_inner(&state).await?;
         assert_eq!(health.version, "0.1.0-test");
         assert!(health.db_ready);
-        assert_eq!(health.migration_count, 10);
+        assert_eq!(health.migration_count, 11);
         assert_eq!(health.secret_backend, SecretBackend::Keyring);
         assert!(!health.secret_vault_locked);
 

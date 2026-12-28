@@ -13,6 +13,7 @@ pub mod notifications;
 pub mod plaid;
 pub mod rules;
 pub mod secrets;
+pub mod simplefin;
 pub mod state;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -51,6 +52,7 @@ pub fn run() {
                 let jobs = crate::jobs::JobRunner::new(db.pool().clone(), secrets.shared_store());
                 let plaid_runtime =
                     crate::plaid::PlaidRuntime::production(&db, secrets.shared_store());
+                let simplefin_runtime = crate::simplefin::SimplefinRuntime::production();
                 let minimize_flag = crate::commands::flags::read_bool_flag(
                     db.pool(),
                     crate::commands::flags::MINIMIZE_TO_TRAY_ON_CLOSE,
@@ -64,6 +66,7 @@ pub fn run() {
                     version: handle.package_info().version.to_string(),
                     chat_cancels: Default::default(),
                     plaid_runtime,
+                    simplefin_runtime,
                     minimize_to_tray_on_close: AtomicBool::new(minimize_flag),
                 })
             })
@@ -78,6 +81,14 @@ pub fn run() {
                     state_ref.plaid_runtime.clone(),
                     Some(state_ref.jobs.clone()),
                     3_000,
+                    60_000,
+                );
+                crate::simplefin::scheduler::spawn_simplefin_scheduler_with_timing(
+                    state_ref.db.clone(),
+                    state_ref.secrets.shared_store(),
+                    state_ref.simplefin_runtime.clone(),
+                    Some(state_ref.jobs.clone()),
+                    5_000,
                     60_000,
                 );
                 crate::ai::oauth_refresh::spawn_oauth_refresh_watcher(
@@ -165,6 +176,16 @@ pub fn run() {
             commands::plaid::plaid_get_recurring_preview,
             commands::plaid::get_recurring_bills,
             commands::plaid::open_external_https_url,
+            commands::simplefin::simplefin_get_config,
+            commands::simplefin::simplefin_save_config,
+            commands::simplefin::simplefin_connect_token,
+            commands::simplefin::simplefin_reconnect_token,
+            commands::simplefin::simplefin_list_connections,
+            commands::simplefin::simplefin_list_account_mapping,
+            commands::simplefin::simplefin_confirm_account_mapping,
+            commands::simplefin::simplefin_sync_now,
+            commands::simplefin::simplefin_disconnect_connection,
+            commands::simplefin::simplefin_open_bridge,
             commands::goals::get_savings_goals,
             commands::goals::create_savings_goal,
             commands::goals::update_savings_goal,
