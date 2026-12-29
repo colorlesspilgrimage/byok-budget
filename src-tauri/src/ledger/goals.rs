@@ -18,7 +18,7 @@ struct GoalRow {
     updated_at: String,
 }
 
-const GOAL_COLS: &str = "id, budget_id, category_id, name, target_minor, target_date, is_archived, created_at, updated_at";
+const GOAL_COLS: &str = crate::db::schema::SAVINGS_GOALS_COLS;
 
 async fn load_goal_row(pool: &SqlitePool, goal_id: &str) -> Result<GoalRow, LedgerError> {
     sqlx::query_as::<_, GoalRow>(&format!(

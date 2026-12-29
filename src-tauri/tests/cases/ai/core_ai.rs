@@ -1,7 +1,5 @@
 //! Integration tests for required core AI activation, subscription OAuth auth, and proactive agent tools.
 
-mod common;
-
 use std::collections::{HashMap, HashSet};
 
 use byok_budget_lib::ai::activation::compute_ai_readiness;
@@ -51,7 +49,7 @@ async fn mount_openai_probe_ok(server: &MockServer) {
 
 #[tokio::test]
 async fn activation_requires_live_verified_credential_and_tracks_fingerprint() {
-    let h = common::Harness::new("subtract-from-next-month-to-budget")
+    let h = crate::common::Harness::new("subtract-from-next-month-to-budget")
         .await
         .unwrap();
 
@@ -145,7 +143,7 @@ async fn activation_requires_live_verified_credential_and_tracks_fingerprint() {
 
 #[tokio::test]
 async fn anthropic_subscription_oauth_uses_bearer_and_survives_models_401() {
-    let h = common::Harness::new("subtract-from-next-month-to-budget")
+    let h = crate::common::Harness::new("subtract-from-next-month-to-budget")
         .await
         .unwrap();
     let server = MockServer::start().await;
@@ -211,7 +209,7 @@ async fn anthropic_subscription_oauth_uses_bearer_and_survives_models_401() {
 
 #[tokio::test]
 async fn savings_goal_tool_and_proactive_insights_work_locally() {
-    let h = common::Harness::new("subtract-from-next-month-to-budget")
+    let h = crate::common::Harness::new("subtract-from-next-month-to-budget")
         .await
         .unwrap();
     assert!(is_allowed_tool_name("get_savings_goals"));

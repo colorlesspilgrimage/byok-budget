@@ -1,5 +1,6 @@
 pub mod budgets;
 mod migrations;
+pub mod schema;
 pub mod undo;
 
 use std::path::{Path, PathBuf};

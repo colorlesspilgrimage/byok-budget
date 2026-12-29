@@ -2,8 +2,6 @@
 //! OpenAI-compatible fallback ladder, job lanes/concurrency/restart/cancel, categorization landing,
 //! optimistic concurrency, cost caps, accept/undo/reject, and secret non-persistence.
 
-mod common;
-
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -76,7 +74,11 @@ fn chat_response(content: &str) -> Value {
     })
 }
 
-async fn setup_loopback_provider(h: &mut common::Harness, base_url: &str, model: &str) -> String {
+async fn setup_loopback_provider(
+    h: &mut crate::common::Harness,
+    base_url: &str,
+    model: &str,
+) -> String {
     let p = ai_upsert_provider_inner(
         &h.state,
         UpsertProviderInput {
@@ -112,7 +114,7 @@ async fn setup_loopback_provider(h: &mut common::Harness, base_url: &str, model:
 
 #[tokio::test]
 async fn core_ai_migration_applied_and_ai_always_on() {
-    let h = common::Harness::new("subtract-from-next-month-to-budget")
+    let h = crate::common::Harness::new("subtract-from-next-month-to-budget")
         .await
         .unwrap();
     let count = h.state.db.migration_count().await.unwrap();
@@ -242,7 +244,7 @@ async fn privacy_pseudonym_redaction_and_egress_preview_never_leak_secret() {
     assert_eq!(p1, p2);
     assert!(p1.starts_with("MERCHANT_") && p1.len() == "MERCHANT_".len() + 8);
 
-    let mut h = common::Harness::new("subtract-from-next-month-to-budget")
+    let mut h = crate::common::Harness::new("subtract-from-next-month-to-budget")
         .await
         .unwrap();
     let acct1 = h
@@ -726,7 +728,7 @@ async fn openai_compat_invalid_schema_steps_down_then_single_repair_and_repair_f
         .mount(&server2)
         .await;
 
-    let mut h = common::Harness::new("subtract-from-next-month-to-budget")
+    let mut h = crate::common::Harness::new("subtract-from-next-month-to-budget")
         .await
         .unwrap();
     let acct = h.acct("checking", "Checking", 100_000, "2026-01-01").await;
@@ -884,7 +886,7 @@ fn tx_ids_from_payload(payload: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn replace_job_runner(h: &mut common::Harness, gw: Arc<dyn InferenceGateway>) {
+fn replace_job_runner(h: &mut crate::common::Harness, gw: Arc<dyn InferenceGateway>) {
     h.state.jobs.shutdown();
     h.state.jobs = JobRunner::new_with_gateway(
         h.state.db.pool().clone(),
@@ -920,7 +922,7 @@ async fn wait_for_job(
 
 #[tokio::test]
 async fn jobs_interactive_lane_precedes_chunked_background() {
-    let mut h = common::Harness::new("subtract-from-next-month-to-budget")
+    let mut h = crate::common::Harness::new("subtract-from-next-month-to-budget")
         .await
         .unwrap();
     let acct = h
@@ -1018,7 +1020,7 @@ async fn jobs_interactive_lane_precedes_chunked_background() {
 
 #[tokio::test]
 async fn jobs_local_provider_semaphore_enforces_concurrency_one() {
-    let mut h = common::Harness::new("subtract-from-next-month-to-budget")
+    let mut h = crate::common::Harness::new("subtract-from-next-month-to-budget")
         .await
         .unwrap();
     let acct = h
@@ -1085,7 +1087,7 @@ async fn jobs_local_provider_semaphore_enforces_concurrency_one() {
 
 #[tokio::test]
 async fn jobs_stale_running_recovery_and_cancel() {
-    let mut h = common::Harness::new("subtract-from-next-month-to-budget")
+    let mut h = crate::common::Harness::new("subtract-from-next-month-to-budget")
         .await
         .unwrap();
     let acct = h
@@ -1200,7 +1202,7 @@ async fn jobs_stale_running_recovery_and_cancel() {
 
 #[tokio::test]
 async fn categorization_candidates_scopes_dismissals_and_optimistic_race() {
-    let mut h = common::Harness::new("subtract-from-next-month-to-budget")
+    let mut h = crate::common::Harness::new("subtract-from-next-month-to-budget")
         .await
         .unwrap();
     let acct_open = h
@@ -1382,7 +1384,7 @@ async fn categorization_candidates_scopes_dismissals_and_optimistic_race() {
 
 #[tokio::test]
 async fn validation_rules_auto_apply_truncation_halving_and_accept_undo_reject_reset() {
-    let mut h = common::Harness::new("subtract-from-next-month-to-budget")
+    let mut h = crate::common::Harness::new("subtract-from-next-month-to-budget")
         .await
         .unwrap();
     let acct = h
@@ -1687,7 +1689,7 @@ async fn validation_rules_auto_apply_truncation_halving_and_accept_undo_reject_r
 
 #[tokio::test]
 async fn cost_cap_blocks_cloud_before_http_but_loopback_exempt() {
-    let h = common::Harness::new("subtract-from-next-month-to-budget")
+    let h = crate::common::Harness::new("subtract-from-next-month-to-budget")
         .await
         .unwrap();
     let acct = h
@@ -1800,7 +1802,7 @@ async fn cost_cap_blocks_cloud_before_http_but_loopback_exempt() {
 
 #[tokio::test]
 async fn api_keys_stored_only_in_secret_store_and_probe_works_without_activation() {
-    let h = common::Harness::new("subtract-from-next-month-to-budget")
+    let h = crate::common::Harness::new("subtract-from-next-month-to-budget")
         .await
         .unwrap();
     let key = "sk-super-private-key-9876543210abcd";
@@ -1948,7 +1950,7 @@ fn windows_contain(haystack: &[u8], needle: &[u8]) -> bool {
 
 #[tokio::test]
 async fn reset_dismissals_and_usage_summary_smoke() {
-    let h = common::Harness::new("subtract-from-next-month-to-budget")
+    let h = crate::common::Harness::new("subtract-from-next-month-to-budget")
         .await
         .unwrap();
     let usage = ai_usage_summary_inner(&h.state).await.unwrap();
@@ -1977,7 +1979,7 @@ async fn egress_preview_matches_fetch_candidates_on_mixed_fixture() {
     use byok_budget_lib::commands::ledger::create_transaction_inner;
     use byok_budget_lib::ledger::models::{CreateTransactionInput, SplitInput};
 
-    let mut h = common::Harness::new("subtract-from-next-month-to-budget")
+    let mut h = crate::common::Harness::new("subtract-from-next-month-to-budget")
         .await
         .unwrap();
     let acct1 = h.acct("checking", "Main", 500_000, "2026-01-01").await;
@@ -2240,7 +2242,7 @@ async fn http_truncation_records_actual_tokens_and_halves_via_one_path() {
         .expect(3)
         .mount(&server_loop)
         .await;
-    let mut h = common::Harness::new("subtract-from-next-month-to-budget")
+    let mut h = crate::common::Harness::new("subtract-from-next-month-to-budget")
         .await
         .unwrap();
     let acct = h.acct("checking", "Main", 100_000, "2026-01-01").await;
