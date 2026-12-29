@@ -62,6 +62,32 @@ pub async fn set_plaid_account_link_tx(
     Ok(())
 }
 
+/// Map a Plaid account type + subtype onto one of the app's local account types.
+pub fn map_plaid_account_type(plaid_type: &str, subtype: Option<&str>) -> String {
+    match plaid_type {
+        "credit" => "credit_card",
+        "loan" => "loan",
+        "depository" => match subtype {
+            Some("savings") => "savings",
+            Some("cash management") | Some("prepaid") | Some("money market") => "checking",
+            _ => "checking",
+        },
+        "investment" | "brokerage" => "other_asset",
+        _ => "other_asset",
+    }
+    .to_string()
+}
+
+/// True when a Plaid account type is compatible with a local account type.
+pub fn plaid_type_compatible(plaid_type: &str, local_type: &str) -> bool {
+    match plaid_type {
+        "credit" => local_type == "credit_card",
+        "depository" => matches!(local_type, "checking" | "savings" | "cash" | "other_asset"),
+        "loan" => matches!(local_type, "loan" | "other_asset"),
+        _ => matches!(local_type, "other_asset" | "checking"),
+    }
+}
+
 /// Set a SimpleFIN account's local link + tracking mode.
 pub async fn set_simplefin_account_link_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
