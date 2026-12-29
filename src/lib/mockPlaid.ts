@@ -23,90 +23,28 @@ import type {
 } from '../types';
 import type { MockBudgetState } from './mockEngine';
 import { MockIpcError, todayIsoDate } from './money';
+import {
+  findBudgetForMapping,
+  localBalanceMinor,
+  nowIso,
+  transactionRowSeed,
+} from './mockSeeds/common';
+import type { MockConnectorHostBase } from './mockSeeds/common';
+import type {
+  MockLinkSessionInternal,
+  MockPfcMapping,
+  MockPlaidAccountInternal,
+  MockPlaidItemInternal,
+} from './mockSeeds/plaidSeeds';
+import {
+  mockPlaidAccounts,
+  plaidItemSeed,
+  plaidLinkSessionSeed,
+  plaidSyncSamples,
+} from './mockSeeds/plaidSeeds';
 
-interface MockPlaidAccountInternal {
-  plaidAccountId: string;
-  name: string;
-  officialName: string;
-  mask: string;
-  plaidType: 'depository' | 'credit' | 'loan';
-  subtype: string;
-  currentBalanceMinor: number;
-  availableBalanceMinor: number | null;
-  isoCurrencyCode: string;
-  trackingMode: string;
-  linkedLocalAccountId: string | null;
-}
-
-interface MockPlaidItemInternal {
-  itemId: string;
-  environment: string;
-  institutionId: string;
-  institutionName: string;
-  status: PlaidItemView['status'];
-  consentExpirationTime: string | null;
-  lastSyncAt: string | null;
-  lastSuccessfulUpdate: string | null;
-  transactionsUpdateStatus: string | null;
-  transactionsCursorSet: boolean;
-  consecutiveErrors: number;
-  lastErrorCode: string | null;
-  lastErrorMessage: string | null;
-  accounts: MockPlaidAccountInternal[];
-  lastSyncSummary: PlaidSyncSummary | null;
-  removed: boolean;
-  /** Next sync will emit a removed tombstone for this many previously-synced transactions. */
-  pendingRemovals: string[];
-  syncCount: number;
-}
-
-interface MockLinkSessionInternal {
-  sessionId: string;
-  kind: 'new' | 'update';
-  status: PlaidLinkSessionStatus['status'];
-  statusMessage: string | null;
-  expiresAt: string;
-  hostedLinkUrl: string;
-  targetItemId: string | null;
-  polls: number;
-  createdItemId: string | null;
-  accountsSnapshot: MockPlaidAccountInternal[];
-}
-
-interface MockPfcMapping {
-  pfcPrimary: string;
-  pfcDetailed: string;
-  categoryId: string;
-  source: string;
-  updatedAt: string;
-}
-
-export interface MockPlaidHost {
-  getState(budgetId: string): MockBudgetState;
-  getBudget(budgetId: string): Budget;
-  listBudgetsRaw(): Budget[];
-  nextUid(prefix: string): string;
-  runMutation<T>(
-    budgetId: string,
-    description: string,
-    fn: (s: MockBudgetState, b: Budget) => T,
-    source?: string,
-    out?: { changeBatchId: string | null },
-  ): T;
-  createAccount(input: {
-    budgetId: string;
-    type: AccountType;
-    name: string;
-    mask?: string | null;
-    startingBalanceMinor?: number | null;
-    startingBalanceDate?: string | null;
-    includeInBudget?: boolean | null;
-  }): Promise<Account>;
+export interface MockPlaidHost extends MockConnectorHostBase {
   computeCategoryAvailable(budgetId: string, categoryId: string, month: string): number;
-}
-
-function nowIso(): string {
-  return new Date().toISOString();
 }
 
 export class MockPlaidService {
@@ -138,34 +76,7 @@ export class MockPlaidService {
   }
 
   private mockAccountsForItem(): MockPlaidAccountInternal[] {
-    return [
-      {
-        plaidAccountId: 'pa_mock_check',
-        name: 'Platypus Everyday Checking',
-        officialName: 'First Platypus Bank Everyday Checking',
-        mask: '0000',
-        plaidType: 'depository',
-        subtype: 'checking',
-        currentBalanceMinor: 245_000,
-        availableBalanceMinor: 245_000,
-        isoCurrencyCode: 'USD',
-        trackingMode: 'budget',
-        linkedLocalAccountId: null,
-      },
-      {
-        plaidAccountId: 'pa_mock_cc',
-        name: 'Platypus Rewards Credit Card',
-        officialName: 'First Platypus Bank Rewards Visa',
-        mask: '1111',
-        plaidType: 'credit',
-        subtype: 'credit card',
-        currentBalanceMinor: -42_000,
-        availableBalanceMinor: null,
-        isoCurrencyCode: 'USD',
-        trackingMode: 'budget',
-        linkedLocalAccountId: null,
-      },
-    ];
+    return mockPlaidAccounts();
   }
 
   private isConfigured(): boolean {
@@ -244,12 +155,6 @@ export class MockPlaidService {
     };
   }
 
-  private findBudgetForMapping(budgetId?: string | null): Budget {
-    const b = budgetId ? this.host.getBudget(budgetId) : this.host.listBudgetsRaw()[0];
-    if (!b) throw new MockIpcError('validation_error', 'create a budget before linking bank accounts');
-    return b;
-  }
-
   private mappingRowFor(acct: MockPlaidAccountInternal, budget: Budget): PlaidAccountMappingRow {
     const s = this.host.getState(budget.id);
     let suggestedLocalId = acct.linkedLocalAccountId;
@@ -271,11 +176,7 @@ export class MockPlaidService {
 
     const linked = acct.linkedLocalAccountId;
     const linkedAcct = linked ? s.accounts.find((a) => a.id === linked) : undefined;
-    const localBalance = linkedAcct
-      ? s.txns
-          .filter((t) => t.accountId === linkedAcct.id && t.sourceDeletedAt === null && t.pending === 0)
-          .reduce((sum, t) => sum + t.amountMinor, 0)
-      : null;
+    const localBalance = linkedAcct ? localBalanceMinor(s, linkedAcct.id) : null;
 
     const suggestedAccountType: AccountType =
       acct.plaidType === 'credit' ? 'credit_card' : acct.plaidType === 'loan' ? 'loan' : (acct.subtype as AccountType);
@@ -308,9 +209,7 @@ export class MockPlaidService {
         const s = this.host.getState(b.id);
         const found = s.accounts.find((a) => a.id === acct.linkedLocalAccountId);
         if (found) {
-          localBalance = s.txns
-            .filter((t) => t.accountId === found.id && t.sourceDeletedAt === null && t.pending === 0)
-            .reduce((sum, t) => sum + t.amountMinor, 0);
+          localBalance = localBalanceMinor(s, found.id);
           break;
         }
       }
@@ -358,7 +257,7 @@ export class MockPlaidService {
   }
 
   private discoveryFor(item: MockPlaidItemInternal): PlaidLinkedItemDiscovery {
-    const budget = this.findBudgetForMapping();
+    const budget = findBudgetForMapping(this.host);
     return {
       itemId: item.itemId,
       institutionName: item.institutionName,
@@ -367,71 +266,44 @@ export class MockPlaidService {
   }
 
   private registerMockItem(env: string, accounts: MockPlaidAccountInternal[], itemId?: string): MockPlaidItemInternal {
-    const id = itemId ?? this.nextItemId();
-    const consent = new Date(Date.now() + 300 * 86_400_000).toISOString();
-    const item: MockPlaidItemInternal = {
-      itemId: id,
+    const item = plaidItemSeed({
+      itemId: itemId ?? this.nextItemId(),
       environment: env,
-      institutionId: 'ins_109508',
-      institutionName: 'First Platypus Bank (Mock)',
-      status: 'active',
-      consentExpirationTime: consent,
-      lastSyncAt: null,
-      lastSuccessfulUpdate: null,
-      transactionsUpdateStatus: 'NOT_READY',
-      transactionsCursorSet: false,
-      consecutiveErrors: 0,
-      lastErrorCode: null,
-      lastErrorMessage: null,
       accounts: structuredClone(accounts),
-      lastSyncSummary: null,
-      removed: false,
-      pendingRemovals: [],
-      syncCount: 0,
-    };
-    this.items.set(id, item);
+    });
+    this.items.set(item.itemId, item);
     return item;
+  }
+
+  private openLinkSession(
+    prefix: string,
+    kind: 'new' | 'update',
+    accountsSnapshot: MockPlaidAccountInternal[],
+    itemId: string | null = null,
+  ): PlaidStartLinkResult {
+    const sessionId = this.host.nextUid(prefix);
+    const hostedLinkUrl = `https://secure.plaid.com/hosted/mock-${kind === 'update' ? 'update-' : ''}${sessionId}`;
+    const session = plaidLinkSessionSeed({
+      sessionId,
+      kind,
+      hostedLinkUrl,
+      accountsSnapshot,
+      targetItemId: itemId,
+      createdItemId: itemId,
+    });
+    this.sessions.set(sessionId, session);
+    return { sessionId, expiresAt: session.expiresAt, hostedLinkUrl };
   }
 
   async plaidStartLink(): Promise<PlaidStartLinkResult> {
     if (!this.isConfigured()) throw new MockIpcError('not_configured', 'Save Plaid client_id and secret before connecting a bank');
-    const sessionId = this.host.nextUid('plaid_sess');
-    const url = `https://secure.plaid.com/hosted/mock-${sessionId}`;
-    const expiresAt = new Date(Date.now() + 30 * 60_000).toISOString();
-    this.sessions.set(sessionId, {
-      sessionId,
-      kind: 'new',
-      status: 'waiting',
-      statusMessage: 'Complete bank sign-in in the browser window that just opened.',
-      expiresAt,
-      hostedLinkUrl: url,
-      targetItemId: null,
-      polls: 0,
-      createdItemId: null,
-      accountsSnapshot: this.mockAccountsForItem(),
-    });
-    return { sessionId, expiresAt, hostedLinkUrl: url };
+    return this.openLinkSession('plaid_sess', 'new', this.mockAccountsForItem());
   }
 
   async plaidStartUpdateMode(itemId: string): Promise<PlaidStartLinkResult> {
     const item = this.items.get(itemId);
     if (!item || item.removed) throw new MockIpcError('not_found', `item ${itemId} not found`);
-    const sessionId = this.host.nextUid('plaid_upd');
-    const url = `https://secure.plaid.com/hosted/mock-update-${sessionId}`;
-    const expiresAt = new Date(Date.now() + 30 * 60_000).toISOString();
-    this.sessions.set(sessionId, {
-      sessionId,
-      kind: 'update',
-      status: 'waiting',
-      statusMessage: 'Re-authenticate your bank login in the browser.',
-      expiresAt,
-      hostedLinkUrl: url,
-      targetItemId: itemId,
-      polls: 0,
-      createdItemId: itemId,
-      accountsSnapshot: item.accounts,
-    });
-    return { sessionId, expiresAt, hostedLinkUrl: url };
+    return this.openLinkSession('plaid_upd', 'update', item.accounts, itemId);
   }
 
   async plaidGetLinkSession(sessionId: string): Promise<PlaidLinkSessionStatus> {
@@ -505,7 +377,7 @@ export class MockPlaidService {
   async plaidListAccountMapping(itemId: string, budgetId?: string | null): Promise<PlaidAccountMappingRow[]> {
     const item = this.items.get(itemId);
     if (!item || item.removed) throw new MockIpcError('not_found', `item ${itemId} not found`);
-    const b = this.findBudgetForMapping(budgetId);
+    const b = findBudgetForMapping(this.host, budgetId);
     return item.accounts.map((a) => this.mappingRowFor(a, b));
   }
 
@@ -516,7 +388,7 @@ export class MockPlaidService {
   ): Promise<PlaidSyncSummary> {
     const item = this.items.get(itemId);
     if (!item || item.removed) throw new MockIpcError('not_found', `item ${itemId} not found`);
-    const b = this.findBudgetForMapping(budgetId);
+    const b = findBudgetForMapping(this.host, budgetId);
 
     for (const d of decisions) {
       const pa = item.accounts.find((a) => a.plaidAccountId === d.plaidAccountId);
@@ -604,12 +476,7 @@ export class MockPlaidService {
     const pfcMap = (primary: string, detailed: string) => this.pfcMappings.find(
       (m) => m.pfcPrimary === primary && m.pfcDetailed === detailed && m.source === 'user',
     ) ?? this.pfcMappings.find((m) => m.pfcPrimary === primary && m.pfcDetailed === '' && m.source === 'user');
-    const isCc = localAcct.type === 'credit_card';
-    const samples: Array<{ ext: string; payee: string; plaidAmount: number; primary: string; detailed: string }> = [
-      { ext: `${item.itemId}_coffee_${pa.plaidAccountId}`, payee: 'Platypus Cafe', plaidAmount: 4.5, primary: 'FOOD_AND_DRINK', detailed: 'FOOD_AND_DRINK_COFFEE',  },
-      { ext: `${item.itemId}_groc_${pa.plaidAccountId}`, payee: 'Green Valley Market', plaidAmount: 32.5, primary: 'FOOD_AND_DRINK', detailed: 'FOOD_AND_DRINK_GROCERIES' },
-      ...(isCc ? [] : [{ ext: `${item.itemId}_pay_${pa.plaidAccountId}`, payee: 'Acme Payroll Deposit', plaidAmount: -1250, primary: 'INCOME', detailed: 'INCOME_WAGES' }]),
-    ];
+    const samples = plaidSyncSamples(item.itemId, pa.plaidAccountId, localAcct.type === 'credit_card');
 
     let added = 0;
     for (const sample of samples) {
@@ -621,36 +488,23 @@ export class MockPlaidService {
       const uncatId = s.categories.find((c) => c.name === 'Uncategorized' && c.isIncome === 0 && c.isCreditCardPayment === 0)?.id ?? null;
       const mappedCategoryId: string | null = specific?.categoryId ?? fallback ?? null;
       const categoryId: string | null = mappedCategoryId ?? uncatId;
-      const mappedUser = mappedCategoryId !== null;
-      s.txns.push({
+      const now = nowIso();
+      s.txns.push(transactionRowSeed({
         id: this.host.nextUid('txn'),
         budgetId: bid,
         accountId: localAcct.id,
         postedDate: date,
         amountMinor: internalMinor,
-        payeeId: null,
         rawPayee: sample.payee,
-        normalizedPayee: sample.payee.toLowerCase(),
-        memo: '',
-        isCleared: 0,
-        isReconciled: 0,
-        pending: 0,
         source: 'plaid',
-        isOpeningBalance: 0,
         externalId: sample.ext,
-        pendingTransactionId: null,
-        importHash: null,
-        importBatchId: null,
-        transferPairId: null,
         categoryId,
         plaidPfcPrimary: sample.primary,
         plaidPfcDetailed: sample.detailed,
-        userEditedFieldsJson: '{}',
-        sourceDeletedAt: null,
-        reviewStatus: mappedUser ? 'ok' : 'needs_review',
-        createdAt: nowIso(),
-        updatedAt: nowIso(),
-      });
+        reviewStatus: mappedCategoryId !== null ? 'ok' : 'needs_review',
+        createdAt: now,
+        updatedAt: now,
+      }));
       added += 1;
     }
     return { added, skippedCurrency: 0 };
@@ -857,7 +711,7 @@ export class MockPlaidService {
     if (this.environment !== 'sandbox') throw new MockIpcError('sandbox_only', 'Sandbox tools only work in sandbox environment');
     if (!this.isConfigured()) throw new MockIpcError('not_configured', 'Save sandbox client_id and secret first');
     const item = this.registerMockItem('sandbox', this.mockAccountsForItem());
-    const b = this.findBudgetForMapping();
+    const b = findBudgetForMapping(this.host);
     return { itemId: item.itemId, accounts: item.accounts.map((a) => this.mappingRowFor(a, b)) };
   }
 
