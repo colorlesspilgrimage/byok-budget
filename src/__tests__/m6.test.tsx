@@ -74,7 +74,7 @@ describe('M6 Onboarding Wizard', () => {
     expect(created?.currencyCode).toBe('EUR');
     expect(screen.queryByTestId('ai-activation-gate')).toBeNull();
     expect(await screen.findByTestId('agent-panel')).toBeInTheDocument();
-  });
+  }, 15_000);
 
   it('rejects invalid AI credentials on step 4 and requires verified activation before finishing', async () => {
     const user = userEvent.setup();
@@ -154,7 +154,7 @@ describe('M6 Command Palette, global shortcuts, menus', () => {
 
     // Header button opens palette.
     await user.click(screen.getByRole('button', { name: /Search \/ Cmd K/ }));
-    const input = screen.getByPlaceholderText('Type a command or page...');
+    const input = await screen.findByPlaceholderText('Type a command or page...');
     expect(input).toBeInTheDocument();
 
     // Escape closes.
@@ -163,7 +163,7 @@ describe('M6 Command Palette, global shortcuts, menus', () => {
 
     // Ctrl+K opens.
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
-    const input2 = screen.getByPlaceholderText('Type a command or page...');
+    const input2 = await screen.findByPlaceholderText('Type a command or page...');
     // Filter to navigation commands (12 items) and wrap ArrowUp -> last is Go to Settings.
     fireEvent.change(input2, { target: { value: 'Go to ' } });
     fireEvent.keyDown(input2, { key: 'ArrowUp' });
@@ -172,7 +172,7 @@ describe('M6 Command Palette, global shortcuts, menus', () => {
 
     // Ctrl+K again, ArrowDown moves to second match -> Go to Transactions.
     fireEvent.keyDown(window, { key: 'k', metaKey: true });
-    const input3 = screen.getByPlaceholderText('Type a command or page...');
+    const input3 = await screen.findByPlaceholderText('Type a command or page...');
     fireEvent.change(input3, { target: { value: 'Go to ' } });
     fireEvent.keyDown(input3, { key: 'ArrowDown' });
     fireEvent.keyDown(input3, { key: 'Enter' });

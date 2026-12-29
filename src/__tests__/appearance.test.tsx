@@ -12,7 +12,7 @@ import {
   normalizeAccentPreference,
 } from '../lib/appearance';
 import { MockIpc } from '../lib/mockIpc';
-import { App } from '../App';
+import { App as StaticApp } from '../App';
 import { activateMockAi } from './testUtils';
 
 async function loadAppearanceFresh() {
@@ -114,12 +114,18 @@ describe('appearance engine & tokens', () => {
 });
 
 describe('AppearanceCard integration with App', () => {
+  // Fresh module instances per test so lazily imported pages share the same
+  // workspace context module as the App tree.
+  let App: typeof StaticApp = StaticApp;
+
   beforeEach(async () => {
     cleanup();
     getAppearanceStorage().clear();
-    const mod = await loadAppearanceFresh();
-    mod.setDarkPreference(false);
-    mod.setAccentPreference({ presetId: 'teal' });
+    vi.resetModules();
+    const appearance = await import('../lib/appearance');
+    appearance.setDarkPreference(false);
+    appearance.setAccentPreference({ presetId: 'teal' });
+    App = (await import('../App')).App;
   });
 
   async function openSettings(user: ReturnType<typeof userEvent.setup>) {

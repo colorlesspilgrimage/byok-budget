@@ -316,7 +316,9 @@ describe('M2 UI integration', () => {
 
     await screen.findByLabelText('Active budget');
     await user.click(screen.getByRole('button', { name: 'Settings' }));
-    await user.click(await screen.findByRole('button', { name: /Load demo budget/i }));
+    await user.click(
+      await screen.findByRole('button', { name: /Load demo budget/i }, { timeout: 5000 }),
+    );
 
     await waitFor(() => expect(within(document.querySelector('header')!).getAllByText('DEMO DATA')).toHaveLength(1));
     const selector = screen.getByLabelText('Active budget') as HTMLSelectElement;
@@ -339,6 +341,7 @@ describe('M2 UI integration', () => {
 
     await user.click(await screen.findByRole('button', { name: 'Import' }));
     expect(await screen.findByRole('heading', { name: 'Import CSV' })).toBeInTheDocument();
+    await screen.findByLabelText('Bank preset', undefined, { timeout: 5000 });
     await user.selectOptions(screen.getByLabelText('Bank preset'), 'chase_checking');
     await user.type(screen.getByLabelText('Paste CSV text'), CHASE_CSV);
     await user.click(screen.getByRole('button', { name: /Preview pasted CSV/i }));
