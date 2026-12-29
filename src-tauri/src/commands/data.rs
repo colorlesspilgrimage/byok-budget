@@ -15,6 +15,7 @@ use crate::demo::{
     create_demo_budget as build_demo_budget, remove_demo_budgets as remove_demo_impl,
     RemoveDemoResult,
 };
+use crate::ipc_command;
 use crate::ledger::{new_id, LedgerError};
 use crate::state::AppState;
 
@@ -57,6 +58,7 @@ fn parent_join(parent: Option<&std::path::Path>, name: &str) -> std::path::PathB
     }
 }
 
+#[ipc_command]
 pub async fn export_transactions_csv_inner(
     state: &AppState,
     budget_id: &str,
@@ -68,6 +70,7 @@ pub async fn export_transactions_csv_inner(
     Ok(res)
 }
 
+#[ipc_command]
 pub async fn export_budget_allocations_csv_inner(
     state: &AppState,
     budget_id: &str,
@@ -81,6 +84,7 @@ pub async fn export_budget_allocations_csv_inner(
     Ok(res)
 }
 
+#[ipc_command]
 pub async fn export_categories_csv_inner(
     state: &AppState,
     budget_id: &str,
@@ -92,6 +96,7 @@ pub async fn export_categories_csv_inner(
     Ok(res)
 }
 
+#[ipc_command]
 pub async fn export_full_json_inner(
     state: &AppState,
     budget_id: &str,
@@ -110,6 +115,7 @@ pub async fn export_full_json_inner(
     })
 }
 
+#[ipc_command]
 pub async fn import_full_json_preview_inner(
     path: &str,
 ) -> Result<ImportFullJsonPreview, CommandError> {
@@ -117,6 +123,7 @@ pub async fn import_full_json_preview_inner(
     Ok(preview_full_json_value(&v)?)
 }
 
+#[ipc_command]
 pub async fn import_full_json_inner(
     state: &AppState,
     path: &str,
@@ -129,6 +136,7 @@ pub async fn import_full_json_inner(
     Ok(res)
 }
 
+#[ipc_command]
 pub async fn create_encrypted_backup_inner(
     state: &AppState,
     path: &str,
@@ -137,6 +145,7 @@ pub async fn create_encrypted_backup_inner(
     Ok(create_backup_impl(&state.db, &state.version, path, passphrase).await?)
 }
 
+#[ipc_command]
 pub async fn inspect_encrypted_backup_inner(
     state: &AppState,
     path: &str,
@@ -154,10 +163,12 @@ pub async fn restore_encrypted_backup_inner(
     Ok(restore_backup_impl(&state.db, path, passphrase, mode).await?)
 }
 
+#[ipc_command]
 pub async fn create_demo_budget_inner(state: &AppState) -> Result<Budget, CommandError> {
     Ok(build_demo_budget(state).await?)
 }
 
+#[ipc_command]
 pub async fn remove_demo_budgets_inner(state: &AppState) -> Result<RemoveDemoResult, CommandError> {
     Ok(remove_demo_impl(state).await?)
 }
@@ -165,83 +176,6 @@ pub async fn remove_demo_budgets_inner(state: &AppState) -> Result<RemoveDemoRes
 // ---------------------------------------------------------------------------
 // Tauri command handlers.
 // ---------------------------------------------------------------------------
-
-#[tauri::command]
-pub async fn export_transactions_csv(
-    budget_id: String,
-    path: String,
-    state: tauri::State<'_, AppState>,
-) -> Result<ExportResult, CommandError> {
-    export_transactions_csv_inner(&state, &budget_id, &path).await
-}
-
-#[tauri::command]
-pub async fn export_budget_allocations_csv(
-    budget_id: String,
-    path: String,
-    month: Option<String>,
-    end_month: Option<String>,
-    state: tauri::State<'_, AppState>,
-) -> Result<ExportResult, CommandError> {
-    export_budget_allocations_csv_inner(
-        &state,
-        &budget_id,
-        &path,
-        month.as_deref(),
-        end_month.as_deref(),
-    )
-    .await
-}
-
-#[tauri::command]
-pub async fn export_categories_csv(
-    budget_id: String,
-    path: String,
-    state: tauri::State<'_, AppState>,
-) -> Result<ExportResult, CommandError> {
-    export_categories_csv_inner(&state, &budget_id, &path).await
-}
-
-#[tauri::command]
-pub async fn export_full_json(
-    budget_id: String,
-    path: String,
-    state: tauri::State<'_, AppState>,
-) -> Result<ExportResult, CommandError> {
-    export_full_json_inner(&state, &budget_id, &path).await
-}
-
-#[tauri::command]
-pub async fn import_full_json_preview(path: String) -> Result<ImportFullJsonPreview, CommandError> {
-    import_full_json_preview_inner(&path).await
-}
-
-#[tauri::command]
-pub async fn import_full_json(
-    path: String,
-    new_budget_name: Option<String>,
-    state: tauri::State<'_, AppState>,
-) -> Result<ImportFullJsonResult, CommandError> {
-    import_full_json_inner(&state, &path, new_budget_name.as_deref()).await
-}
-
-#[tauri::command]
-pub async fn create_encrypted_backup(
-    path: String,
-    passphrase: String,
-    state: tauri::State<'_, AppState>,
-) -> Result<CreateBackupResult, CommandError> {
-    create_encrypted_backup_inner(&state, &path, &passphrase).await
-}
-
-#[tauri::command]
-pub async fn inspect_encrypted_backup(
-    path: String,
-    passphrase: String,
-    state: tauri::State<'_, AppState>,
-) -> Result<BackupInspection, CommandError> {
-    inspect_encrypted_backup_inner(&state, &path, &passphrase).await
-}
 
 #[tauri::command]
 pub async fn restore_encrypted_backup(
@@ -257,16 +191,4 @@ pub async fn restore_encrypted_backup(
         mode.as_deref().unwrap_or("replace_current_database"),
     )
     .await
-}
-
-#[tauri::command]
-pub async fn create_demo_budget(state: tauri::State<'_, AppState>) -> Result<Budget, CommandError> {
-    create_demo_budget_inner(&state).await
-}
-
-#[tauri::command]
-pub async fn remove_demo_budgets(
-    state: tauri::State<'_, AppState>,
-) -> Result<RemoveDemoResult, CommandError> {
-    remove_demo_budgets_inner(&state).await
 }

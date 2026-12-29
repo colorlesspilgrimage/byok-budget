@@ -2,6 +2,7 @@ use crate::db::undo::{
     get_budget_revision as get_budget_revision_db, list_change_batches as list_change_batches_db,
     undo_batch_tx, ChangeBatch, UndoResult,
 };
+use crate::ipc_command;
 use crate::ledger::LedgerError;
 use crate::state::AppState;
 
@@ -15,6 +16,7 @@ pub async fn list_change_batches_inner(
     Ok(list_change_batches_db(state.db.pool(), budget_id, limit).await?)
 }
 
+#[ipc_command]
 pub async fn undo_change_batch_inner(
     state: &AppState,
     budget_id: &str,
@@ -48,6 +50,7 @@ pub async fn undo_change_batch_inner(
     Ok(result)
 }
 
+#[ipc_command]
 pub async fn get_budget_revision_inner(
     state: &AppState,
     budget_id: &str,
@@ -62,21 +65,4 @@ pub async fn list_change_batches(
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<ChangeBatch>, CommandError> {
     list_change_batches_inner(&state, &budget_id, limit.unwrap_or(50)).await
-}
-
-#[tauri::command]
-pub async fn undo_change_batch(
-    budget_id: String,
-    batch_id: Option<String>,
-    state: tauri::State<'_, AppState>,
-) -> Result<UndoResult, CommandError> {
-    undo_change_batch_inner(&state, &budget_id, batch_id.as_deref()).await
-}
-
-#[tauri::command]
-pub async fn get_budget_revision(
-    budget_id: String,
-    state: tauri::State<'_, AppState>,
-) -> Result<i64, CommandError> {
-    get_budget_revision_inner(&state, &budget_id).await
 }

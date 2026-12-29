@@ -7,6 +7,7 @@ use serde::Serialize;
 use tauri::State;
 
 use crate::ai::recurring::{detect_recurring_bills, RecurringBill};
+use crate::ipc_command;
 use crate::plaid::types::*;
 use crate::plaid::PlaidError;
 use crate::state::AppState;
@@ -17,10 +18,12 @@ use super::core::CommandError;
 // Inner testable functions (no Tauri runtime required)
 // ---------------------------------------------------------------------------
 
+#[ipc_command]
 pub async fn plaid_get_config_inner(state: &AppState) -> Result<PlaidConfigView, CommandError> {
     Ok(state.plaid_service().get_config().await?)
 }
 
+#[ipc_command]
 pub async fn plaid_save_config_inner(
     state: &AppState,
     patch: PlaidConfigPatch,
@@ -28,6 +31,7 @@ pub async fn plaid_save_config_inner(
     Ok(state.plaid_service().save_config(patch).await?)
 }
 
+#[ipc_command]
 pub async fn plaid_save_secret_inner(
     state: &AppState,
     secret: String,
@@ -35,16 +39,19 @@ pub async fn plaid_save_secret_inner(
     Ok(state.plaid_service().save_secret(secret).await?)
 }
 
+#[ipc_command]
 pub async fn plaid_clear_secret_inner(state: &AppState) -> Result<PlaidSecretStatus, CommandError> {
     Ok(state.plaid_service().clear_secret().await?)
 }
 
+#[ipc_command]
 pub async fn plaid_test_credentials_inner(
     state: &AppState,
 ) -> Result<PlaidTestCredentialsResult, CommandError> {
     Ok(state.plaid_service().test_credentials().await?)
 }
 
+#[ipc_command]
 pub async fn plaid_start_link_inner(
     state: &AppState,
 ) -> Result<PlaidStartLinkResult, CommandError> {
@@ -54,6 +61,7 @@ pub async fn plaid_start_link_inner(
     Ok(res)
 }
 
+#[ipc_command]
 pub async fn plaid_get_link_session_inner(
     state: &AppState,
     session_id: &str,
@@ -85,6 +93,7 @@ pub async fn plaid_get_link_session_inner(
     Ok(svc.get_link_session(session_id).await?)
 }
 
+#[ipc_command]
 pub async fn plaid_cancel_link_session_inner(
     state: &AppState,
     session_id: &str,
@@ -95,6 +104,7 @@ pub async fn plaid_cancel_link_session_inner(
         .await?)
 }
 
+#[ipc_command]
 pub async fn plaid_start_update_mode_inner(
     state: &AppState,
     item_id: &str,
@@ -105,6 +115,7 @@ pub async fn plaid_start_update_mode_inner(
     Ok(res)
 }
 
+#[ipc_command]
 pub async fn plaid_list_account_mapping_inner(
     state: &AppState,
     item_id: &str,
@@ -116,6 +127,7 @@ pub async fn plaid_list_account_mapping_inner(
         .await?)
 }
 
+#[ipc_command]
 pub async fn plaid_confirm_account_mapping_inner(
     state: &AppState,
     item_id: &str,
@@ -128,10 +140,12 @@ pub async fn plaid_confirm_account_mapping_inner(
         .await?)
 }
 
+#[ipc_command]
 pub async fn plaid_list_items_inner(state: &AppState) -> Result<Vec<PlaidItemView>, CommandError> {
     Ok(state.plaid_service().list_items().await?)
 }
 
+#[ipc_command]
 pub async fn plaid_sync_now_inner(
     state: &AppState,
     item_id: Option<&str>,
@@ -139,6 +153,7 @@ pub async fn plaid_sync_now_inner(
     Ok(state.plaid_service().sync_now(item_id).await?)
 }
 
+#[ipc_command]
 pub async fn plaid_force_refresh_inner(
     state: &AppState,
     item_id: &str,
@@ -146,6 +161,7 @@ pub async fn plaid_force_refresh_inner(
     Ok(state.plaid_service().force_refresh(item_id).await?)
 }
 
+#[ipc_command]
 pub async fn plaid_disconnect_item_inner(
     state: &AppState,
     item_id: &str,
@@ -154,6 +170,7 @@ pub async fn plaid_disconnect_item_inner(
     Ok(state.plaid_service().disconnect_item(item_id, mode).await?)
 }
 
+#[ipc_command]
 pub async fn plaid_list_removed_transactions_inner(
     state: &AppState,
     budget_id: &str,
@@ -164,6 +181,7 @@ pub async fn plaid_list_removed_transactions_inner(
         .await?)
 }
 
+#[ipc_command]
 pub async fn plaid_keep_removed_transactions_inner(
     state: &AppState,
     ids: &[String],
@@ -171,6 +189,7 @@ pub async fn plaid_keep_removed_transactions_inner(
     Ok(state.plaid_service().keep_removed_transactions(ids).await?)
 }
 
+#[ipc_command]
 pub async fn plaid_confirm_remove_transactions_inner(
     state: &AppState,
     budget_id: &str,
@@ -182,12 +201,14 @@ pub async fn plaid_confirm_remove_transactions_inner(
         .await?)
 }
 
+#[ipc_command]
 pub async fn plaid_sandbox_create_test_item_inner(
     state: &AppState,
 ) -> Result<PlaidSandboxItemResult, CommandError> {
     Ok(state.plaid_service().sandbox_create_test_item().await?)
 }
 
+#[ipc_command]
 pub async fn plaid_sandbox_reset_login_inner(
     state: &AppState,
     item_id: &str,
@@ -199,6 +220,7 @@ pub async fn plaid_sandbox_reset_login_inner(
     Ok(())
 }
 
+#[ipc_command]
 pub async fn plaid_list_pfc_mappings_inner(
     state: &AppState,
     budget_id: &str,
@@ -206,6 +228,7 @@ pub async fn plaid_list_pfc_mappings_inner(
     Ok(state.plaid_service().list_pfc_mappings(budget_id).await?)
 }
 
+#[ipc_command]
 pub async fn plaid_set_pfc_mapping_inner(
     state: &AppState,
     pfc_primary: &str,
@@ -218,6 +241,7 @@ pub async fn plaid_set_pfc_mapping_inner(
         .await?)
 }
 
+#[ipc_command]
 pub async fn plaid_delete_pfc_mapping_inner(
     state: &AppState,
     pfc_primary: &str,
@@ -229,6 +253,7 @@ pub async fn plaid_delete_pfc_mapping_inner(
         .await?)
 }
 
+#[ipc_command]
 pub async fn plaid_learn_pfc_mapping_inner(
     state: &AppState,
     transaction_id: &str,
@@ -239,6 +264,7 @@ pub async fn plaid_learn_pfc_mapping_inner(
         .await?)
 }
 
+#[ipc_command]
 pub async fn plaid_get_recurring_preview_inner(
     state: &AppState,
     item_id: &str,
@@ -249,6 +275,7 @@ pub async fn plaid_get_recurring_preview_inner(
         .await?)
 }
 
+#[ipc_command]
 pub async fn get_recurring_bills_inner(
     state: &AppState,
     budget_id: &str,
@@ -303,215 +330,6 @@ pub struct OpenExternalUrlResult {
 // ---------------------------------------------------------------------------
 // Tauri IPC wrappers (access_token / secret / public_token NEVER accepted from IPC)
 // ---------------------------------------------------------------------------
-
-#[tauri::command]
-pub async fn plaid_get_config(state: State<'_, AppState>) -> Result<PlaidConfigView, CommandError> {
-    plaid_get_config_inner(&state).await
-}
-
-#[tauri::command]
-pub async fn plaid_save_config(
-    patch: PlaidConfigPatch,
-    state: State<'_, AppState>,
-) -> Result<PlaidConfigView, CommandError> {
-    plaid_save_config_inner(&state, patch).await
-}
-
-#[tauri::command]
-pub async fn plaid_save_secret(
-    secret: String,
-    state: State<'_, AppState>,
-) -> Result<PlaidSecretStatus, CommandError> {
-    plaid_save_secret_inner(&state, secret).await
-}
-
-#[tauri::command]
-pub async fn plaid_clear_secret(
-    state: State<'_, AppState>,
-) -> Result<PlaidSecretStatus, CommandError> {
-    plaid_clear_secret_inner(&state).await
-}
-
-#[tauri::command]
-pub async fn plaid_test_credentials(
-    state: State<'_, AppState>,
-) -> Result<PlaidTestCredentialsResult, CommandError> {
-    plaid_test_credentials_inner(&state).await
-}
-
-#[tauri::command]
-pub async fn plaid_start_link(
-    state: State<'_, AppState>,
-) -> Result<PlaidStartLinkResult, CommandError> {
-    plaid_start_link_inner(&state).await
-}
-
-#[tauri::command]
-pub async fn plaid_get_link_session(
-    session_id: String,
-    state: State<'_, AppState>,
-) -> Result<PlaidLinkSessionStatus, CommandError> {
-    plaid_get_link_session_inner(&state, &session_id).await
-}
-
-#[tauri::command]
-pub async fn plaid_cancel_link_session(
-    session_id: String,
-    state: State<'_, AppState>,
-) -> Result<PlaidLinkSessionStatus, CommandError> {
-    plaid_cancel_link_session_inner(&state, &session_id).await
-}
-
-#[tauri::command]
-pub async fn plaid_start_update_mode(
-    item_id: String,
-    state: State<'_, AppState>,
-) -> Result<PlaidStartLinkResult, CommandError> {
-    plaid_start_update_mode_inner(&state, &item_id).await
-}
-
-#[tauri::command]
-pub async fn plaid_list_account_mapping(
-    item_id: String,
-    budget_id: Option<String>,
-    state: State<'_, AppState>,
-) -> Result<Vec<PlaidAccountMappingRow>, CommandError> {
-    plaid_list_account_mapping_inner(&state, &item_id, budget_id.as_deref()).await
-}
-
-#[tauri::command]
-pub async fn plaid_confirm_account_mapping(
-    item_id: String,
-    decisions: Vec<PlaidMappingDecision>,
-    budget_id: Option<String>,
-    state: State<'_, AppState>,
-) -> Result<PlaidSyncSummary, CommandError> {
-    plaid_confirm_account_mapping_inner(&state, &item_id, decisions, budget_id.as_deref()).await
-}
-
-#[tauri::command]
-pub async fn plaid_list_items(
-    state: State<'_, AppState>,
-) -> Result<Vec<PlaidItemView>, CommandError> {
-    plaid_list_items_inner(&state).await
-}
-
-#[tauri::command]
-pub async fn plaid_sync_now(
-    item_id: Option<String>,
-    state: State<'_, AppState>,
-) -> Result<Vec<PlaidSyncSummary>, CommandError> {
-    plaid_sync_now_inner(&state, item_id.as_deref()).await
-}
-
-#[tauri::command]
-pub async fn plaid_force_refresh(
-    item_id: String,
-    state: State<'_, AppState>,
-) -> Result<String, CommandError> {
-    plaid_force_refresh_inner(&state, &item_id).await
-}
-
-#[tauri::command]
-pub async fn plaid_disconnect_item(
-    item_id: String,
-    mode: String,
-    state: State<'_, AppState>,
-) -> Result<PlaidDisconnectResult, CommandError> {
-    plaid_disconnect_item_inner(&state, &item_id, &mode).await
-}
-
-#[tauri::command]
-pub async fn plaid_list_removed_transactions(
-    budget_id: String,
-    state: State<'_, AppState>,
-) -> Result<Vec<RemovedTransactionView>, CommandError> {
-    plaid_list_removed_transactions_inner(&state, &budget_id).await
-}
-
-#[tauri::command]
-pub async fn plaid_keep_removed_transactions(
-    ids: Vec<String>,
-    state: State<'_, AppState>,
-) -> Result<i64, CommandError> {
-    plaid_keep_removed_transactions_inner(&state, &ids).await
-}
-
-#[tauri::command]
-pub async fn plaid_confirm_remove_transactions(
-    budget_id: String,
-    ids: Vec<String>,
-    state: State<'_, AppState>,
-) -> Result<ConfirmRemoveResult, CommandError> {
-    plaid_confirm_remove_transactions_inner(&state, &budget_id, &ids).await
-}
-
-#[tauri::command]
-pub async fn plaid_sandbox_create_test_item(
-    state: State<'_, AppState>,
-) -> Result<PlaidSandboxItemResult, CommandError> {
-    plaid_sandbox_create_test_item_inner(&state).await
-}
-
-#[tauri::command]
-pub async fn plaid_sandbox_reset_login(
-    item_id: String,
-    state: State<'_, AppState>,
-) -> Result<(), CommandError> {
-    plaid_sandbox_reset_login_inner(&state, &item_id).await
-}
-
-#[tauri::command]
-pub async fn plaid_list_pfc_mappings(
-    budget_id: String,
-    state: State<'_, AppState>,
-) -> Result<PlaidPfcMappingsOverview, CommandError> {
-    plaid_list_pfc_mappings_inner(&state, &budget_id).await
-}
-
-#[tauri::command]
-pub async fn plaid_set_pfc_mapping(
-    pfc_primary: String,
-    pfc_detailed: Option<String>,
-    category_id: String,
-    state: State<'_, AppState>,
-) -> Result<(), CommandError> {
-    plaid_set_pfc_mapping_inner(&state, &pfc_primary, pfc_detailed.as_deref(), &category_id).await
-}
-
-#[tauri::command]
-pub async fn plaid_delete_pfc_mapping(
-    pfc_primary: String,
-    pfc_detailed: Option<String>,
-    state: State<'_, AppState>,
-) -> Result<(), CommandError> {
-    plaid_delete_pfc_mapping_inner(&state, &pfc_primary, pfc_detailed.as_deref()).await
-}
-
-#[tauri::command]
-pub async fn plaid_learn_pfc_mapping(
-    transaction_id: String,
-    state: State<'_, AppState>,
-) -> Result<bool, CommandError> {
-    plaid_learn_pfc_mapping_inner(&state, &transaction_id).await
-}
-
-#[tauri::command]
-pub async fn plaid_get_recurring_preview(
-    item_id: String,
-    state: State<'_, AppState>,
-) -> Result<PlaidRecurringPreview, CommandError> {
-    plaid_get_recurring_preview_inner(&state, &item_id).await
-}
-
-#[tauri::command]
-pub async fn get_recurring_bills(
-    budget_id: String,
-    days_ahead: Option<u32>,
-    state: State<'_, AppState>,
-) -> Result<Vec<RecurringBill>, CommandError> {
-    get_recurring_bills_inner(&state, &budget_id, days_ahead).await
-}
 
 #[tauri::command]
 pub async fn open_external_https_url(

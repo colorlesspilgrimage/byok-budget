@@ -6,10 +6,12 @@ use crate::importer::{
     csv_presets as builtin_csv_presets, CommitCsvImportInput, CommitCsvImportResult, CsvMapping,
     CsvPreset, CsvPreview, ImportBatch, ImportBatchRollbackReport,
 };
+use crate::ipc_command;
 use crate::state::AppState;
 
 use super::core::CommandError;
 
+#[ipc_command]
 pub async fn preview_csv_file_inner(
     state: &AppState,
     path: &str,
@@ -19,6 +21,7 @@ pub async fn preview_csv_file_inner(
     Ok(preview_csv_file_pool(state.db.pool(), path, account_id, mapping).await?)
 }
 
+#[ipc_command]
 pub async fn preview_csv_text_inner(
     state: &AppState,
     text: &str,
@@ -28,6 +31,7 @@ pub async fn preview_csv_text_inner(
     Ok(preview_csv_text_pool(state.db.pool(), text, account_id, mapping).await?)
 }
 
+#[ipc_command]
 pub async fn commit_csv_import_inner(
     state: &AppState,
     input: &CommitCsvImportInput,
@@ -44,6 +48,7 @@ pub async fn commit_csv_import_inner(
     Ok(res)
 }
 
+#[ipc_command]
 pub async fn rollback_import_batch_inner(
     state: &AppState,
     batch_id: &str,
@@ -54,6 +59,7 @@ pub async fn rollback_import_batch_inner(
     Ok(res)
 }
 
+#[ipc_command]
 pub async fn list_import_batches_inner(
     state: &AppState,
     budget_id: &str,
@@ -72,48 +78,4 @@ pub fn csv_presets_inner() -> Vec<CsvPreset> {
 #[tauri::command]
 pub fn csv_presets() -> Vec<CsvPreset> {
     csv_presets_inner()
-}
-
-#[tauri::command]
-pub async fn preview_csv_file(
-    path: String,
-    account_id: String,
-    mapping: CsvMapping,
-    state: tauri::State<'_, AppState>,
-) -> Result<CsvPreview, CommandError> {
-    preview_csv_file_inner(&state, &path, &account_id, &mapping).await
-}
-
-#[tauri::command]
-pub async fn preview_csv_text(
-    text: String,
-    account_id: String,
-    mapping: CsvMapping,
-    state: tauri::State<'_, AppState>,
-) -> Result<CsvPreview, CommandError> {
-    preview_csv_text_inner(&state, &text, &account_id, &mapping).await
-}
-
-#[tauri::command]
-pub async fn commit_csv_import(
-    input: CommitCsvImportInput,
-    state: tauri::State<'_, AppState>,
-) -> Result<CommitCsvImportResult, CommandError> {
-    commit_csv_import_inner(&state, &input).await
-}
-
-#[tauri::command]
-pub async fn rollback_import_batch(
-    batch_id: String,
-    state: tauri::State<'_, AppState>,
-) -> Result<ImportBatchRollbackReport, CommandError> {
-    rollback_import_batch_inner(&state, &batch_id).await
-}
-
-#[tauri::command]
-pub async fn list_import_batches(
-    budget_id: String,
-    state: tauri::State<'_, AppState>,
-) -> Result<Vec<ImportBatch>, CommandError> {
-    list_import_batches_inner(&state, &budget_id).await
 }

@@ -500,6 +500,7 @@ dependencies = [
  "csv",
  "encoding_rs",
  "futures",
+ "ipc-macro",
  "jsonschema",
  "keyring",
  "proptest",
@@ -2365,6 +2366,15 @@ checksum = "879f10e63c20629ecabbb64a8010319738c66a5cd0c29b02d63d272b03751d01"
 dependencies = [
  "block-padding",
  "generic-array",
+]
+
+[[package]]
+name = "ipc-macro"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

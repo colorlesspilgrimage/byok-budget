@@ -17,6 +17,10 @@ pub mod secrets;
 pub mod simplefin;
 pub mod state;
 
+// Re-exported so command modules can `use crate::ipc_command;` without depending on the
+// proc-macro crate by name.
+pub use ipc_macro::ipc_command;
+
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use db::budgets::ensure_default_budget;

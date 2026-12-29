@@ -1,6 +1,7 @@
 use serde::Serialize;
 
 use crate::db::budgets::{self, Budget};
+use crate::ipc_command;
 use crate::secrets::{vault_storage_key, SecretBackend, SecretError};
 use crate::state::AppState;
 
@@ -122,6 +123,7 @@ pub struct SecretPutStatus {
 // Inner plain functions (unit-testable without a running Tauri runtime).
 // ---------------------------------------------------------------------------
 
+#[ipc_command]
 pub async fn get_app_health_inner(state: &AppState) -> Result<AppHealth, CommandError> {
     let migration_count = state.db.migration_count().await?;
     Ok(AppHealth {
@@ -134,10 +136,12 @@ pub async fn get_app_health_inner(state: &AppState) -> Result<AppHealth, Command
     })
 }
 
+#[ipc_command]
 pub async fn list_budgets_inner(state: &AppState) -> Result<Vec<Budget>, CommandError> {
     Ok(budgets::list_budgets(state.db.pool()).await?)
 }
 
+#[ipc_command]
 pub async fn create_budget_inner(
     state: &AppState,
     name: &str,
@@ -146,6 +150,7 @@ pub async fn create_budget_inner(
     Ok(budgets::create_budget(state.db.pool(), name, currency_code).await?)
 }
 
+#[ipc_command]
 pub async fn secret_put_status_inner(
     state: &AppState,
     label: &str,
@@ -176,74 +181,21 @@ pub async fn secret_put_status_inner(
     })
 }
 
+#[ipc_command]
 pub async fn secret_has_inner(state: &AppState, label: &str) -> Result<bool, CommandError> {
     let storage_key = vault_storage_key(label.trim())?;
     Ok(state.secrets.store().has_secret(&storage_key)?)
 }
 
+#[ipc_command]
 pub async fn secret_delete_inner(state: &AppState, label: &str) -> Result<(), CommandError> {
     let storage_key = vault_storage_key(label.trim())?;
     Ok(state.secrets.store().delete_secret(&storage_key)?)
 }
 
+#[ipc_command]
 pub async fn unlock_vault_inner(state: &AppState, passphrase: &str) -> Result<(), CommandError> {
     Ok(state.secrets.unlock_vault(passphrase)?)
-}
-
-// ---------------------------------------------------------------------------
-// Thin Tauri command handlers.
-// ---------------------------------------------------------------------------
-
-#[tauri::command]
-pub async fn get_app_health(state: tauri::State<'_, AppState>) -> Result<AppHealth, CommandError> {
-    get_app_health_inner(&state).await
-}
-
-#[tauri::command]
-pub async fn list_budgets(state: tauri::State<'_, AppState>) -> Result<Vec<Budget>, CommandError> {
-    list_budgets_inner(&state).await
-}
-
-#[tauri::command]
-pub async fn create_budget(
-    name: String,
-    currency_code: String,
-    state: tauri::State<'_, AppState>,
-) -> Result<Budget, CommandError> {
-    create_budget_inner(&state, &name, &currency_code).await
-}
-
-#[tauri::command]
-pub async fn secret_put_status(
-    label: String,
-    secret: String,
-    state: tauri::State<'_, AppState>,
-) -> Result<SecretPutStatus, CommandError> {
-    secret_put_status_inner(&state, &label, &secret).await
-}
-
-#[tauri::command]
-pub async fn secret_has(
-    label: String,
-    state: tauri::State<'_, AppState>,
-) -> Result<bool, CommandError> {
-    secret_has_inner(&state, &label).await
-}
-
-#[tauri::command]
-pub async fn secret_delete(
-    label: String,
-    state: tauri::State<'_, AppState>,
-) -> Result<(), CommandError> {
-    secret_delete_inner(&state, &label).await
-}
-
-#[tauri::command]
-pub async fn unlock_vault(
-    passphrase: String,
-    state: tauri::State<'_, AppState>,
-) -> Result<(), CommandError> {
-    unlock_vault_inner(&state, &passphrase).await
 }
 
 #[cfg(test)]
