@@ -120,6 +120,17 @@ PLAID_CLIENT_ID="your_sandbox_client_id" PLAID_SECRET="your_sandbox_secret" \
   cargo test --manifest-path src-tauri/Cargo.toml --test plaid_live_sandbox -- --ignored --nocapture
 ```
 
+Optional live SimpleFIN Bridge smoke test (ignored by default; skips cleanly without credentials). SimpleFIN credentials are never logged, and the live test is opt-in:
+
+```bash
+# preferred repeatable form uses an already-claimed Access URL:
+SIMPLEFIN_ACCESS_URL="https://user:pass@bridge.example/simplefin" \
+  cargo test --manifest-path src-tauri/Cargo.toml --test connectors_suite simplefin_live -- --ignored --nocapture
+# or claim a fresh single-use setup token:
+SIMPLEFIN_SETUP_TOKEN="<base64 setup token>" \
+  cargo test --manifest-path src-tauri/Cargo.toml --test connectors_suite simplefin_live -- --ignored --nocapture
+```
+
 ## Documentation
 
 See **[docs/README.md](docs/README.md)** for the full documentation index with status and last-verified dates.
@@ -130,6 +141,10 @@ Living guides:
 - **[Accounting specification](docs/ACCOUNTING.md)** (`ACCOUNTING.md`) — locked sign conventions, RTA/Available/CC equations, overspending policies, transfers, refunds, reconciliation, golden scenarios.
 - **[Plaid desktop integration design](docs/PLAID_DESKTOP.md)** (`PLAID_DESKTOP.md`) — Hosted Link + polling architecture, cursor sync algorithm, sign conventions, OAuth consent & re-auth, billing notes.
 - **[SimpleFIN bank sync](docs/SIMPLEFIN.md)** (`SIMPLEFIN.md`) — setup-token claim flow, secret storage, account mapping, rate limits, re-auth/disconnect behavior, limitations.
+
+Project policies:
+- **[Contributing](CONTRIBUTING.md)** — development setup, tests & checks, and repository conventions.
+- **[Security Policy](SECURITY.md)** — supported versions, in-scope areas, and private vulnerability reporting.
 
 Archived design history & records — **[docs/archive/](docs/archive/)**:
 - [Security Audit v1.0.0](docs/archive/SECURITY_AUDIT.md) — dependency audit results, reachability justifications for ignored transitive advisories, and static CSP/IPC capability checks at v1.0.0.
