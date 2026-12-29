@@ -5,22 +5,31 @@ import { formatIpcError } from '../../lib/ipc';
 import { queryStoreFor } from '../../lib/queryStore';
 import type {
   Account,
-  AiProviderKind,
   AiProviderView,
-  AiAuthMode,
   AiRoutingView,
   AiSettings,
   AiUsageSummary,
   EgressPreviewResult,
   ModelPrice,
   PrivacyScopeView,
-  ProbeResult,
 } from '../../types';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Card, CardContent, CardHeader } from '../ui/card';
 import { Input, Select } from '../ui/input';
 import { SubscriptionTosNotice } from './SubscriptionTosNotice';
+import { ProviderSetupPanel } from './ProviderSetupPanel';
+import {
+  CODEX_OAUTH_MODEL,
+  presetForProviderKind,
+  presetsForSurface,
+} from '../../lib/aiProviders';
+import {
+  buildUpsertProviderInput,
+  probeModelFromProvider,
+  useAiProviderSetup,
+  validateProviderDraft,
+} from '../../hooks/useAiProviderSetup';
 import {
   ROUTING_TASKS,
   ROUTING_TASK_LABELS,
@@ -30,12 +39,6 @@ import {
 } from './aiFormat';
 import { EgressPreviewModal } from './EgressPreviewModal';
 import { useOptionalWorkspace, useResolvedIpc } from '../../lib/workspace';
-
-const DEFAULT_BASE_URLS: Record<AiProviderKind, string> = {
-  openai: 'https://api.openai.com/v1',
-  anthropic: 'https://api.anthropic.com',
-  openai_compatible: 'http://127.0.0.1:11434/v1',
-};
 
 export function AiSettingsPage({
   ipc: ipcProp,
@@ -60,13 +63,12 @@ export function AiSettingsPage({
 
   const [capInput, setCapInput] = useState('');
   const [editingProviderId, setEditingProviderId] = useState<string | null>(null);
-  const [formKind, setFormKind] = useState<AiProviderKind>('openai');
-  const [formName, setFormName] = useState('');
-  const [formBaseUrl, setFormBaseUrl] = useState(DEFAULT_BASE_URLS.openai);
-  const [formContextWindow, setFormContextWindow] = useState('32768');
-  const [formAllowPrivate, setFormAllowPrivate] = useState(false);
-  const [formAuthMode, setFormAuthMode] = useState<AiAuthMode>('api_key');
-  const [providerFormError, setProviderFormError] = useState<string | null>(null);
+  const providerForm = useAiProviderSetup({
+    ipc,
+    initialPresetId: 'openai',
+    initialDraft: { label: '' },
+    validation: { requireLabel: true, requireModel: false },
+  });
 
   const [defaultProviderId, setDefaultProviderId] = useState('');
   const [defaultModel, setDefaultModel] = useState('');
@@ -164,37 +166,39 @@ export function AiSettingsPage({
     setStatus('Monthly cost cap saved.');
   }
 
-  function resetProviderForm(kind: AiProviderKind = 'openai') {
+  function resetProviderForm() {
     setEditingProviderId(null);
-    setFormKind(kind);
-    setFormName('');
-    setFormBaseUrl(DEFAULT_BASE_URLS[kind]);
-    setFormContextWindow('32768');
-    setFormAllowPrivate(false);
-    setFormAuthMode('api_key');
-    setProviderFormError(null);
+    providerForm.resetDraft(providerForm.draft.presetId, { label: '' });
+    providerForm.setError(null);
   }
 
   async function submitProvider(e: FormEvent) {
     e.preventDefault();
-    setProviderFormError(null);
-    const ctx = Number(formContextWindow);
-    try {
-      await ipc.aiUpsertProvider({
-        id: editingProviderId,
-        kind: formKind,
-        name: formName.trim(),
-        baseUrl: formBaseUrl.trim() || null,
-        allowPrivateNetwork: formAllowPrivate,
-        contextWindow: Number.isFinite(ctx) && ctx > 0 ? Math.round(ctx) : null,
-        authMode: formAuthMode,
-      });
-      resetProviderForm(formKind);
+    const validationError = validateProviderDraft(providerForm.draft, {
+      requireLabel: true,
+      requireModel: false,
+    });
+    if (validationError) {
+      providerForm.setError(validationError);
+      return;
+    }
+    providerForm.setError(null);
+    const ctx = Number(providerForm.draft.contextWindow);
+    const payload = buildUpsertProviderInput(providerForm.draft, {
+      id: editingProviderId,
+      name: providerForm.draft.label.trim(),
+      baseUrl: providerForm.draft.baseUrl.trim() || null,
+      allowPrivateNetwork: providerForm.draft.allowPrivateNetwork,
+      contextWindow: Number.isFinite(ctx) && ctx > 0 ? Math.round(ctx) : null,
+      authMode: providerForm.draft.authMode,
+    });
+    await providerForm.runAction(async () => {
+      await ipc.aiUpsertProvider(payload);
+      setEditingProviderId(null);
+      providerForm.resetDraft(providerForm.draft.presetId, { label: '' });
       await refresh();
       setStatus('Provider saved.');
-    } catch (err) {
-      setProviderFormError(formatIpcError(err));
-    }
+    });
   }
 
   async function deleteProvider(id: string) {
@@ -354,87 +358,25 @@ export function AiSettingsPage({
             <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100">
               {editingProviderId ? 'Edit provider' : 'Add provider'}
             </h3>
-            {providerFormError && (
+            {providerForm.error && (
               <p role="alert" className="text-sm text-red-600 dark:text-red-400">
-                {providerFormError}
+                {providerForm.error}
               </p>
             )}
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div>
-                <label htmlFor="provider-kind" className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
-                  Provider kind
-                </label>
-                <Select
-                  id="provider-kind"
-                  value={formKind}
-                  onChange={(e) => {
-                    const kind = e.target.value as AiProviderKind;
-                    setFormKind(kind);
-                    if (!editingProviderId) setFormBaseUrl(DEFAULT_BASE_URLS[kind]);
-                  }}
-                  className="w-full"
-                >
-                  <option value="openai">OpenAI</option>
-                  <option value="anthropic">Anthropic</option>
-                  <option value="openai_compatible">OpenAI-compatible (local/custom)</option>
-                </Select>
-              </div>
-              <div>
-                <label htmlFor="provider-name" className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
-                  Provider name
-                </label>
-                <Input
-                  id="provider-name"
-                  value={formName}
-                  onChange={(e) => setFormName(e.target.value)}
-                  placeholder="e.g. OpenAI main or Local Ollama"
-                />
-              </div>
-              <div>
-                <label htmlFor="provider-base-url" className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
-                  Base URL
-                </label>
-                <Input
-                  id="provider-base-url"
-                  value={formBaseUrl}
-                  onChange={(e) => setFormBaseUrl(e.target.value)}
-                  placeholder={DEFAULT_BASE_URLS[formKind]}
-                />
-              </div>
-              <div>
-                <label htmlFor="provider-context-window" className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
-                  Context window (tokens)
-                </label>
-                <Input
-                  id="provider-context-window"
-                  value={formContextWindow}
-                  onChange={(e) => setFormContextWindow(e.target.value)}
-                  inputMode="numeric"
-                />
-              </div>
-              <div className="sm:col-span-2">
-                <label htmlFor="provider-auth-mode" className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
-                  Credential type
-                </label>
-                <Select
-                  id="provider-auth-mode"
-                  value={formAuthMode}
-                  onChange={(e) => setFormAuthMode(e.target.value as AiAuthMode)}
-                  className="w-full"
-                >
-                  <option value="api_key">API key (pay per token)</option>
-                  <option value="oauth">Subscription OAuth token (Claude Pro/Max, ChatGPT Plus, etc.)</option>
-                </Select>
-              </div>
-            </div>
-            <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
-              <input
-                type="checkbox"
-                checked={formAllowPrivate}
-                onChange={(e) => setFormAllowPrivate(e.target.checked)}
-              />
-              Allow private network (LAN endpoints)
-            </label>
+            <ProviderSetupPanel
+              draft={providerForm.draft}
+              dispatch={providerForm.dispatch}
+              idPrefix="provider"
+              presets={presetsForSurface('settings')}
+              presetLayout="compact"
+              showLabelField
+              showAuthModeField
+              showBaseUrlField
+              showContextWindowField
+              showAllowPrivateField
+              showLocalHint={false}
+              labelPlaceholder="e.g. OpenAI main or Local Ollama"
+            />
             <div className="flex gap-2">
               <Button type="submit" size="sm">
                 <Plus className="h-3.5 w-3.5" aria-hidden="true" />
@@ -459,13 +401,8 @@ export function AiSettingsPage({
                 provider={p}
                 onEdit={(prov) => {
                   setEditingProviderId(prov.id);
-                  setFormKind(prov.kind);
-                  setFormName(prov.name);
-                  setFormBaseUrl(prov.baseUrl);
-                  setFormContextWindow(String(prov.contextWindow));
-                  setFormAllowPrivate(prov.allowPrivateNetwork);
-                  setFormAuthMode(prov.authMode ?? 'api_key');
-                  setProviderFormError(null);
+                  providerForm.hydrateProvider(prov);
+                  providerForm.setError(null);
                 }}
                 onDelete={(id) => void deleteProvider(id)}
                 onChanged={async () => {
@@ -713,18 +650,29 @@ function ProviderCard({
   const capabilityModels = Array.isArray(provider.capabilities?.modelsFound)
     ? (provider.capabilities?.modelsFound as string[])
     : [];
+  const preset = presetForProviderKind(provider.kind);
   const [models, setModels] = useState<string[]>(capabilityModels);
-  const [model, setModel] = useState(
-    (typeof provider.capabilities?.probeModel === 'string' ? provider.capabilities.probeModel : '') ||
-      capabilityModels[0] ||
-      '',
-  );
-  const [probe, setProbe] = useState<ProbeResult | null>(null);
   const [probing, setProbing] = useState(false);
-  const [keyDraft, setKeyDraft] = useState('');
-  const [keyBusy, setKeyBusy] = useState(false);
-  const [cardError, setCardError] = useState<string | null>(null);
   const [tosAccepted, setTosAccepted] = useState(false);
+  const setup = useAiProviderSetup({
+    ipc,
+    initialPresetId: preset.id,
+    initialDraft: {
+      label: provider.name,
+      baseUrl: provider.baseUrl,
+      model: probeModelFromProvider(provider),
+      contextWindow: String(provider.contextWindow),
+      authMode: provider.authMode ?? 'api_key',
+      allowPrivateNetwork: provider.allowPrivateNetwork,
+      oauthSource:
+        provider.oauthSource === 'claude_code' || provider.oauthSource === 'codex_cli'
+          ? provider.oauthSource
+          : null,
+    },
+  });
+  const { draft, busy: keyBusy, error: cardError, probe, setError: setCardError, setProbe, setField, runAction } = setup;
+  const model = draft.model;
+  const keyDraft = draft.apiKey;
 
   async function runProbe() {
     setProbing(true);
@@ -733,7 +681,7 @@ function ProviderCard({
       const res = await ipc.aiProbeProvider(provider.id, model.trim() || null);
       setProbe(res);
       setModels((prev) => Array.from(new Set([...res.modelsFound, ...prev])));
-      if (!model && res.modelsFound[0]) setModel(res.modelsFound[0]);
+      if (!model && res.modelsFound[0]) setField('model', res.modelsFound[0]);
       await onChanged();
     } catch (err) {
       setCardError(formatIpcError(err));
@@ -747,17 +695,11 @@ function ProviderCard({
       setCardError('Enter an API key before saving.');
       return;
     }
-    setKeyBusy(true);
-    setCardError(null);
-    try {
+    await runAction(async () => {
       await ipc.aiSaveApiKey(provider.id, keyDraft.trim());
-      setKeyDraft('');
+      setField('apiKey', '');
       await onChanged();
-    } catch (err) {
-      setCardError(formatIpcError(err));
-    } finally {
-      setKeyBusy(false);
-    }
+    });
   }
 
   async function activate() {
@@ -765,12 +707,10 @@ function ProviderCard({
       setCardError('Please acknowledge the subscription Terms of Service disclaimer before activating a subscription.');
       return;
     }
-    setKeyBusy(true);
-    setCardError(null);
-    try {
+    await runAction(async () => {
       if (keyDraft.trim()) {
         await ipc.aiSaveApiKey(provider.id, keyDraft.trim());
-        setKeyDraft('');
+        setField('apiKey', '');
       }
       const r = await ipc.aiActivateProvider({ providerId: provider.id, model: model.trim() || null });
       await onChanged();
@@ -785,11 +725,7 @@ function ProviderCard({
         detail: r.ready ? `Activated and verified (model ${r.model ?? model}).` : r.reason,
       });
       if (!r.ready) setCardError(r.reason);
-    } catch (err) {
-      setCardError(formatIpcError(err));
-    } finally {
-      setKeyBusy(false);
-    }
+    });
   }
 
   async function browserSignIn(source: 'claude_code' | 'codex_cli') {
@@ -797,11 +733,9 @@ function ProviderCard({
       setCardError('Please acknowledge the subscription Terms of Service disclaimer before signing in with a subscription.');
       return;
     }
-    setKeyBusy(true);
-    setCardError(null);
-    try {
+    await runAction(async () => {
       const status = await ipc.aiBrowserOauthLogin(source, provider.id);
-      if (source === 'codex_cli') setModel('gpt-6-luna');
+      if (source === 'codex_cli') setField('model', CODEX_OAUTH_MODEL);
       await onChanged();
       setProbe({
         reachable: true,
@@ -812,11 +746,7 @@ function ProviderCard({
         latencyMs: 0,
         detail: `Signed in to ${source === 'claude_code' ? 'Claude' : 'ChatGPT'} via browser (••••${status.keyLast4 ?? ''}). Tokens are stored in your OS secret store with auto-refresh linked. Click "Verify & activate AI" to verify and activate.`,
       });
-    } catch (err) {
-      setCardError(formatIpcError(err));
-    } finally {
-      setKeyBusy(false);
-    }
+    });
   }
 
   async function importSubscription(source: 'claude_code' | 'codex_cli') {
@@ -824,14 +754,10 @@ function ProviderCard({
       setCardError('Please acknowledge the subscription Terms of Service disclaimer before importing a subscription login.');
       return;
     }
-    setKeyBusy(true);
-    setCardError(null);
-    try {
+    await runAction(async () => {
       const status = await ipc.aiImportLocalSubscription(source, provider.id);
-      if (source === 'codex_cli') setModel('gpt-6-luna');
+      if (source === 'codex_cli') setField('model', CODEX_OAUTH_MODEL);
       await onChanged();
-      setProbe(null);
-      setCardError(null);
       setProbe({
         reachable: true,
         modelsFound: [],
@@ -841,25 +767,15 @@ function ProviderCard({
         latencyMs: 0,
         detail: `Imported ${source === 'claude_code' ? 'Claude Code' : 'Codex'} subscription login (••••${status.keyLast4 ?? ''}). Auto-refresh ${source === 'claude_code' ? 'is linked to keep this token fresh' : 'links refresh tokens when present'}. Acknowledge the Terms of Service above and click "Verify & activate AI" to use it.`,
       });
-    } catch (err) {
-      setCardError(formatIpcError(err));
-    } finally {
-      setKeyBusy(false);
-    }
+    });
   }
 
   async function clearKey() {
-    setKeyBusy(true);
-    setCardError(null);
-    try {
+    await runAction(async () => {
       await ipc.aiClearApiKey(provider.id);
-      setKeyDraft('');
+      setField('apiKey', '');
       await onChanged();
-    } catch (err) {
-      setCardError(formatIpcError(err));
-    } finally {
-      setKeyBusy(false);
-    }
+    });
   }
 
   return (
@@ -921,7 +837,7 @@ function ProviderCard({
               aria-label={`Model dropdown for ${provider.name}`}
               value={models.includes(model) ? model : ''}
               onChange={(e) => {
-                if (e.target.value) setModel(e.target.value);
+                if (e.target.value) setField('model', e.target.value);
               }}
               className="mb-2 w-full"
             >
@@ -936,7 +852,7 @@ function ProviderCard({
           <Input
             id={`probe-model-${provider.id}`}
             value={model}
-            onChange={(e) => setModel(e.target.value)}
+            onChange={(e) => setField('model', e.target.value)}
             placeholder="Model name (probe to discover)"
           />
           <div>
@@ -992,7 +908,7 @@ function ProviderCard({
             type="password"
             autoComplete="off"
             value={keyDraft}
-            onChange={(e) => setKeyDraft(e.target.value)}
+            onChange={(e) => setField('apiKey', e.target.value)}
             placeholder={provider.hasKey ? 'Enter new key to replace stored key' : 'Paste API key'}
           />
           <div className="flex gap-2">

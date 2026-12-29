@@ -1,48 +1,25 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { KeyRound, Lock, Sparkles, Terminal, Globe } from 'lucide-react';
 import type { IpcBridge } from '../../lib/ipc';
 import { formatIpcError } from '../../lib/ipc';
-import type { AiAuthMode, AiProviderKind, AiProviderView, AiReadiness } from '../../types';
+import type { AiProviderView, AiReadiness } from '../../types';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { SubscriptionTosNotice } from './SubscriptionTosNotice';
+import { ProviderSetupPanel } from './ProviderSetupPanel';
 import { Input, Select } from '../ui/input';
 import { queryStoreFor } from '../../lib/queryStore';
-
-type PresetKey = 'openai' | 'anthropic' | 'ollama';
-
-const CODEX_OAUTH_BASE_URL = 'https://chatgpt.com/backend-api/codex';
-const CODEX_OAUTH_MODEL = 'gpt-6-luna';
-
-const PRESETS: Record<
-  PresetKey,
-  { label: string; kind: AiProviderKind; name: string; baseUrl: string; model: string; contextWindow: number }
-> = {
-  openai: {
-    label: 'OpenAI',
-    kind: 'openai',
-    name: 'OpenAI',
-    baseUrl: 'https://api.openai.com/v1',
-    model: 'gpt-4o-mini',
-    contextWindow: 128000,
-  },
-  anthropic: {
-    label: 'Anthropic',
-    kind: 'anthropic',
-    name: 'Anthropic',
-    baseUrl: 'https://api.anthropic.com',
-    model: 'claude-3-5-haiku-latest',
-    contextWindow: 200000,
-  },
-  ollama: {
-    label: 'Local (Ollama / LM Studio)',
-    kind: 'openai_compatible',
-    name: 'Local LLM',
-    baseUrl: 'http://127.0.0.1:11434/v1',
-    model: 'llama3.1',
-    contextWindow: 32768,
-  },
-};
+import {
+  AI_PRESETS,
+  CODEX_OAUTH_BASE_URL,
+  CODEX_OAUTH_CONTEXT_WINDOW,
+  CODEX_OAUTH_MODEL,
+  LOCAL_PLACEHOLDER_KEY,
+  getPresetById,
+  isLocalEndpoint,
+  presetsForSurface,
+} from '../../lib/aiProviders';
+import { useAiProviderSetup } from '../../hooks/useAiProviderSetup';
 
 export function AiActivationGate({
   ipc,
@@ -55,18 +32,42 @@ export function AiActivationGate({
 }) {
   const [providers, setProviders] = useState<AiProviderView[]>([]);
   const [selectedProviderId, setSelectedProviderId] = useState<string>('');
-  const [presetKey, setPresetKey] = useState<PresetKey>('openai');
-  const [baseUrl, setBaseUrl] = useState(PRESETS.openai.baseUrl);
-  const [model, setModel] = useState(PRESETS.openai.model);
-  const [authMode, setAuthMode] = useState<AiAuthMode>('api_key');
   const [tosAccepted, setTosAccepted] = useState(false);
-  const [apiKey, setApiKey] = useState('');
   const [passphrase, setPassphrase] = useState('');
   const [showUnlock, setShowUnlock] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
   const [readiness, setReadiness] = useState<AiReadiness | null>(initialReadiness ?? null);
+
+  const setup = useAiProviderSetup({
+    ipc,
+    initialPresetId: 'openai',
+    validation: {
+      requireBaseUrl: true,
+      requireModel: true,
+      requireTosForOauth: true,
+      tosAccepted,
+    },
+  });
+  const {
+    draft,
+    dispatch,
+    busy,
+    error,
+    notice,
+    setError,
+    setNotice,
+    setField,
+    selectPreset,
+    runAction,
+  } = setup;
+
+  const selectedProviderIdRef = useRef(selectedProviderId);
+  const onActivatedRef = useRef(onActivated);
+  useEffect(() => {
+    selectedProviderIdRef.current = selectedProviderId;
+  }, [selectedProviderId]);
+  useEffect(() => {
+    onActivatedRef.current = onActivated;
+  }, [onActivated]);
 
   const refresh = useCallback(async () => {
     try {
@@ -74,76 +75,77 @@ export function AiActivationGate({
       setReadiness(r);
       setProviders(list);
       if (r.ready) {
-        onActivated(r);
+        onActivatedRef.current(r);
         return;
       }
-      if (r.providerId && !selectedProviderId) {
+      const currentSelected = selectedProviderIdRef.current;
+      if (r.providerId && !currentSelected) {
         const p = list.find((x) => x.id === r.providerId);
         setSelectedProviderId(p ? p.id : '__new__');
         if (p) {
-          setAuthMode(p.authMode ?? 'api_key');
-          setBaseUrl(p.baseUrl);
-          setModel(r.model ?? model);
+          dispatch({ type: 'setAuthMode', authMode: p.authMode ?? 'api_key' });
+          dispatch({ type: 'setField', field: 'baseUrl', value: p.baseUrl });
+          dispatch({
+            type: 'setField',
+            field: 'model',
+            value:
+              r.model ??
+              getPresetById('openai')?.defaultModel ??
+              AI_PRESETS[0].defaultModel,
+          });
         }
-      } else if (!selectedProviderId && list.length === 0) {
+      } else if (!currentSelected && list.length === 0) {
         setSelectedProviderId('__new__');
       }
     } catch (err) {
       setError(formatIpcError(err));
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ipc]);
+  }, [ipc, dispatch, setError]);
 
   useEffect(() => {
     void refresh();
   }, [refresh]);
-
-  function pickPreset(k: PresetKey) {
-    setPresetKey(k);
-    setSelectedProviderId('__new__');
-    setBaseUrl(PRESETS[k].baseUrl);
-    setModel(PRESETS[k].model);
-    setNotice(null);
-    setError(null);
-  }
 
   function pickExisting(id: string) {
     setSelectedProviderId(id);
     if (id === '__new__') return;
     const p = providers.find((x) => x.id === id);
     if (p) {
-      setAuthMode(p.authMode ?? 'api_key');
-      setBaseUrl(p.baseUrl);
+      dispatch({ type: 'setAuthMode', authMode: p.authMode ?? 'api_key' });
+      dispatch({ type: 'setField', field: 'baseUrl', value: p.baseUrl });
     }
     setNotice(null);
     setError(null);
   }
 
-  async function ensureProvider(kind?: AiProviderKind): Promise<string> {
-    const preset = PRESETS[presetKey];
-    const targetKind = kind ?? preset.kind;
+  async function ensureProvider(kind?: 'openai' | 'anthropic' | 'openai_compatible'): Promise<string> {
+    const preset = getPresetById(draft.presetId) ?? AI_PRESETS[0];
+    const targetKind = kind ?? draft.providerKind;
     if (selectedProviderId && selectedProviderId !== '__new__') {
       const existing = providers.find((x) => x.id === selectedProviderId);
       if (existing) {
-        await ipc.aiUpsertProvider({
+        await setup.upsertProvider({
           id: existing.id,
           kind: existing.kind,
           name: existing.name,
-          baseUrl,
+          baseUrl: draft.baseUrl,
           allowPrivateNetwork: existing.allowPrivateNetwork,
           contextWindow: existing.contextWindow,
-          authMode,
+          authMode: draft.authMode,
         });
         return existing.id;
       }
     }
-    const created = await ipc.aiUpsertProvider({
+    const created = await setup.upsertProvider({
       kind: targetKind,
-      name: preset.label === 'Local (Ollama / LM Studio)' ? 'Local LLM' : `${preset.name} (${authMode === 'oauth' ? 'Subscription' : 'API key'})`,
-      baseUrl,
+      name:
+        preset.authKind === 'local'
+          ? 'Local LLM'
+          : `${preset.providerName} (${draft.authMode === 'oauth' ? 'Subscription' : 'API key'})`,
+      baseUrl: draft.baseUrl,
       allowPrivateNetwork: targetKind === 'openai_compatible',
       contextWindow: preset.contextWindow,
-      authMode: kind ? 'oauth' : authMode,
+      authMode: kind ? 'oauth' : draft.authMode,
     });
     setProviders(await ipc.aiListProviders());
     setSelectedProviderId(created.id);
@@ -151,23 +153,27 @@ export function AiActivationGate({
   }
 
   async function handleActivate() {
-    if (authMode === 'oauth' && !tosAccepted) {
-      setError('Please read and acknowledge the subscription Terms of Service disclaimer before connecting a subscription.');
+    if (draft.authMode === 'oauth' && !tosAccepted) {
+      setError(
+        'Please read and acknowledge the subscription Terms of Service disclaimer before connecting a subscription.',
+      );
       return;
     }
-    setBusy(true);
-    setError(null);
     setNotice(null);
-    try {
-      const isLocalNew = presetKey === 'ollama' && selectedProviderId === '__new__';
+    await runAction(async () => {
+      const preset = getPresetById(draft.presetId) ?? AI_PRESETS[0];
+      const isLocalNew = preset.authKind === 'local' && selectedProviderId === '__new__';
       const pid = await ensureProvider();
-      const keyToSave = apiKey.trim() || (isLocalNew || baseUrl.includes('127.0.0.1') || baseUrl.includes('localhost') ? 'local-llm' : '');
+      const keyToSave =
+        draft.apiKey.trim() ||
+        (isLocalNew || isLocalEndpoint(draft.baseUrl) ? LOCAL_PLACEHOLDER_KEY : '');
       if (keyToSave) {
         await ipc.aiSaveApiKey(pid, keyToSave);
+        setField('apiKey', '');
       }
       const r = await ipc.aiActivateProvider({
         providerId: pid,
-        model: model.trim() || null,
+        model: draft.model.trim() || null,
       });
       setReadiness(r);
       if (r.ready) {
@@ -176,43 +182,41 @@ export function AiActivationGate({
       } else {
         setError(r.reason);
       }
-    } catch (err) {
-      setError(formatIpcError(err));
-    } finally {
-      setBusy(false);
-    }
+    });
   }
 
   async function handleBrowserSignIn(source: 'claude_code' | 'codex_cli') {
     if (!tosAccepted) {
-      setError('Please read and acknowledge the subscription Terms of Service disclaimer before signing in with a subscription.');
+      setError(
+        'Please read and acknowledge the subscription Terms of Service disclaimer before signing in with a subscription.',
+      );
       return;
     }
-    setBusy(true);
-    setError(null);
     setNotice(null);
-    try {
-      if (source === 'claude_code') {
-        pickPreset('anthropic');
-      } else {
-        pickPreset('openai');
-      }
-      setAuthMode('oauth');
-      const targetPreset = source === 'claude_code' ? PRESETS.anthropic : PRESETS.openai;
+    const ok = await runAction(async () => {
+      const targetPreset =
+        getPresetById(source === 'claude_code' ? 'anthropic' : 'openai') ?? AI_PRESETS[0];
+      selectPreset(targetPreset.id);
+      dispatch({ type: 'setAuthMode', authMode: 'oauth' });
       const isCodex = source === 'codex_cli';
       const baseUrlToUse = isCodex ? CODEX_OAUTH_BASE_URL : targetPreset.baseUrl;
-      const modelToUse = isCodex ? CODEX_OAUTH_MODEL : targetPreset.model;
-      const created = await ipc.aiUpsertProvider({
-        kind: targetPreset.kind,
-        name: source === 'claude_code' ? 'Claude Subscription' : 'ChatGPT / Codex Subscription',
+      const modelToUse = isCodex ? CODEX_OAUTH_MODEL : targetPreset.defaultModel;
+      setField('baseUrl', baseUrlToUse ?? '');
+      setField('model', modelToUse);
+      dispatch({ type: 'setOauthSource', source });
+      const created = await setup.upsertProvider({
+        kind: targetPreset.providerKind,
+        name:
+          source === 'claude_code'
+            ? 'Claude Subscription'
+            : 'ChatGPT / Codex Subscription',
         baseUrl: baseUrlToUse,
-        contextWindow: isCodex ? 272000 : targetPreset.contextWindow,
+        contextWindow: isCodex ? CODEX_OAUTH_CONTEXT_WINDOW : targetPreset.contextWindow,
         authMode: 'oauth',
       });
       setNotice('Opening secure sign-in window… Complete sign-in with your subscription provider.');
       const status = await ipc.aiBrowserOauthLogin(source, created.id);
       setSelectedProviderId(created.id);
-      setModel(modelToUse);
       setProviders(await ipc.aiListProviders());
       setNotice(`Signed in via browser (••••${status.keyLast4 ?? ''}). Verifying…`);
       const r = await ipc.aiActivateProvider({ providerId: created.id, model: modelToUse });
@@ -224,44 +228,43 @@ export function AiActivationGate({
         setNotice(null);
         setError(r.reason);
       }
-    } catch (err) {
-      setNotice(null);
-      setError(formatIpcError(err));
-    } finally {
-      setBusy(false);
-    }
+      return r.ready;
+    });
+    if (ok === undefined) setNotice(null);
   }
 
   async function handleImportSubscription(source: 'claude_code' | 'codex_cli') {
     if (!tosAccepted) {
-      setError('Please read and acknowledge the subscription Terms of Service disclaimer before importing a subscription login.');
+      setError(
+        'Please read and acknowledge the subscription Terms of Service disclaimer before importing a subscription login.',
+      );
       return;
     }
-    setBusy(true);
-    setError(null);
     setNotice(null);
-    try {
-      // Ensure an OAuth provider of the matching family exists.
-      if (source === 'claude_code') {
-        pickPreset('anthropic');
-      } else {
-        pickPreset('openai');
-      }
-      setAuthMode('oauth');
-      const targetPreset = source === 'claude_code' ? PRESETS.anthropic : PRESETS.openai;
+    const ok = await runAction(async () => {
+      const targetPreset =
+        getPresetById(source === 'claude_code' ? 'anthropic' : 'openai') ?? AI_PRESETS[0];
+      selectPreset(targetPreset.id);
+      dispatch({ type: 'setAuthMode', authMode: 'oauth' });
       const isCodex = source === 'codex_cli';
-      const created = await ipc.aiUpsertProvider({
-        kind: targetPreset.kind,
-        name: source === 'claude_code' ? 'Claude Subscription' : 'ChatGPT / Codex Subscription',
-        baseUrl: isCodex ? CODEX_OAUTH_BASE_URL : targetPreset.baseUrl,
-        contextWindow: isCodex ? 272000 : targetPreset.contextWindow,
+      const baseUrlToUse = isCodex ? CODEX_OAUTH_BASE_URL : targetPreset.baseUrl;
+      const modelToUse = isCodex ? CODEX_OAUTH_MODEL : targetPreset.defaultModel;
+      setField('baseUrl', baseUrlToUse ?? '');
+      setField('model', modelToUse);
+      dispatch({ type: 'setOauthSource', source });
+      const created = await setup.upsertProvider({
+        kind: targetPreset.providerKind,
+        name:
+          source === 'claude_code'
+            ? 'Claude Subscription'
+            : 'ChatGPT / Codex Subscription',
+        baseUrl: baseUrlToUse,
+        contextWindow: isCodex ? CODEX_OAUTH_CONTEXT_WINDOW : targetPreset.contextWindow,
         authMode: 'oauth',
       });
       const status = await ipc.aiImportLocalSubscription(source, created.id);
       setSelectedProviderId(created.id);
       setProviders(await ipc.aiListProviders());
-      const modelToUse = source === 'claude_code' ? targetPreset.model : CODEX_OAUTH_MODEL;
-      setModel(modelToUse);
       setNotice(`Imported subscription token (••••${status.keyLast4 ?? ''}). Verifying…`);
       const r = await ipc.aiActivateProvider({ providerId: created.id, model: modelToUse });
       setReadiness(r);
@@ -272,27 +275,18 @@ export function AiActivationGate({
         setNotice(null);
         setError(r.reason);
       }
-    } catch (err) {
-      setNotice(null);
-      setError(formatIpcError(err));
-    } finally {
-      setBusy(false);
-    }
+      return r.ready;
+    });
+    if (ok === undefined) setNotice(null);
   }
 
   async function handleUnlockVault() {
-    setBusy(true);
-    setError(null);
-    try {
+    await runAction(async () => {
       await ipc.unlockVault(passphrase);
       setPassphrase('');
       setShowUnlock(false);
       await refresh();
-    } catch (err) {
-      setError(formatIpcError(err));
-    } finally {
-      setBusy(false);
-    }
+    });
   }
 
   return (
@@ -347,7 +341,11 @@ export function AiActivationGate({
                     placeholder="Vault passphrase"
                     className="min-w-0 flex-1"
                   />
-                  <Button size="sm" disabled={busy || !passphrase} onClick={() => void handleUnlockVault()}>
+                  <Button
+                    size="sm"
+                    disabled={busy || !passphrase}
+                    onClick={() => void handleUnlockVault()}
+                  >
                     Unlock
                   </Button>
                 </div>
@@ -355,23 +353,33 @@ export function AiActivationGate({
             </div>
           )}
 
-          <div className="grid grid-cols-3 gap-2">
-            {(Object.keys(PRESETS) as PresetKey[]).map((k) => (
-              <button
-                key={k}
-                type="button"
-                aria-pressed={selectedProviderId === '__new__' && presetKey === k}
-                onClick={() => pickPreset(k)}
-                className={`cursor-pointer rounded-xl border px-3 py-2 text-left text-xs font-semibold transition-all ${
-                  selectedProviderId === '__new__' && presetKey === k
-                    ? 'border-accent-600 bg-accent-50 text-accent-900 dark:border-accent-500 dark:bg-accent-950 dark:text-accent-100'
-                    : 'border-slate-200 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800'
-                }`}
-              >
-                {PRESETS[k].label}
-              </button>
-            ))}
-          </div>
+          <ProviderSetupPanel
+            draft={draft}
+            dispatch={dispatch}
+            idPrefix="gate"
+            presets={presetsForSurface('gate')}
+            presetLayout="compact"
+            onPresetSelect={() => {
+              setSelectedProviderId('__new__');
+              setError(null);
+              setNotice(null);
+            }}
+            showAuthModeField
+            showModelField
+            showBaseUrlField
+            showApiKeyField
+            apiKeyLabel={
+              draft.authMode === 'oauth' ? 'Subscription OAuth access token' : 'API key'
+            }
+            apiKeyPlaceholder={
+              draft.authMode === 'oauth'
+                ? 'Paste OAuth bearer token'
+                : getPresetById(draft.presetId)?.authKind === 'local' &&
+                    selectedProviderId === '__new__'
+                  ? 'Paste key, or type any value like "ollama" for local servers'
+                  : 'Paste your secret key or token'
+            }
+          />
 
           {providers.length > 0 && (
             <div>
@@ -393,54 +401,6 @@ export function AiActivationGate({
               </Select>
             </div>
           )}
-
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div>
-              <label htmlFor="gate-auth-mode" className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
-                Credential type
-              </label>
-              <Select
-                id="gate-auth-mode"
-                value={authMode}
-                onChange={(e) => setAuthMode(e.target.value as AiAuthMode)}
-                className="w-full"
-              >
-                <option value="api_key">API key (pay per token)</option>
-                <option value="oauth">Subscription OAuth token (Pro / Plus)</option>
-              </Select>
-            </div>
-            <div>
-              <label htmlFor="gate-model" className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
-                Model
-              </label>
-              <Input id="gate-model" value={model} onChange={(e) => setModel(e.target.value)} />
-            </div>
-            <div className="sm:col-span-2">
-              <label htmlFor="gate-base-url" className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
-                Endpoint URL
-              </label>
-              <Input id="gate-base-url" value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} />
-            </div>
-            <div className="sm:col-span-2">
-              <label htmlFor="gate-api-key" className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
-                {authMode === 'oauth' ? 'Subscription OAuth access token' : 'API key'}
-              </label>
-              <Input
-                id="gate-api-key"
-                type="password"
-                autoComplete="off"
-                value={apiKey}
-                onChange={(e) => setApiKey(e.target.value)}
-                placeholder={
-                  authMode === 'oauth'
-                    ? 'Paste OAuth bearer token (e.g. sk-ant-oat01-...)'
-                    : presetKey === 'ollama' && selectedProviderId === '__new__'
-                      ? 'Paste key, or type any value like "ollama" for local servers'
-                      : 'Paste your secret key or token'
-                }
-              />
-            </div>
-          </div>
 
           <SubscriptionTosNotice
             checkboxId="gate-subscription-tos"
@@ -515,7 +475,7 @@ export function AiActivationGate({
             <Button
               type="button"
               data-testid="gate-activate-btn"
-              disabled={busy || !baseUrl.trim() || (authMode === 'oauth' && !tosAccepted)}
+              disabled={busy || !setup.canSubmit}
               onClick={() => void handleActivate()}
             >
               <KeyRound className="h-4 w-4" aria-hidden="true" />
