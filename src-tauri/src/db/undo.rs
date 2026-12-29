@@ -45,6 +45,7 @@ pub enum TableName {
     BudgetAllocations,
     Rules,
     MerchantMemory,
+    PlaidAccounts,
 }
 
 impl TableName {
@@ -61,12 +62,14 @@ impl TableName {
             Self::BudgetAllocations => "budget_allocations",
             Self::Rules => "rules",
             Self::MerchantMemory => "merchant_memory",
+            Self::PlaidAccounts => "plaid_accounts",
         }
     }
 
     pub fn pk_cols(self) -> &'static [&'static str] {
         match self {
             Self::BudgetAllocations => &["budget_month_id", "category_id"],
+            Self::PlaidAccounts => &["plaid_account_id"],
             _ => &["id"],
         }
     }
@@ -75,7 +78,11 @@ impl TableName {
     fn fk_depth(self) -> usize {
         match self {
             Self::Budgets | Self::Accounts | Self::CategoryGroups => 0,
-            Self::Payees | Self::Categories | Self::BudgetMonths | Self::Rules => 1,
+            Self::Payees
+            | Self::Categories
+            | Self::BudgetMonths
+            | Self::Rules
+            | Self::PlaidAccounts => 1,
             Self::Transactions | Self::BudgetAllocations | Self::MerchantMemory => 2,
             Self::TransactionSplits => 3,
         }
@@ -195,6 +202,21 @@ impl TableName {
                 "confirmed_count",
                 "last_used_at",
                 "created_at",
+            ],
+            Self::PlaidAccounts => &[
+                "plaid_account_id",
+                "item_id",
+                "name",
+                "official_name",
+                "mask",
+                "type",
+                "subtype",
+                "current_balance_minor",
+                "available_balance_minor",
+                "iso_currency_code",
+                "linked_local_account_id",
+                "tracking_mode",
+                "updated_at",
             ],
         }
     }
@@ -553,6 +575,51 @@ pub async fn apply_inverse_json(
         }
     }
     restores.sort_by_key(|(d, _)| *d);
+
+    // Guard against silent cascade loss: deleting an account created by this same batch would
+    // cascade-delete any transactions attached to it that this batch did NOT create. Only
+    // transactions being deleted by this inverse batch itself are allowed to disappear with it.
+    let deleting_txn_ids: std::collections::HashSet<String> = deletes
+        .iter()
+        .filter_map(|op| match op {
+            InverseOp::CreateRows {
+                table: TableName::Transactions,
+                rows,
+            } => Some(
+                rows.iter()
+                    .filter_map(|r| r.get("id").and_then(Value::as_str).map(str::to_string)),
+            ),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    for op in &deletes {
+        if let InverseOp::CreateRows {
+            table: TableName::Accounts,
+            rows,
+        } = op
+        {
+            for row in rows {
+                let Some(account_id) = row.get("id").and_then(Value::as_str) else {
+                    continue;
+                };
+                let existing_txn_ids: Vec<String> =
+                    sqlx::query_scalar("SELECT id FROM transactions WHERE account_id = ?1")
+                        .bind(account_id)
+                        .fetch_all(&mut **tx)
+                        .await?;
+                if let Some(unrecorded) = existing_txn_ids
+                    .iter()
+                    .find(|id| !deleting_txn_ids.contains(id.as_str()))
+                {
+                    return Err(LedgerError::UndoConflict(format!(
+                        "account {account_id} has transaction {unrecorded} not created by this action; undo newer actions first"
+                    )));
+                }
+            }
+        }
+    }
+
     for (_, op) in restores {
         apply_undo_op(tx, &op).await?;
     }

@@ -7,7 +7,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::db::undo::{
     fetch_row_by_pk, fetch_splits_for_txns, finish_budget_mutation_tx, insert_change_batch,
-    Recorder, TableName,
+    InverseOp, Recorder, TableName,
 };
 use crate::db::{Db, DbError};
 use crate::jobs::JobRunner;
@@ -1306,6 +1306,7 @@ impl PlaidService {
         affected_budgets.insert(budget_id.clone());
 
         let mut tx = self.pool().begin().await?;
+        let mut rec = Recorder::new();
         for d in &decisions {
             let pr = sqlx::query(
                 "SELECT plaid_account_id, name, type, subtype, current_balance_minor, tracking_mode FROM plaid_accounts WHERE plaid_account_id = ?1 AND item_id = ?2",
@@ -1376,6 +1377,12 @@ impl PlaidService {
                     } else {
                         "off_budget"
                     };
+                    let account_pk = serde_json::json!({ "id": lid });
+                    let plaid_pk = serde_json::json!({ "plaid_account_id": d.plaid_account_id });
+                    let before_account =
+                        fetch_row_by_pk(&mut tx, TableName::Accounts, &account_pk).await?;
+                    let before_plaid =
+                        fetch_row_by_pk(&mut tx, TableName::PlaidAccounts, &plaid_pk).await?;
                     sqlx::query(
                         "UPDATE accounts SET plaid_account_id = ?2, plaid_item_id = ?3, include_in_budget = ?4, \
                          plaid_balance_current_minor = ?5, plaid_balance_updated_at = ?6, updated_at = ?6 WHERE id = ?1",
@@ -1397,6 +1404,20 @@ impl PlaidService {
                     .bind(&now)
                     .execute(&mut *tx)
                     .await?;
+                    let after_account =
+                        fetch_row_by_pk(&mut tx, TableName::Accounts, &account_pk).await?;
+                    if let (Some(before), Some(after)) = (before_account, after_account) {
+                        if before != after {
+                            rec.record_update(TableName::Accounts, before, after);
+                        }
+                    }
+                    let after_plaid =
+                        fetch_row_by_pk(&mut tx, TableName::PlaidAccounts, &plaid_pk).await?;
+                    if let (Some(before), Some(after)) = (before_plaid, after_plaid) {
+                        if before != after {
+                            rec.record_update(TableName::PlaidAccounts, before, after);
+                        }
+                    }
                     affected_budgets.insert(local.budget_id);
                 }
                 "create_new" => {
@@ -1437,8 +1458,11 @@ impl PlaidService {
                         include_in_budget: Some(include_in_budget),
                         sort_order: None,
                     };
-                    let mut rec = Recorder::new();
                     let acct = create_account_tx(&mut tx, &input, &mut rec).await?;
+                    let account_pk = serde_json::json!({ "id": acct.id });
+                    let plaid_pk = serde_json::json!({ "plaid_account_id": d.plaid_account_id });
+                    let before_plaid =
+                        fetch_row_by_pk(&mut tx, TableName::PlaidAccounts, &plaid_pk).await?;
                     sqlx::query(
                         "UPDATE accounts SET plaid_account_id = ?2, plaid_item_id = ?3, plaid_balance_current_minor = ?4, plaid_balance_updated_at = ?5, updated_at = ?5 WHERE id = ?1",
                     )
@@ -1463,9 +1487,52 @@ impl PlaidService {
                     .bind(&now)
                     .execute(&mut *tx)
                     .await?;
+                    // create_account_tx recorded the pre-link row snapshot; rewrite it to the final
+                    // post-link row so immediate undo sees the row it expects to delete.
+                    let final_account =
+                        fetch_row_by_pk(&mut tx, TableName::Accounts, &account_pk).await?;
+                    if let Some(final_row) = final_account {
+                        for op in &mut rec.ops {
+                            if let InverseOp::CreateRows {
+                                table: TableName::Accounts,
+                                rows,
+                            } = op
+                            {
+                                if let Some(r) = rows.iter_mut().find(|r| {
+                                    r.get("id").and_then(|v| v.as_str()) == Some(acct.id.as_str())
+                                }) {
+                                    *r = final_row.clone();
+                                }
+                            }
+                        }
+                    }
+                    let after_plaid =
+                        fetch_row_by_pk(&mut tx, TableName::PlaidAccounts, &plaid_pk).await?;
+                    if let (Some(before), Some(after)) = (before_plaid, after_plaid) {
+                        if before != after {
+                            rec.record_update(TableName::PlaidAccounts, before, after);
+                        }
+                    }
                 }
                 "ignore" => {
-                    // Unlink any local account currently linked to this Plaid account.
+                    // Unlink any local account currently linked to this Plaid account. Snapshot
+                    // each affected row individually so undo can restore it exactly.
+                    let linked_account_ids: Vec<String> =
+                        sqlx::query_scalar("SELECT id FROM accounts WHERE plaid_account_id = ?1")
+                            .bind(&d.plaid_account_id)
+                            .fetch_all(&mut *tx)
+                            .await?;
+                    let mut before_accounts = Vec::with_capacity(linked_account_ids.len());
+                    for id in &linked_account_ids {
+                        let pk = serde_json::json!({ "id": id });
+                        before_accounts.push((
+                            id.clone(),
+                            fetch_row_by_pk(&mut tx, TableName::Accounts, &pk).await?,
+                        ));
+                    }
+                    let plaid_pk = serde_json::json!({ "plaid_account_id": d.plaid_account_id });
+                    let before_plaid =
+                        fetch_row_by_pk(&mut tx, TableName::PlaidAccounts, &plaid_pk).await?;
                     sqlx::query(
                         "UPDATE accounts SET plaid_account_id = NULL, plaid_item_id = NULL, updated_at = ?2 WHERE plaid_account_id = ?1",
                     )
@@ -1480,6 +1547,22 @@ impl PlaidService {
                     .bind(&now)
                     .execute(&mut *tx)
                     .await?;
+                    for (id, before) in before_accounts {
+                        let pk = serde_json::json!({ "id": id });
+                        let after = fetch_row_by_pk(&mut tx, TableName::Accounts, &pk).await?;
+                        if let (Some(before), Some(after)) = (before, after) {
+                            if before != after {
+                                rec.record_update(TableName::Accounts, before, after);
+                            }
+                        }
+                    }
+                    let after_plaid =
+                        fetch_row_by_pk(&mut tx, TableName::PlaidAccounts, &plaid_pk).await?;
+                    if let (Some(before), Some(after)) = (before_plaid, after_plaid) {
+                        if before != after {
+                            rec.record_update(TableName::PlaidAccounts, before, after);
+                        }
+                    }
                 }
                 other => {
                     return Err(PlaidError::InvalidInput(format!(
@@ -1489,6 +1572,14 @@ impl PlaidService {
             }
         }
 
+        finish_budget_mutation_tx(
+            &mut tx,
+            &budget_id,
+            "Update bank account mappings",
+            "plaid_sync",
+            rec,
+        )
+        .await?;
         tx.commit().await?;
 
         // Kick initial sync; failures are recorded on the item and reported via the summary.
