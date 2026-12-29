@@ -5,7 +5,6 @@ use aes_gcm::{Aes256Gcm, Nonce};
 use argon2::{Algorithm, Argon2, Params, Version};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
-use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 
@@ -167,11 +166,13 @@ fn parse_and_decrypt(path: &str, passphrase: &str) -> Result<DecryptedBackup, Le
     let nonce_bytes = &raw[header_end..header_end + 12];
     let ciphertext = &raw[header_end + 12..];
     let key = derive_key(passphrase, &salt, &manifest.kdf)?;
+    let mut nonce_arr = [0u8; 12];
+    nonce_arr.copy_from_slice(nonce_bytes);
     let cipher = Aes256Gcm::new_from_slice(&key)
         .map_err(|e| LedgerError::validation(format!("cipher init failed: {e}")))?;
     let plain = cipher
         .decrypt(
-            Nonce::from_slice(nonce_bytes),
+            &Nonce::from(nonce_arr),
             Payload {
                 msg: ciphertext,
                 aad: header_bytes,
@@ -291,7 +292,7 @@ pub async fn create_encrypted_backup(
     .await?;
 
     let mut salt = [0u8; 16];
-    OsRng.fill_bytes(&mut salt);
+    rand::fill(&mut salt);
     let kdf = BackupKdfParams {
         algo: "argon2id".to_string(),
         m_cost: ARGON2_M_COST,
@@ -324,10 +325,11 @@ pub async fn create_encrypted_backup(
         let cipher = Aes256Gcm::new_from_slice(&key)
             .map_err(|e| LedgerError::validation(format!("cipher init failed: {e}")))?;
         let mut nonce_bytes = [0u8; 12];
-        OsRng.fill_bytes(&mut nonce_bytes);
+        rand::fill(&mut nonce_bytes);
+        let nonce = Nonce::from(nonce_bytes);
         let ciphertext = cipher
             .encrypt(
-                Nonce::from_slice(&nonce_bytes),
+                &nonce,
                 Payload {
                     msg: &plain,
                     aad: &header,

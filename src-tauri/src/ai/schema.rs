@@ -1,6 +1,6 @@
 //! JSON Schema generation (Draft 2020-12) and strict validation helpers.
 
-use schemars::{r#gen::SchemaSettings, JsonSchema, SchemaGenerator};
+use schemars::{generate::SchemaSettings, JsonSchema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -139,12 +139,7 @@ pub fn probe_ping_schema() -> Value {
 }
 
 pub fn schemars_value_for<T: schemars::JsonSchema>() -> Value {
-    let settings = SchemaSettings::draft2019_09().with(|s| {
-        s.definitions_path = "#/$defs/".to_string();
-        s.meta_schema = Some("https://json-schema.org/draft/2020-12/schema".to_string());
-        s.option_add_null_type = true;
-        s.option_nullable = false;
-    });
+    let settings = SchemaSettings::draft2020_12();
     let gen: SchemaGenerator = settings.into_generator();
     let root = gen.into_root_schema_for::<T>();
     let mut value = serde_json::to_value(root).unwrap_or_else(|_| json!({"type":"object"}));

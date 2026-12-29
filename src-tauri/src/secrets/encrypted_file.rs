@@ -9,7 +9,6 @@ use aes_gcm::{Aes256Gcm, Nonce};
 use argon2::{Algorithm, Argon2, Params, Version};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
-use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -74,7 +73,7 @@ impl EncryptedFileSecretStore {
             }
         } else {
             let mut salt = [0u8; 16];
-            OsRng.fill_bytes(&mut salt);
+            rand::fill(&mut salt);
             VaultState {
                 salt,
                 verifier: None,
@@ -255,11 +254,11 @@ fn encrypt_blob(
     let cipher = Aes256Gcm::new_from_slice(key)
         .map_err(|e| SecretError::Crypto(format!("aes init: {e}")))?;
     let mut nonce_bytes = [0u8; 12];
-    OsRng.fill_bytes(&mut nonce_bytes);
-    let nonce = Nonce::from_slice(&nonce_bytes);
+    rand::fill(&mut nonce_bytes);
+    let nonce = Nonce::from(nonce_bytes);
     let ct = cipher
         .encrypt(
-            nonce,
+            &nonce,
             Payload {
                 msg: plaintext,
                 aad,
@@ -284,9 +283,11 @@ fn decrypt_blob(key: &[u8; 32], blob: &EncryptedBlob, aad: &[u8]) -> Result<Vec<
         .map_err(|e| SecretError::Crypto(format!("ciphertext base64: {e}")))?;
     let cipher = Aes256Gcm::new_from_slice(key)
         .map_err(|e| SecretError::Crypto(format!("aes init: {e}")))?;
+    let mut nonce_arr = [0u8; 12];
+    nonce_arr.copy_from_slice(&nonce_bytes);
     cipher
         .decrypt(
-            Nonce::from_slice(&nonce_bytes),
+            &Nonce::from(nonce_arr),
             Payload {
                 msg: ct.as_slice(),
                 aad,
