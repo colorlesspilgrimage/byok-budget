@@ -8,6 +8,10 @@ use tokio_util::sync::CancellationToken;
 use crate::connectors::http::{
     sanitize_display_message, BrowserOpener, RetryPolicy, SystemBrowserOpener,
 };
+use crate::connectors::mapping::{
+    local_account_in_budget_tx, new_bank_account_input, set_plaid_account_link_tx,
+    valid_account_type,
+};
 use crate::connectors::sync::{run_due_pass, sync_due};
 use crate::db::undo::{
     fetch_row_by_pk, fetch_splits_for_txns, finish_budget_mutation_tx, InverseOp, Recorder,
@@ -15,9 +19,7 @@ use crate::db::undo::{
 };
 use crate::db::{Db, DbError};
 use crate::jobs::JobRunner;
-use crate::ledger::accounts::ACCOUNT_TYPES;
-use crate::ledger::accounts::{create_account_tx, get_account_tx};
-use crate::ledger::models::CreateAccountInput;
+use crate::ledger::accounts::create_account_tx;
 use crate::ledger::{new_id, now_iso};
 use crate::secrets::SecretStore;
 
@@ -607,9 +609,8 @@ impl PlaidService {
                                 d.plaid_account_id
                             ))
                         })?;
-                    let local = get_account_tx(&mut tx, &lid)
+                    let local = local_account_in_budget_tx(&mut tx, &lid, &budget_id)
                         .await?
-                        .filter(|a| a.budget_id == budget_id)
                         .ok_or_else(|| {
                             PlaidError::NotFound(format!("local account {lid} in budget"))
                         })?;
@@ -667,14 +668,13 @@ impl PlaidService {
                     .bind(&now)
                     .execute(&mut *tx)
                     .await?;
-                    sqlx::query(
-                        "UPDATE plaid_accounts SET linked_local_account_id = ?2, tracking_mode = ?3, updated_at = ?4 WHERE plaid_account_id = ?1",
+                    set_plaid_account_link_tx(
+                        &mut tx,
+                        &d.plaid_account_id,
+                        Some(lid.as_str()),
+                        new_tracking,
+                        &now,
                     )
-                    .bind(&d.plaid_account_id)
-                    .bind(&lid)
-                    .bind(new_tracking)
-                    .bind(&now)
-                    .execute(&mut *tx)
                     .await?;
                     let after_account =
                         fetch_row_by_pk(&mut tx, TableName::Accounts, &account_pk).await?;
@@ -698,7 +698,7 @@ impl PlaidService {
                         .clone()
                         .filter(|s| !s.trim().is_empty())
                         .unwrap_or_else(|| map_plaid_account_type(&ptype, subtype.as_deref()));
-                    if !ACCOUNT_TYPES.contains(&account_type.as_str()) {
+                    if !valid_account_type(&account_type) {
                         return Err(PlaidError::InvalidInput(format!(
                             "invalid account type {account_type}"
                         )));
@@ -720,16 +720,13 @@ impl PlaidService {
                     .fetch_optional(&mut *tx)
                     .await?
                     .flatten();
-                    let input = CreateAccountInput {
-                        budget_id: budget_id.clone(),
-                        account_type: account_type.clone(),
+                    let input = new_bank_account_input(
+                        &budget_id,
+                        &account_type,
                         name,
-                        mask: pa_mask,
-                        starting_balance_minor: Some(0),
-                        starting_balance_date: Some(Utc::now().format("%Y-%m-%d").to_string()),
-                        include_in_budget: Some(include_in_budget),
-                        sort_order: None,
-                    };
+                        pa_mask,
+                        include_in_budget,
+                    );
                     let acct = create_account_tx(&mut tx, &input, &mut rec).await?;
                     let account_pk = serde_json::json!({ "id": acct.id });
                     let plaid_pk = serde_json::json!({ "plaid_account_id": d.plaid_account_id });
@@ -750,14 +747,13 @@ impl PlaidService {
                     } else {
                         "off_budget"
                     };
-                    sqlx::query(
-                        "UPDATE plaid_accounts SET linked_local_account_id = ?2, tracking_mode = ?3, updated_at = ?4 WHERE plaid_account_id = ?1",
+                    set_plaid_account_link_tx(
+                        &mut tx,
+                        &d.plaid_account_id,
+                        Some(acct.id.as_str()),
+                        new_mode,
+                        &now,
                     )
-                    .bind(&d.plaid_account_id)
-                    .bind(&acct.id)
-                    .bind(new_mode)
-                    .bind(&now)
-                    .execute(&mut *tx)
                     .await?;
                     // create_account_tx recorded the pre-link row snapshot; rewrite it to the final
                     // post-link row so immediate undo sees the row it expects to delete.
@@ -812,13 +808,8 @@ impl PlaidService {
                     .bind(&now)
                     .execute(&mut *tx)
                     .await?;
-                    sqlx::query(
-                        "UPDATE plaid_accounts SET linked_local_account_id = NULL, tracking_mode = 'ignored', updated_at = ?2 WHERE plaid_account_id = ?1",
-                    )
-                    .bind(&d.plaid_account_id)
-                    .bind(&now)
-                    .execute(&mut *tx)
-                    .await?;
+                    set_plaid_account_link_tx(&mut tx, &d.plaid_account_id, None, "ignored", &now)
+                        .await?;
                     for (id, before) in before_accounts {
                         let pk = serde_json::json!({ "id": id });
                         let after = fetch_row_by_pk(&mut tx, TableName::Accounts, &pk).await?;

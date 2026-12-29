@@ -5,14 +5,15 @@ use chrono::{DateTime, Utc};
 use sqlx::Row;
 
 use crate::connectors::http::sanitize_display_message;
-use crate::connectors::sync::{
-    edited_set, find_manual_duplicate_tx, run_due_pass, sync_due, ConnectionTable, InFlightGuard,
+use crate::connectors::ingest::{
+    find_bank_txn_by_external_tx, find_simplefin_pending_txn_for_merge_tx, insert_bank_txn_tx,
+    merge_pending_bank_txn_tx, resolve_rule_category, today_utc_date, uncategorized_category_id_tx,
+    update_bank_txn_tx, BankSource, IncomingBankTxn, IngestPolicy, PendingMergePolicy,
 };
-use crate::ledger::categories::find_uncategorized_category_tx;
-use crate::ledger::payees::upsert_payee_tx;
-use crate::ledger::{decimal_cents_rounded, is_cash_account_type, new_id, now_iso};
+use crate::connectors::sync::{run_due_pass, sync_due, ConnectionTable, InFlightGuard};
+use crate::ledger::decimal_cents_rounded;
+use crate::ledger::now_iso;
 use crate::rules::service::ImportCategorizer;
-use crate::rules::RuleSubject;
 
 use super::error::SimplefinError;
 use super::service::{access_url_key, upsert_accounts_tx, SimplefinService};
@@ -28,10 +29,6 @@ struct SyncApplyStats {
     skipped_account: i64,
     skipped_currency: i64,
     possible_manual_duplicates: i64,
-}
-
-fn today_utc() -> String {
-    Utc::now().format("%Y-%m-%d").to_string()
 }
 
 fn epoch_date(ts: i64) -> Option<String> {
@@ -51,41 +48,7 @@ fn transaction_date(t: &SfinTransaction, pending: bool) -> String {
             }
         }
     }
-    today_utc()
-}
-
-fn resolve_rule_category(
-    la: &LocalAccountInfo,
-    payee_display: &str,
-    raw_payee: &str,
-    amount_minor: i64,
-    cat: &ImportCategorizer,
-) -> Option<String> {
-    let subj = RuleSubject {
-        payee_display: payee_display.to_string(),
-        raw_payee: raw_payee.to_string(),
-        memo: String::new(),
-        amount_minor,
-        account_id: la.id.clone(),
-        account_type: la.account_type.clone(),
-    };
-    for rule in &cat.rules {
-        if !rule.matches(&subj) {
-            continue;
-        }
-        if let Some(cid) = rule.actions.category_id.as_deref() {
-            let ok = match cat.cat_flags.get(cid) {
-                Some((is_inc, is_ccp)) => {
-                    *is_ccp == 0 && (*is_inc == 0 || is_cash_account_type(&la.account_type))
-                }
-                None => false,
-            };
-            if ok {
-                return Some(cid.to_string());
-            }
-        }
-    }
-    None
+    today_utc_date()
 }
 
 impl SimplefinService {
@@ -422,13 +385,8 @@ async fn apply_account_set_tx(
             categorizers.insert(la.budget_id.clone(), cat);
         }
         if !uncat_ids.contains_key(&la.budget_id) {
-            let uncat = find_uncategorized_category_tx(
-                tx,
-                &la.budget_id,
-                &mut crate::db::undo::Recorder::new(),
-            )
-            .await?;
-            uncat_ids.insert(la.budget_id.clone(), uncat.id);
+            let uncat_id = uncategorized_category_id_tx(tx, &la.budget_id).await?;
+            uncat_ids.insert(la.budget_id.clone(), uncat_id);
         }
         let uncat_id = uncat_ids.get(&la.budget_id).cloned().unwrap_or_default();
         if !budget_currency.contains_key(&la.budget_id) {
@@ -458,6 +416,34 @@ async fn apply_account_set_tx(
         .await?;
     }
     Ok(())
+}
+
+fn simplefin_ingest_policy() -> IngestPolicy {
+    IngestPolicy {
+        source: BankSource::SimpleFin,
+        lock_reconciled_fields: true,
+        reconcile_compare_incoming_date: false,
+        preserve_review_for_protected_category: true,
+        mark_ok_when_newly_resolved: true,
+        refresh_payee_columns: true,
+        update_cleared: true,
+        clear_pfc_on_update: true,
+        skip_unchanged_update: true,
+        reconciled_forces_ok_review: false,
+    }
+}
+
+fn simplefin_pending_merge_policy() -> PendingMergePolicy {
+    PendingMergePolicy {
+        protect_category_when_edited_or_splits: true,
+        refresh_payee_on_merge: true,
+        update_memo_on_merge: true,
+        revert_amount_on_split_conflict: true,
+        clear_pfc: true,
+        reset_source_deleted: false,
+        set_pending_transaction_id: false,
+        date_fallback_today: true,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -505,169 +491,37 @@ async fn apply_account_tx(
         };
         let raw_payee = t.description.clone();
         let resolved_category = categorizer.and_then(|cat| {
-            resolve_rule_category(la, &payee_display, &raw_payee, amount_minor, cat)
+            resolve_rule_category(la, &payee_display, &raw_payee, "", amount_minor, cat)
         });
-        let category_id = resolved_category
-            .clone()
-            .unwrap_or_else(|| uncat_id.to_string());
-        let review_status = if resolved_category.is_some() {
-            "ok"
-        } else {
-            "needs_review"
+        let incoming = IncomingBankTxn {
+            external_id: t.id.clone(),
+            account_id: la.id.clone(),
+            budget_id: la.budget_id.clone(),
+            posted_date: date.clone(),
+            amount_minor,
+            payee_display: payee_display.clone(),
+            raw_payee,
+            memo: String::new(),
+            pending,
+            pending_transaction_id: None,
+            pfc_primary: None,
+            pfc_detailed: None,
+            resolved_category_id: resolved_category,
+            uncategorized_category_id: uncat_id.to_string(),
         };
 
         // 1. Exact external_id dedupe on same account.
-        let existing = sqlx::query(
-            "SELECT id, posted_date, amount_minor, payee_id, raw_payee, normalized_payee, memo, \
-             category_id, pending, is_cleared, is_reconciled, user_edited_fields_json, \
-             review_status, plaid_pfc_primary, plaid_pfc_detailed \
-             FROM transactions WHERE account_id = ?1 AND external_id = ?2",
-        )
-        .bind(&la.id)
-        .bind(&t.id)
-        .fetch_optional(&mut **tx)
-        .await?;
-
-        if let Some(ex) = existing {
-            let tid: String = ex.try_get("id")?;
-            let edited = edited_set(&ex.try_get::<String, _>("user_edited_fields_json")?);
-            let edited_has = |f: &str| edited.iter().any(|x| x == f);
-            let cur_date: String = ex.try_get("posted_date")?;
-            let cur_amount: i64 = ex.try_get("amount_minor")?;
-            let cur_payee: Option<String> = ex.try_get("payee_id")?;
-            let cur_raw: String = ex.try_get("raw_payee")?;
-            let cur_norm: Option<String> = ex.try_get("normalized_payee")?;
-            let cur_memo: String = ex.try_get("memo")?;
-            let cur_cat: Option<String> = ex.try_get("category_id")?;
-            let cur_pending: i64 = ex.try_get("pending")?;
-            let cur_cleared: i64 = ex.try_get("is_cleared")?;
-            let is_reconciled: i64 = ex.try_get("is_reconciled")?;
-            let cur_review: String = ex.try_get("review_status")?;
-            let cur_pfc_p: Option<String> = ex.try_get("plaid_pfc_primary")?;
-            let cur_pfc_d: Option<String> = ex.try_get("plaid_pfc_detailed")?;
-            let split_count: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM transaction_splits WHERE transaction_id = ?1",
-            )
-            .bind(&tid)
-            .fetch_one(&mut **tx)
-            .await?;
-
-            let mut next_date = if edited_has("posted_date") {
-                cur_date.clone()
-            } else {
-                date.clone()
-            };
-            let mut next_amount = if edited_has("amount_minor") {
-                cur_amount
-            } else {
-                amount_minor
-            };
-            let next_payee = if edited_has("payee_id") {
-                cur_payee.clone()
-            } else {
-                upsert_payee_tx(
-                    tx,
-                    &la.budget_id,
-                    &payee_display,
-                    &mut crate::db::undo::Recorder::new(),
-                )
-                .await?
-            };
-            let next_norm = if edited_has("payee_id") {
-                cur_norm.clone()
-            } else {
-                Some(crate::ledger::payees::normalize_payee(&payee_display))
-            };
-            let next_raw = raw_payee.clone();
-            let next_memo = if edited_has("memo") {
-                cur_memo.clone()
-            } else {
-                String::new()
-            };
-            let category_user_edited = edited_has("category_id");
-            let cur_is_mapped = cur_cat
-                .as_deref()
-                .is_some_and(|c| c != uncat_id || category_user_edited);
-            let (next_cat, mut next_review) = if category_user_edited || edited_has("splits") {
-                (
-                    cur_cat.clone(),
-                    if cur_is_mapped {
-                        cur_review.clone()
-                    } else {
-                        "needs_review".to_string()
-                    },
-                )
-            } else if cur_is_mapped {
-                (cur_cat.clone(), "ok".to_string())
-            } else {
-                (
-                    Some(category_id.clone()),
-                    if resolved_category.is_some() {
-                        "ok".to_string()
-                    } else {
-                        "needs_review".to_string()
-                    },
-                )
-            };
-            let next_is_mapped = next_cat
-                .as_deref()
-                .is_some_and(|c| c != uncat_id || category_user_edited);
-            if split_count > 0 && next_amount != cur_amount {
-                next_amount = cur_amount;
-                next_review = "needs_review".to_string();
-            }
-            if is_reconciled == 1 && (next_amount != cur_amount || next_date != cur_date) {
-                next_amount = cur_amount;
-                next_date = cur_date.clone();
-                next_review = "needs_review".to_string();
-            }
-            if !next_is_mapped && is_reconciled == 0 && split_count == 0 {
-                next_review = "needs_review".to_string();
-            }
-            let next_pending: i64 = if pending { 1 } else { 0 };
-            let next_cleared: i64 = if pending { cur_cleared } else { 1 };
-
-            let changed = next_date != cur_date
-                || next_amount != cur_amount
-                || next_payee != cur_payee
-                || next_raw != cur_raw
-                || next_norm != cur_norm
-                || next_memo != cur_memo
-                || next_cat != cur_cat
-                || next_pending != cur_pending
-                || next_cleared != cur_cleared
-                || next_review != cur_review
-                || cur_pfc_p.is_some()
-                || cur_pfc_d.is_some();
-            if changed {
-                sqlx::query(
-                    "UPDATE transactions SET posted_date = ?2, amount_minor = ?3, payee_id = ?4, \
-                     raw_payee = ?5, normalized_payee = ?6, memo = ?7, category_id = ?8, \
-                     pending = ?9, is_cleared = ?10, review_status = ?11, \
-                     plaid_pfc_primary = NULL, plaid_pfc_detailed = NULL, updated_at = ?12 \
-                     WHERE id = ?1",
-                )
-                .bind(&tid)
-                .bind(&next_date)
-                .bind(next_amount)
-                .bind(&next_payee)
-                .bind(&next_raw)
-                .bind(&next_norm)
-                .bind(&next_memo)
-                .bind(&next_cat)
-                .bind(next_pending)
-                .bind(next_cleared)
-                .bind(&next_review)
-                .bind(now_iso())
-                .execute(&mut **tx)
-                .await?;
+        if let Some(existing) = find_bank_txn_by_external_tx(tx, &la.id, &t.id).await? {
+            let outcome =
+                update_bank_txn_tx(tx, &existing, &incoming, &simplefin_ingest_policy()).await?;
+            if outcome.updated {
                 stats.modified += 1;
                 budgets_touched.insert(la.budget_id.clone());
-                if cur_pending == 1 && next_pending == 0 {
+                if outcome.pending_to_posted {
                     stats.merged_pending += 1;
                 }
-                if next_review == "needs_review" {
-                    new_uncat.push((la.budget_id.clone(), tid));
+                if outcome.review_status == "needs_review" {
+                    new_uncat.push((la.budget_id.clone(), existing.id));
                 }
             }
             continue;
@@ -675,163 +529,34 @@ async fn apply_account_tx(
 
         // 2. Pending -> posted merge (only when pending rows are being tracked).
         if !pending && include_pending {
-            let pending_row = sqlx::query(
-                "SELECT id, posted_date, amount_minor, payee_id, normalized_payee, memo, \
-                 category_id, user_edited_fields_json, review_status \
-                 FROM transactions WHERE account_id = ?1 AND source = 'simplefin' AND pending = 1 \
-                 AND amount_minor = ?2 AND ABS(julianday(posted_date) - julianday(?3)) <= 3 \
-                 ORDER BY created_at ASC LIMIT 1",
-            )
-            .bind(&la.id)
-            .bind(amount_minor)
-            .bind(&date)
-            .fetch_optional(&mut **tx)
-            .await?;
-            if let Some(pr) = pending_row {
-                let pid: String = pr.try_get("id")?;
-                let edited = edited_set(&pr.try_get::<String, _>("user_edited_fields_json")?);
-                let edited_has = |f: &str| edited.iter().any(|x| x == f);
-                let cur_date: String = pr.try_get("posted_date")?;
-                let cur_amount: i64 = pr.try_get("amount_minor")?;
-                let cur_payee: Option<String> = pr.try_get("payee_id")?;
-                let cur_norm: Option<String> = pr.try_get("normalized_payee")?;
-                let cur_memo: String = pr.try_get("memo")?;
-                let cur_cat: Option<String> = pr.try_get("category_id")?;
-                let split_count: i64 = sqlx::query_scalar(
-                    "SELECT COUNT(*) FROM transaction_splits WHERE transaction_id = ?1",
+            if let Some(pr) =
+                find_simplefin_pending_txn_for_merge_tx(tx, &la.id, amount_minor, &date).await?
+            {
+                let outcome = merge_pending_bank_txn_tx(
+                    tx,
+                    &pr,
+                    &incoming,
+                    &simplefin_pending_merge_policy(),
                 )
-                .bind(&pid)
-                .fetch_one(&mut **tx)
-                .await?;
-                let mut next_date = if edited_has("posted_date") {
-                    cur_date.clone()
-                } else {
-                    date.clone()
-                };
-                let mut next_amount = if edited_has("amount_minor") {
-                    cur_amount
-                } else {
-                    amount_minor
-                };
-                let next_payee = if edited_has("payee_id") {
-                    cur_payee.clone()
-                } else {
-                    upsert_payee_tx(
-                        tx,
-                        &la.budget_id,
-                        &payee_display,
-                        &mut crate::db::undo::Recorder::new(),
-                    )
-                    .await?
-                };
-                let next_norm = if edited_has("payee_id") {
-                    cur_norm.clone()
-                } else {
-                    Some(crate::ledger::payees::normalize_payee(&payee_display))
-                };
-                let next_memo = if edited_has("memo") {
-                    cur_memo.clone()
-                } else {
-                    String::new()
-                };
-                let category_user_edited = edited_has("category_id");
-                let cur_is_mapped = cur_cat
-                    .as_deref()
-                    .is_some_and(|c| c != uncat_id || category_user_edited);
-                let mut next_review = if cur_is_mapped {
-                    "ok".to_string()
-                } else {
-                    "needs_review".to_string()
-                };
-                let next_cat = if category_user_edited || edited_has("splits") || cur_is_mapped {
-                    cur_cat.clone()
-                } else {
-                    if resolved_category.is_some() {
-                        next_review = "ok".to_string();
-                    }
-                    Some(category_id.clone())
-                };
-                if split_count > 0 && next_amount != cur_amount {
-                    next_amount = cur_amount;
-                    next_review = "needs_review".to_string();
-                }
-                if next_date.is_empty() {
-                    next_date = today_utc();
-                }
-                sqlx::query(
-                    "UPDATE transactions SET external_id = ?2, pending = 0, is_cleared = 1, \
-                     posted_date = ?3, amount_minor = ?4, payee_id = ?5, raw_payee = ?6, \
-                     normalized_payee = ?7, memo = ?8, category_id = ?9, review_status = ?10, \
-                     plaid_pfc_primary = NULL, plaid_pfc_detailed = NULL, updated_at = ?11 \
-                     WHERE id = ?1",
-                )
-                .bind(&pid)
-                .bind(&t.id)
-                .bind(&next_date)
-                .bind(next_amount)
-                .bind(&next_payee)
-                .bind(&raw_payee)
-                .bind(&next_norm)
-                .bind(&next_memo)
-                .bind(&next_cat)
-                .bind(&next_review)
-                .bind(now_iso())
-                .execute(&mut **tx)
                 .await?;
                 stats.merged_pending += 1;
                 budgets_touched.insert(la.budget_id.clone());
-                if next_review == "needs_review" {
-                    new_uncat.push((la.budget_id.clone(), pid));
+                if outcome.review_status == "needs_review" {
+                    new_uncat.push((la.budget_id.clone(), pr.id));
                 }
                 continue;
             }
         }
 
         // 3. Brand-new insert.
-        let payee_id = upsert_payee_tx(
-            tx,
-            &la.budget_id,
-            &payee_display,
-            &mut crate::db::undo::Recorder::new(),
-        )
-        .await?;
-        let norm_payee = Some(crate::ledger::payees::normalize_payee(&payee_display));
-        let mut final_review = review_status.to_string();
-        if !pending && find_manual_duplicate_tx(tx, &la.id, &date, amount_minor).await? {
-            final_review = "needs_review".to_string();
-            stats.possible_manual_duplicates += 1;
-        }
-        let id = new_id();
-        let now = now_iso();
-        sqlx::query(
-            "INSERT INTO transactions (id, budget_id, account_id, posted_date, amount_minor, \
-             payee_id, raw_payee, normalized_payee, memo, is_cleared, pending, source, \
-             is_opening_balance, external_id, category_id, user_edited_fields_json, \
-             review_status, created_at, updated_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'simplefin', 0, ?12, ?13, \
-             '[]', ?14, ?15, ?15)",
-        )
-        .bind(&id)
-        .bind(&la.budget_id)
-        .bind(&la.id)
-        .bind(&date)
-        .bind(amount_minor)
-        .bind(&payee_id)
-        .bind(&raw_payee)
-        .bind(&norm_payee)
-        .bind("")
-        .bind(if pending { 0i64 } else { 1i64 })
-        .bind(if pending { 1i64 } else { 0i64 })
-        .bind(&t.id)
-        .bind(&category_id)
-        .bind(&final_review)
-        .bind(&now)
-        .execute(&mut **tx)
-        .await?;
+        let outcome = insert_bank_txn_tx(tx, &incoming, &simplefin_ingest_policy()).await?;
         stats.added += 1;
         budgets_touched.insert(la.budget_id.clone());
-        if final_review == "needs_review" {
-            new_uncat.push((la.budget_id.clone(), id));
+        if outcome.possible_manual_duplicate {
+            stats.possible_manual_duplicates += 1;
+        }
+        if outcome.final_review_status == "needs_review" {
+            new_uncat.push((la.budget_id.clone(), outcome.id));
         }
     }
     Ok(())

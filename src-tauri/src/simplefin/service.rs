@@ -5,11 +5,14 @@ use chrono::Utc;
 use sqlx::{Row, SqlitePool};
 
 use crate::connectors::http::{BrowserOpener, RecordingBrowserOpener, SystemBrowserOpener};
+use crate::connectors::mapping::{
+    local_account_in_budget_tx, new_bank_account_input, set_simplefin_account_link_tx,
+    valid_account_type,
+};
 use crate::db::undo::Recorder;
 use crate::db::Db;
 use crate::jobs::JobRunner;
-use crate::ledger::accounts::{create_account_tx, get_account_tx, ACCOUNT_TYPES};
-use crate::ledger::models::CreateAccountInput;
+use crate::ledger::accounts::create_account_tx;
 use crate::ledger::{decimal_cents_rounded, new_id, now_iso};
 use crate::secrets::SecretStore;
 
@@ -717,9 +720,8 @@ impl SimplefinService {
                                 d.simplefin_account_id
                             ))
                         })?;
-                    let local = get_account_tx(&mut tx, &lid)
+                    let local = local_account_in_budget_tx(&mut tx, &lid, &budget_id)
                         .await?
-                        .filter(|a| a.budget_id == budget_id)
                         .ok_or_else(|| {
                             SimplefinError::NotFound(format!("local account {lid} in budget"))
                         })?;
@@ -771,16 +773,14 @@ impl SimplefinService {
                     .bind(&now)
                     .execute(&mut *tx)
                     .await?;
-                    sqlx::query(
-                        "UPDATE simplefin_accounts SET linked_local_account_id = ?2, tracking_mode = ?3, \
-                         updated_at = ?4 WHERE connection_id = ?1 AND simplefin_account_id = ?5",
+                    set_simplefin_account_link_tx(
+                        &mut tx,
+                        connection_id,
+                        &d.simplefin_account_id,
+                        Some(lid.as_str()),
+                        tracking,
+                        &now,
                     )
-                    .bind(connection_id)
-                    .bind(&lid)
-                    .bind(tracking)
-                    .bind(&now)
-                    .bind(&d.simplefin_account_id)
-                    .execute(&mut *tx)
                     .await?;
                     let _ = local;
                 }
@@ -796,7 +796,7 @@ impl SimplefinService {
                         .clone()
                         .filter(|s| !s.trim().is_empty())
                         .unwrap_or_else(|| suggest_account_type(sf_name.as_deref().unwrap_or("")));
-                    if !ACCOUNT_TYPES.contains(&account_type.as_str()) {
+                    if !valid_account_type(&account_type) {
                         return Err(SimplefinError::InvalidInput(format!(
                             "invalid account type {account_type}"
                         )));
@@ -811,16 +811,13 @@ impl SimplefinService {
                         .filter(|s| !s.is_empty())
                         .unwrap_or(d.simplefin_account_id.as_str());
                     let name: String = raw_name.chars().take(100).collect();
-                    let input = CreateAccountInput {
-                        budget_id: budget_id.clone(),
-                        account_type: account_type.clone(),
+                    let input = new_bank_account_input(
+                        &budget_id,
+                        &account_type,
                         name,
-                        mask: None,
-                        starting_balance_minor: Some(0),
-                        starting_balance_date: Some(Utc::now().format("%Y-%m-%d").to_string()),
-                        include_in_budget: Some(include_in_budget),
-                        sort_order: None,
-                    };
+                        None,
+                        include_in_budget,
+                    );
                     let mut rec = Recorder::new();
                     let acct = create_account_tx(&mut tx, &input, &mut rec).await?;
                     let new_mode = if include_in_budget {
@@ -828,28 +825,25 @@ impl SimplefinService {
                     } else {
                         "off_budget"
                     };
-                    sqlx::query(
-                        "UPDATE simplefin_accounts SET linked_local_account_id = ?2, tracking_mode = ?3, \
-                         updated_at = ?4 WHERE connection_id = ?1 AND simplefin_account_id = ?5",
+                    set_simplefin_account_link_tx(
+                        &mut tx,
+                        connection_id,
+                        &d.simplefin_account_id,
+                        Some(acct.id.as_str()),
+                        new_mode,
+                        &now,
                     )
-                    .bind(connection_id)
-                    .bind(&acct.id)
-                    .bind(new_mode)
-                    .bind(&now)
-                    .bind(&d.simplefin_account_id)
-                    .execute(&mut *tx)
                     .await?;
                 }
                 "ignore" => {
-                    sqlx::query(
-                        "UPDATE simplefin_accounts SET linked_local_account_id = NULL, \
-                         tracking_mode = 'ignored', updated_at = ?3 \
-                         WHERE connection_id = ?1 AND simplefin_account_id = ?2",
+                    set_simplefin_account_link_tx(
+                        &mut tx,
+                        connection_id,
+                        &d.simplefin_account_id,
+                        None,
+                        "ignored",
+                        &now,
                     )
-                    .bind(connection_id)
-                    .bind(&d.simplefin_account_id)
-                    .bind(&now)
-                    .execute(&mut *tx)
                     .await?;
                 }
                 other => {
