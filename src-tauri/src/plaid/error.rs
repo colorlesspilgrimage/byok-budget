@@ -115,6 +115,15 @@ impl From<crate::secrets::SecretError> for PlaidError {
     }
 }
 
+impl From<crate::connectors::ingest::IngestError> for PlaidError {
+    fn from(e: crate::connectors::ingest::IngestError) -> Self {
+        match e {
+            crate::connectors::ingest::IngestError::Sqlx(e) => PlaidError::Database(e),
+            crate::connectors::ingest::IngestError::Ledger(e) => PlaidError::Ledger(e),
+        }
+    }
+}
+
 impl From<PlaidError> for crate::commands::core::CommandError {
     fn from(e: PlaidError) -> Self {
         let code = match &e {

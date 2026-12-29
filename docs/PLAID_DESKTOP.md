@@ -293,7 +293,7 @@ Because a local desktop app has no public webhook URL, it will not receive `SYNC
 - **Frontend:** **Banks & Sync** modal (`BanksPage`, `AccountMappingModal`) and **Goals & Bills** modal (`GoalsBillsPage`) opened from the header / More tools menu, shared `PlaidCredentialsCard` in both Banks and Settings (per-env `client_id` memory, secret input cleared after save, days 30–730, country codes, auto-sync, learn-PFC, **AI categorization on new Plaid rows automatic as a core AI behavior**, Plaid recurring opt-in off by default, Test credentials, Dashboard link). Transactions view has source filter (`plaid` / `manual` / `csv`) and a **Bank** badge on Plaid rows. Full `MockIpc` parity (`mockPlaid.ts`, `mockGoals.ts`).
 
 ### Verified without live credentials
-- Rust: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test` all pass. `src-tauri/tests/plaid_m5.rs` exercises wiremock HTTP flows for auth, retries, Hosted Link, Update Mode, cursor atomicity/mutation restart, category priority, user-edit protection, tombstones + Undo, re-auth/transient/consent states, disconnect modes, and goals/recurring bills.
+- Rust: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test` all pass. `src-tauri/tests/cases/connectors/plaid_m5.rs` (run via `cargo test --manifest-path src-tauri/Cargo.toml --test connectors_suite plaid_m5::`) exercises wiremock HTTP flows for auth, retries, Hosted Link, Update Mode, cursor atomicity/mutation restart, category priority, user-edit protection, tombstones + Undo, re-auth/transient/consent states, disconnect modes, and goals/recurring bills.
 - Frontend: `pnpm lint`, `pnpm typecheck`, `pnpm test:run`, and `pnpm build` pass.
 
 ### Pending live Plaid credentials (NOT verified here)

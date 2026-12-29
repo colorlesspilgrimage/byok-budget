@@ -80,6 +80,15 @@ impl From<crate::secrets::SecretError> for SimplefinError {
     }
 }
 
+impl From<crate::connectors::ingest::IngestError> for SimplefinError {
+    fn from(e: crate::connectors::ingest::IngestError) -> Self {
+        match e {
+            crate::connectors::ingest::IngestError::Sqlx(e) => SimplefinError::Database(e),
+            crate::connectors::ingest::IngestError::Ledger(e) => SimplefinError::Ledger(e),
+        }
+    }
+}
+
 impl From<SimplefinError> for crate::commands::core::CommandError {
     fn from(e: SimplefinError) -> Self {
         let code = match &e {

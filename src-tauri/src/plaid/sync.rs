@@ -7,13 +7,15 @@ use serde_json::Number;
 use sqlx::Row;
 
 use crate::connectors::http::sanitize_display_message;
-use crate::connectors::sync::{
-    edited_set, find_manual_duplicate_tx, ConnectionTable, InFlightGuard,
+use crate::connectors::ingest::{
+    category_allowed, delete_transaction_tx, find_bank_txn_by_external_tx,
+    find_plaid_pending_txn_for_merge_tx, insert_bank_txn_tx, merge_pending_bank_txn_tx,
+    resolve_rule_category, uncategorized_category_id_tx, update_bank_txn_tx, BankSource,
+    IncomingBankTxn, IngestPolicy, PendingMergePolicy,
 };
-use crate::ledger::payees::upsert_payee_tx;
-use crate::ledger::{is_cash_account_type, new_id, now_iso};
+use crate::connectors::sync::{ConnectionTable, InFlightGuard};
+use crate::ledger::now_iso;
 use crate::rules::service::ImportCategorizer;
-use crate::rules::RuleSubject;
 
 use super::error::PlaidError;
 use super::service::PlaidService;
@@ -577,20 +579,32 @@ fn pfc_parts(t: &PlaidTransaction) -> (Option<String>, Option<String>) {
     }
 }
 
-async fn resolve_mapped_or_uncat_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    la: &LocalAccountInfo,
-    t: &PlaidTransaction,
-    payee_name: &str,
-    cat: &ImportCategorizer,
-    uncat_id: &str,
-) -> Result<(Option<String>, bool), sqlx::Error> {
-    Ok(
-        match resolve_category_tx(tx, la, t, payee_name, cat).await? {
-            Some(cid) => (Some(cid), true),
-            None => (Some(uncat_id.to_string()), false),
-        },
-    )
+fn plaid_ingest_policy() -> IngestPolicy {
+    IngestPolicy {
+        source: BankSource::Plaid,
+        lock_reconciled_fields: false,
+        reconcile_compare_incoming_date: true,
+        preserve_review_for_protected_category: false,
+        mark_ok_when_newly_resolved: false,
+        refresh_payee_columns: false,
+        update_cleared: false,
+        clear_pfc_on_update: false,
+        skip_unchanged_update: false,
+        reconciled_forces_ok_review: true,
+    }
+}
+
+fn plaid_pending_merge_policy() -> PendingMergePolicy {
+    PendingMergePolicy {
+        protect_category_when_edited_or_splits: false,
+        refresh_payee_on_merge: false,
+        update_memo_on_merge: false,
+        revert_amount_on_split_conflict: false,
+        clear_pfc: false,
+        reset_source_deleted: true,
+        set_pending_transaction_id: true,
+        date_fallback_today: false,
+    }
 }
 
 async fn resolve_category_tx(
@@ -607,31 +621,10 @@ async fn resolve_category_tx(
         .map(|od| if od == t.name { "" } else { od })
         .unwrap_or("");
     let amount_minor = plaid_amount_to_minor(&t.amount).unwrap_or(0);
-    let subj = RuleSubject {
-        payee_display: payee_name.to_string(),
-        raw_payee: raw_payee.clone(),
-        memo: memo.to_string(),
-        amount_minor,
-        account_id: la.id.clone(),
-        account_type: la.account_type.clone(),
-    };
 
     // 1. User rules (explicit priority order; not merchant memory defaults).
-    for rule in &cat.rules {
-        if !rule.matches(&subj) {
-            continue;
-        }
-        if let Some(cid) = rule.actions.category_id.as_deref() {
-            let ok = match cat.cat_flags.get(cid) {
-                Some((is_inc, is_ccp)) => {
-                    *is_ccp == 0 && (*is_inc == 0 || is_cash_account_type(&la.account_type))
-                }
-                None => false,
-            };
-            if ok {
-                return Ok(Some(cid.to_string()));
-            }
-        }
+    if let Some(cid) = resolve_rule_category(la, payee_name, &raw_payee, memo, amount_minor, cat) {
+        return Ok(Some(cid));
     }
 
     // 2. Explicit user PFC mapping: exact (primary, detailed) then (primary, '').
@@ -645,13 +638,7 @@ async fn resolve_category_tx(
         .fetch_optional(&mut **tx)
         .await?;
         if let Some(cid) = mapped {
-            let ok = match cat.cat_flags.get(&cid) {
-                Some((is_inc, is_ccp)) => {
-                    *is_ccp == 0 && (*is_inc == 0 || is_cash_account_type(&la.account_type))
-                }
-                None => false,
-            };
-            if ok {
+            if category_allowed(cat, &la.account_type, &cid) {
                 return Ok(Some(cid));
             }
         }
@@ -659,6 +646,39 @@ async fn resolve_category_tx(
 
     // 3. Unmapped -> None (callers assign built-in Uncategorized category and mark needs_review).
     Ok(None)
+}
+
+fn plaid_incoming_txn(
+    la: &LocalAccountInfo,
+    t: &PlaidTransaction,
+    payee_name: &str,
+    amount_minor: i64,
+    resolved_category_id: Option<String>,
+    uncategorized_category_id: String,
+) -> IncomingBankTxn {
+    let (pfc_primary, pfc_detailed) = pfc_parts(t);
+    let memo = t
+        .original_description
+        .as_deref()
+        .filter(|od| **od != t.name)
+        .unwrap_or("")
+        .to_string();
+    IncomingBankTxn {
+        external_id: t.transaction_id.clone(),
+        account_id: la.id.clone(),
+        budget_id: la.budget_id.clone(),
+        posted_date: t.date.clone(),
+        amount_minor,
+        payee_display: payee_name.to_string(),
+        raw_payee: t.name.clone(),
+        memo,
+        pending: t.pending,
+        pending_transaction_id: t.pending_transaction_id.clone(),
+        pfc_primary,
+        pfc_detailed,
+        resolved_category_id,
+        uncategorized_category_id,
+    }
 }
 
 /// Returns true if a new row was inserted (false if merged into existing).
@@ -670,31 +690,17 @@ async fn apply_added_tx(
     stats: &mut SyncApplyStats,
     new_uncat_ids: &mut Vec<String>,
 ) -> Result<bool, PlaidError> {
-    let now = now_iso();
     let amount_minor = plaid_amount_to_minor(&t.amount)
         .ok_or_else(|| PlaidError::InvalidInput("invalid Plaid amount value".into()))?;
-    let pending_flag: i64 = if t.pending { 1 } else { 0 };
     let payee_name = payee_display_for(t);
 
     // 1. Exact external_id dedupe on same account.
-    let existing_by_ext = sqlx::query(
-        "SELECT id, pending, source_deleted_at, review_status, category_id FROM transactions WHERE account_id = ?1 AND external_id = ?2",
-    )
-    .bind(&la.id)
-    .bind(&t.transaction_id)
-    .fetch_optional(&mut **tx)
-    .await?;
+    let existing_by_ext = find_bank_txn_by_external_tx(tx, &la.id, &t.transaction_id).await?;
 
     // 2. Pending -> posted in-place merge candidates.
     let pending_row = if !t.pending {
         if let Some(ref ptid) = t.pending_transaction_id {
-            sqlx::query(
-                "SELECT id, external_id, user_edited_fields_json, category_id, review_status, amount_minor FROM transactions WHERE account_id = ?1 AND (external_id = ?2 OR pending_transaction_id = ?2) AND pending = 1 ORDER BY created_at ASC LIMIT 1",
-            )
-            .bind(&la.id)
-            .bind(ptid)
-            .fetch_optional(&mut **tx)
-            .await?
+            find_plaid_pending_txn_for_merge_tx(tx, &la.id, ptid).await?
         } else {
             None
         }
@@ -703,33 +709,24 @@ async fn apply_added_tx(
     };
 
     if let Some(ex) = existing_by_ext {
-        let tid: String = ex.try_get("id")?;
         // If this is a posted arrival and we also have a separate pending row, merge them.
         if !t.pending {
             if let Some(pr) = &pending_row {
-                let pid: String = pr.try_get("id")?;
-                if pid != tid {
+                if pr.id != ex.id {
                     // Remove duplicate pending row cleanly and keep canonical posted row.
-                    sqlx::query("DELETE FROM transaction_splits WHERE transaction_id = ?1")
-                        .bind(&pid)
-                        .execute(&mut **tx)
-                        .await?;
-                    sqlx::query("DELETE FROM transactions WHERE id = ?1")
-                        .bind(&pid)
-                        .execute(&mut **tx)
-                        .await?;
+                    delete_transaction_tx(tx, &pr.id).await?;
                     stats.merged_pending += 1;
                 } else {
                     sqlx::query(
                         "UPDATE transactions SET pending = 0, pending_transaction_id = ?2, posted_date = ?3, amount_minor = ?4, plaid_pfc_primary = ?5, plaid_pfc_detailed = ?6, source_deleted_at = NULL, updated_at = ?7 WHERE id = ?1",
                     )
-                    .bind(&tid)
+                    .bind(&ex.id)
                     .bind(&t.pending_transaction_id)
                     .bind(&t.date)
                     .bind(amount_minor)
                     .bind(&pfc_parts(t).0)
                     .bind(&pfc_parts(t).1)
-                    .bind(&now)
+                    .bind(now_iso())
                     .execute(&mut **tx)
                     .await?;
                     stats.merged_pending += 1;
@@ -740,131 +737,29 @@ async fn apply_added_tx(
         return Ok(false);
     }
 
+    let uncat_id = uncategorized_category_id_tx(tx, &la.budget_id).await?;
+    let resolved = resolve_category_tx(tx, la, t, &payee_name, cat).await?;
+    let incoming = plaid_incoming_txn(la, t, &payee_name, amount_minor, resolved, uncat_id);
+
     if let Some(pr) = pending_row {
-        let pid: String = pr.try_get("id")?;
-        let edited = edited_set(&pr.try_get::<String, _>("user_edited_fields_json")?);
-        let post_date = if edited.iter().any(|f| f == "posted_date") {
-            sqlx::query_scalar::<_, String>("SELECT posted_date FROM transactions WHERE id = ?1")
-                .bind(&pid)
-                .fetch_one(&mut **tx)
-                .await?
-        } else {
-            t.date.clone()
-        };
-        let final_amount = if edited.iter().any(|f| f == "amount_minor") {
-            pr.try_get::<i64, _>("amount_minor")?
-        } else {
-            amount_minor
-        };
-        let uncat_id = crate::ledger::categories::find_uncategorized_category_tx(
-            tx,
-            &la.budget_id,
-            &mut crate::db::undo::Recorder::new(),
-        )
-        .await?
-        .id;
-        let existing_cat: Option<String> = pr.try_get("category_id")?;
-        let (resolved_cat, is_mapped) = if let Some(c) = existing_cat {
-            if c != uncat_id || edited.iter().any(|f| f == "category_id") {
-                (Some(c), true)
-            } else {
-                resolve_mapped_or_uncat_tx(tx, la, t, &payee_name, cat, &uncat_id).await?
-            }
-        } else {
-            resolve_mapped_or_uncat_tx(tx, la, t, &payee_name, cat, &uncat_id).await?
-        };
-        let review_status = if is_mapped { "ok" } else { "needs_review" };
-        let raw_payee = t.name.clone();
-        sqlx::query(
-            "UPDATE transactions SET external_id = ?2, pending_transaction_id = ?3, pending = 0, posted_date = ?4, amount_minor = ?5, raw_payee = ?6, plaid_pfc_primary = ?7, plaid_pfc_detailed = ?8, category_id = ?9, review_status = ?10, source_deleted_at = NULL, is_cleared = 1, updated_at = ?11 WHERE id = ?1",
-        )
-        .bind(&pid)
-        .bind(&t.transaction_id)
-        .bind(&t.pending_transaction_id)
-        .bind(&post_date)
-        .bind(final_amount)
-        .bind(&raw_payee)
-        .bind(&pfc_parts(t).0)
-        .bind(&pfc_parts(t).1)
-        .bind(&resolved_cat)
-        .bind(review_status)
-        .bind(&now)
-        .execute(&mut **tx)
-        .await?;
+        let outcome =
+            merge_pending_bank_txn_tx(tx, &pr, &incoming, &plaid_pending_merge_policy()).await?;
         stats.merged_pending += 1;
-        if review_status == "needs_review" {
-            new_uncat_ids.push(pid);
+        if outcome.review_status == "needs_review" {
+            new_uncat_ids.push(pr.id);
         }
         return Ok(false);
     }
 
-    // Brand-new insert. Handle tombstoned row with same external_id (revived by Plaid re-add).
-    // Unmapped rows land in the built-in Uncategorized envelope (not NULL category_id) so category
-    // activity sums to cash deltas (master accounting identity); they stay `needs_review`.
-    let uncat_id = crate::ledger::categories::find_uncategorized_category_tx(
-        tx,
-        &la.budget_id,
-        &mut crate::db::undo::Recorder::new(),
-    )
-    .await?
-    .id;
-    let (category_id, is_mapped) =
-        resolve_mapped_or_uncat_tx(tx, la, t, &payee_name, cat, &uncat_id).await?;
-    let review_status = if is_mapped { "ok" } else { "needs_review" };
-    let payee_id = upsert_payee_tx(
-        tx,
-        &la.budget_id,
-        &payee_name,
-        &mut crate::db::undo::Recorder::new(),
-    )
-    .await?;
-    let norm_payee = crate::ledger::payees::normalize_payee(&payee_name);
-    let id = new_id();
-    let (pfc_p, pfc_d) = pfc_parts(t);
-    let memo = t
-        .original_description
-        .as_deref()
-        .filter(|od| **od != t.name)
-        .unwrap_or("");
-
-    sqlx::query(
-        "INSERT INTO transactions (id, budget_id, account_id, posted_date, amount_minor, payee_id, raw_payee, normalized_payee, memo, is_cleared, pending, source, is_opening_balance, external_id, pending_transaction_id, category_id, plaid_pfc_primary, plaid_pfc_detailed, user_edited_fields_json, review_status, created_at, updated_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'plaid', 0, ?12, ?13, ?14, ?15, ?16, '[]', ?17, ?18, ?18)",
-    )
-    .bind(&id)
-    .bind(&la.budget_id)
-    .bind(&la.id)
-    .bind(&t.date)
-    .bind(amount_minor)
-    .bind(&payee_id)
-    .bind(&t.name)
-    .bind(&norm_payee)
-    .bind(memo)
-    .bind(if t.pending { 0 } else { 1 })
-    .bind(pending_flag)
-    .bind(&t.transaction_id)
-    .bind(&t.pending_transaction_id)
-    .bind(&category_id)
-    .bind(&pfc_p)
-    .bind(&pfc_d)
-    .bind(review_status)
-    .bind(&now)
-    .execute(&mut **tx)
-    .await?;
-
-    if !t.pending {
-        let needs_manual_dup_review =
-            find_manual_duplicate_tx(tx, &la.id, &t.date, amount_minor).await?;
-        if needs_manual_dup_review {
-            sqlx::query("UPDATE transactions SET review_status = 'needs_review' WHERE id = ?1")
-                .bind(&id)
-                .execute(&mut **tx)
-                .await?;
-            stats.possible_manual_duplicates += 1;
-        }
+    // Brand-new insert. Unmapped rows land in the built-in Uncategorized envelope (not NULL
+    // category_id) so category activity sums to cash deltas (master accounting identity); they
+    // stay `needs_review`.
+    let outcome = insert_bank_txn_tx(tx, &incoming, &plaid_ingest_policy()).await?;
+    if outcome.possible_manual_duplicate {
+        stats.possible_manual_duplicates += 1;
     }
-    if review_status == "needs_review" {
-        new_uncat_ids.push(id);
+    if outcome.initial_needs_review {
+        new_uncat_ids.push(outcome.id);
     }
     Ok(true)
 }
@@ -875,142 +770,18 @@ async fn apply_modified_tx(
     t: &PlaidTransaction,
     cat: &ImportCategorizer,
 ) -> Result<(), PlaidError> {
-    let existing = sqlx::query(
-        "SELECT id, posted_date, amount_minor, payee_id, category_id, review_status, is_reconciled, user_edited_fields_json, plaid_pfc_primary, plaid_pfc_detailed \
-         FROM transactions WHERE account_id = ?1 AND external_id = ?2",
-    )
-    .bind(&la.id)
-    .bind(&t.transaction_id)
-    .fetch_optional(&mut **tx)
-    .await?;
-    let Some(ex) = existing else {
+    let Some(ex) = find_bank_txn_by_external_tx(tx, &la.id, &t.transaction_id).await? else {
         let mut stats = SyncApplyStats::default();
         let mut new_ids = Vec::new();
         apply_added_tx(tx, la, t, cat, &mut stats, &mut new_ids).await?;
         return Ok(());
     };
 
-    let tid: String = ex.try_get("id")?;
-    let edited = edited_set(&ex.try_get::<String, _>("user_edited_fields_json")?);
-    let cur_date: String = ex.try_get("posted_date")?;
-    let cur_amount: i64 = ex.try_get("amount_minor")?;
-    let cur_cat: Option<String> = ex.try_get("category_id")?;
-    let cur_payee: Option<String> = ex.try_get("payee_id")?;
-    let is_reconciled: i64 = ex.try_get("is_reconciled")?;
-    let split_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM transaction_splits WHERE transaction_id = ?1")
-            .bind(&tid)
-            .fetch_one(&mut **tx)
-            .await?;
-
-    let new_amount = plaid_amount_to_minor(&t.amount).unwrap_or(cur_amount);
-    let next_date = if edited.iter().any(|f| f == "posted_date") {
-        cur_date
-    } else {
-        t.date.clone()
-    };
-    let mut next_amount = if edited.iter().any(|f| f == "amount_minor") {
-        cur_amount
-    } else {
-        new_amount
-    };
-    let uncat_id = crate::ledger::categories::find_uncategorized_category_tx(
-        tx,
-        &la.budget_id,
-        &mut crate::db::undo::Recorder::new(),
-    )
-    .await?
-    .id;
-    let category_user_edited = edited.iter().any(|f| f == "category_id");
-    let cur_is_mapped = cur_cat
-        .as_deref()
-        .is_some_and(|c| c != uncat_id || category_user_edited);
-    let mut review_status: String = if cur_is_mapped {
-        "ok".to_string()
-    } else {
-        "needs_review".to_string()
-    };
-
-    // Splits/reconciled conflict protection.
-    let splits_conflict = split_count > 0 && next_amount != cur_amount;
-    if splits_conflict {
-        next_amount = cur_amount; // never break split sum invariant
-        review_status = "needs_review".into();
-    }
-    if is_reconciled == 1 && (next_amount != cur_amount || next_date != t.date) {
-        review_status = "needs_review".into();
-    }
-
     let payee_name = payee_display_for(t);
-    let next_payee_id = if edited.iter().any(|f| f == "payee_id") {
-        cur_payee
-    } else {
-        upsert_payee_tx(
-            tx,
-            &la.budget_id,
-            &payee_name,
-            &mut crate::db::undo::Recorder::new(),
-        )
-        .await?
-    };
-
-    // Never clear a non-null mapped category_id; re-resolve only when NULL or still Uncategorized
-    // (not user-edited) so a newly added rule/PFC mapping can categorize a previously unmapped row.
-    let mut next_is_mapped = cur_is_mapped;
-    let next_cat = if category_user_edited
-        || edited.iter().any(|f| f == "splits")
-        || (cur_cat.is_some() && next_is_mapped)
-    {
-        cur_cat.clone()
-    } else {
-        let (cid, mapped) =
-            resolve_mapped_or_uncat_tx(tx, la, t, &payee_name, cat, &uncat_id).await?;
-        next_is_mapped = mapped;
-        cid
-    };
-    if !next_is_mapped && is_reconciled == 0 && split_count == 0 {
-        review_status = "needs_review".to_string();
-    }
-    if is_reconciled == 1 && review_status != "needs_review" {
-        review_status = "ok".to_string();
-    }
-
-    let memo = if !edited.iter().any(|f| f == "memo") {
-        t.original_description
-            .as_deref()
-            .filter(|od| **od != t.name)
-            .unwrap_or("")
-            .to_string()
-    } else {
-        sqlx::query_scalar::<_, String>("SELECT memo FROM transactions WHERE id = ?1")
-            .bind(&tid)
-            .fetch_one(&mut **tx)
-            .await?
-    };
-
-    let (pfc_p, pfc_d) = pfc_parts(t);
-    let next_pfc_p = pfc_p.or(ex.try_get::<Option<String>, _>("plaid_pfc_primary")?);
-    let next_pfc_d = pfc_d.or(ex.try_get::<Option<String>, _>("plaid_pfc_detailed")?);
-    let pending_flag: i64 = if t.pending { 1 } else { 0 };
-
-    sqlx::query(
-        "UPDATE transactions SET posted_date = ?2, amount_minor = ?3, payee_id = ?4, memo = ?5, category_id = ?6, \
-         pending = ?7, plaid_pfc_primary = ?8, plaid_pfc_detailed = ?9, review_status = ?10, updated_at = ?11 \
-         WHERE id = ?1",
-    )
-    .bind(&tid)
-    .bind(&next_date)
-    .bind(next_amount)
-    .bind(&next_payee_id)
-    .bind(&memo)
-    .bind(&next_cat)
-    .bind(pending_flag)
-    .bind(&next_pfc_p)
-    .bind(&next_pfc_d)
-    .bind(&review_status)
-    .bind(now_iso())
-    .execute(&mut **tx)
-    .await?;
-
+    let amount_minor = plaid_amount_to_minor(&t.amount).unwrap_or(ex.amount_minor);
+    let uncat_id = uncategorized_category_id_tx(tx, &la.budget_id).await?;
+    let resolved = resolve_category_tx(tx, la, t, &payee_name, cat).await?;
+    let incoming = plaid_incoming_txn(la, t, &payee_name, amount_minor, resolved, uncat_id);
+    update_bank_txn_tx(tx, &ex, &incoming, &plaid_ingest_policy()).await?;
     Ok(())
 }
