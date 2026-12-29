@@ -1321,6 +1321,8 @@ export interface PlaidSyncSummary {
   transactionsUpdateStatus: string;
   durationMs: number;
   alreadyInProgress: boolean;
+  errorCode?: string | null;
+  errorMessage?: string | null;
 }
 
 export interface PlaidItemView {

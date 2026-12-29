@@ -91,8 +91,13 @@ export function AccountMappingModal({
           trackingMode: d.trackingMode,
         };
       });
-      await ipc.plaidConfirmAccountMapping(itemId, decisions, budgetId);
+      const summary = await ipc.plaidConfirmAccountMapping(itemId, decisions, budgetId);
       await onConfirmed();
+      if (summary.errorMessage || summary.errorCode) {
+        const code = summary.errorCode ? ` (${summary.errorCode})` : '';
+        setError(`Accounts mapped, but initial sync failed: ${summary.errorMessage ?? 'Unknown sync error'}${code}`);
+        return;
+      }
       onClose();
     } catch (err) {
       setError(formatIpcError(err));

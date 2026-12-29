@@ -563,6 +563,10 @@ pub struct PlaidSyncSummary {
     pub transactions_update_status: String,
     pub duration_ms: i64,
     pub already_in_progress: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_message: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -813,5 +817,49 @@ mod debug_redaction_tests {
         assert!(!s2.contains("access-secret-xyz"), "{s2}");
         assert!(!s3.contains("public-secret-xyz"), "{s3}");
         assert!(s1.contains("***") && s2.contains("***") && s3.contains("***"));
+    }
+
+    #[test]
+    fn plaid_sync_summary_serde_roundtrips_error_fields_and_omits_when_none() {
+        let failed = PlaidSyncSummary {
+            item_id: "item-1".into(),
+            error_code: Some("INSTITUTION_UNAVAILABLE".into()),
+            error_message: Some("Institution temporarily unavailable".into()),
+            ..Default::default()
+        };
+        let v = serde_json::to_value(&failed).unwrap();
+        assert_eq!(v["errorCode"], "INSTITUTION_UNAVAILABLE");
+        assert_eq!(v["errorMessage"], "Institution temporarily unavailable");
+        let back: PlaidSyncSummary = serde_json::from_value(v).unwrap();
+        assert_eq!(back.error_code.as_deref(), Some("INSTITUTION_UNAVAILABLE"));
+        assert_eq!(
+            back.error_message.as_deref(),
+            Some("Institution temporarily unavailable")
+        );
+
+        let ok = PlaidSyncSummary {
+            item_id: "item-2".into(),
+            ..Default::default()
+        };
+        let okv = serde_json::to_value(&ok).unwrap();
+        assert!(okv.get("errorCode").is_none());
+        assert!(okv.get("errorMessage").is_none());
+        let legacy: PlaidSyncSummary = serde_json::from_value(serde_json::json!({
+            "itemId": "item-3",
+            "addedCount": 0,
+            "modifiedCount": 0,
+            "removedCount": 0,
+            "mergedPendingCount": 0,
+            "tombstonedCount": 0,
+            "skippedAccountCount": 0,
+            "skippedCurrencyCount": 0,
+            "possibleManualDuplicates": 0,
+            "transactionsUpdateStatus": "UPDATED",
+            "durationMs": 1,
+            "alreadyInProgress": false
+        }))
+        .unwrap();
+        assert_eq!(legacy.error_code, None);
+        assert_eq!(legacy.error_message, None);
     }
 }
