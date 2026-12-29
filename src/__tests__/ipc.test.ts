@@ -1,12 +1,21 @@
+import { readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { MockIpc, formatIpcError, isTauriRuntime } from '../lib/ipc';
+
+function sqlMigrationCount(): number {
+  const dir = join(process.cwd(), 'src-tauri', 'migrations');
+  return readdirSync(dir).filter((f) => f.endsWith('.sql')).length;
+}
 
 describe('ipc bridge', () => {
   it('MockIpc returns health and lists/creates budgets', async () => {
     const ipc = new MockIpc();
     const health = await ipc.getAppHealth();
     expect(health.dbReady).toBe(true);
-    expect(health.migrationCount).toBe(6);
+    const actualMigrations = sqlMigrationCount();
+    expect(actualMigrations).toBeGreaterThanOrEqual(11);
+    expect(health.migrationCount).toBe(actualMigrations);
     expect(health.secretBackend).toBe('keyring');
 
     const initial = await ipc.listBudgets();

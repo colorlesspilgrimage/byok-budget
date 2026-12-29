@@ -429,7 +429,6 @@ pub struct PlaidConfigPatch {
     pub auto_sync_enabled: Option<bool>,
     pub sync_interval_minutes: Option<i64>,
     pub learn_pfc_mappings: Option<bool>,
-    pub auto_ai_on_sync: Option<bool>,
     pub use_plaid_recurring: Option<bool>,
 }
 

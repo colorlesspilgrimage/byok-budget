@@ -121,7 +121,6 @@ export class MockPlaidService {
   private autoSyncEnabled = true;
   private syncIntervalMinutes = 240;
   private learnPfcMappings = true;
-  private autoAiOnSync = true;
   private usePlaidRecurring = false;
 
   private readonly items = new Map<string, MockPlaidItemInternal>();
@@ -187,7 +186,7 @@ export class MockPlaidService {
       autoSyncEnabled: this.autoSyncEnabled,
       syncIntervalMinutes: this.syncIntervalMinutes,
       learnPfcMappings: this.learnPfcMappings,
-      autoAiOnSync: this.autoAiOnSync,
+      autoAiOnSync: true,
       usePlaidRecurring: this.usePlaidRecurring,
       configured: Boolean(clientId && hasSecret),
     };
@@ -219,7 +218,6 @@ export class MockPlaidService {
     }
     if (patch.autoSyncEnabled !== undefined && patch.autoSyncEnabled !== null) this.autoSyncEnabled = patch.autoSyncEnabled;
     if (patch.learnPfcMappings !== undefined && patch.learnPfcMappings !== null) this.learnPfcMappings = patch.learnPfcMappings;
-    if (patch.autoAiOnSync !== undefined && patch.autoAiOnSync !== null) this.autoAiOnSync = patch.autoAiOnSync;
     if (patch.usePlaidRecurring !== undefined && patch.usePlaidRecurring !== null) this.usePlaidRecurring = patch.usePlaidRecurring;
     return this.plaidGetConfig();
   }

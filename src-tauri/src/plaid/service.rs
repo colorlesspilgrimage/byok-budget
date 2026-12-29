@@ -349,6 +349,8 @@ impl PlaidService {
             }
         });
 
+        // Core AI: auto-AI-on-sync is not user-configurable and is always forced on.
+        // Keep positional bind ?10 as literal Some(1) (do not renumber binds).
         sqlx::query(
             "UPDATE plaid_settings SET \
              environment = ?1, client_id = ?2, client_name = COALESCE(?3, client_name), \
