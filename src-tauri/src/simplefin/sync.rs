@@ -5,6 +5,9 @@ use chrono::{DateTime, Utc};
 use sqlx::Row;
 
 use crate::connectors::http::sanitize_display_message;
+use crate::connectors::sync::{
+    edited_set, find_manual_duplicate_tx, run_due_pass, sync_due, ConnectionTable, InFlightGuard,
+};
 use crate::ledger::categories::find_uncategorized_category_tx;
 use crate::ledger::payees::upsert_payee_tx;
 use crate::ledger::{decimal_cents_rounded, is_cash_account_type, new_id, now_iso};
@@ -15,26 +18,7 @@ use super::error::SimplefinError;
 use super::service::{access_url_key, upsert_accounts_tx, SimplefinService};
 use super::types::{AccountSet, SfinAccount, SfinTransaction, SimplefinSyncSummary};
 
-struct SyncLockGuard {
-    inflight: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
-    connection_id: String,
-}
-
-impl Drop for SyncLockGuard {
-    fn drop(&mut self) {
-        if let Ok(mut set) = self.inflight.lock() {
-            set.remove(&self.connection_id);
-        }
-    }
-}
-
-#[derive(Clone)]
-struct LocalAccountInfo {
-    id: String,
-    budget_id: String,
-    account_type: String,
-    currency_code: String,
-}
+pub type LocalAccountInfo = crate::connectors::sync::LocalAccountInfo;
 
 #[derive(Default)]
 struct SyncApplyStats {
@@ -44,10 +28,6 @@ struct SyncApplyStats {
     skipped_account: i64,
     skipped_currency: i64,
     possible_manual_duplicates: i64,
-}
-
-fn edited_set(json: &str) -> Vec<String> {
-    serde_json::from_str::<Vec<String>>(json).unwrap_or_default()
 }
 
 fn today_utc() -> String {
@@ -108,25 +88,6 @@ fn resolve_rule_category(
     None
 }
 
-async fn find_manual_duplicate_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    account_id: &str,
-    posted_date: &str,
-    amount_minor: i64,
-) -> Result<bool, sqlx::Error> {
-    let found: Option<String> = sqlx::query_scalar(
-        "SELECT id FROM transactions WHERE account_id = ?1 AND source = 'manual' AND is_opening_balance = 0 \
-         AND pending = 0 AND amount_minor = ?2 AND ABS(julianday(posted_date) - julianday(?3)) <= 3 \
-         AND source_deleted_at IS NULL LIMIT 1",
-    )
-    .bind(account_id)
-    .bind(amount_minor)
-    .bind(posted_date)
-    .fetch_optional(&mut **tx)
-    .await?;
-    Ok(found.is_some())
-}
-
 impl SimplefinService {
     async fn mark_connection_reauth(
         &self,
@@ -134,16 +95,13 @@ impl SimplefinService {
         code: &str,
         msg: &str,
     ) -> Result<(), SimplefinError> {
-        let now = now_iso();
-        sqlx::query(
-            "UPDATE simplefin_connections SET status = 'needs_reauth', last_error_code = ?2, \
-             last_error_message = ?3, last_sync_at = ?4, updated_at = ?4 WHERE connection_id = ?1",
+        crate::connectors::sync::mark_connection_reauth(
+            self.pool(),
+            ConnectionTable::SimplefinConnections,
+            connection_id,
+            Some(code),
+            msg,
         )
-        .bind(connection_id)
-        .bind(code)
-        .bind(msg)
-        .bind(&now)
-        .execute(self.pool())
         .await?;
         Ok(())
     }
@@ -154,22 +112,19 @@ impl SimplefinService {
         code: Option<String>,
         msg: &str,
     ) -> Result<(), SimplefinError> {
-        let now = now_iso();
         let warn_msg = if msg.trim().is_empty() {
             "SimpleFIN sync failed (transient); will retry on next scheduled sync.".to_string()
         } else {
             msg.to_string()
         };
-        sqlx::query(
-            "UPDATE simplefin_connections SET consecutive_errors = consecutive_errors + 1, \
-             last_error_code = ?2, last_error_message = ?3, last_sync_at = ?4, updated_at = ?4 \
-             WHERE connection_id = ?1",
+        crate::connectors::sync::record_transient_error(
+            self.pool(),
+            ConnectionTable::SimplefinConnections,
+            connection_id,
+            code.as_deref(),
+            &warn_msg,
+            false,
         )
-        .bind(connection_id)
-        .bind(&code)
-        .bind(&warn_msg)
-        .bind(&now)
-        .execute(self.pool())
         .await?;
         Ok(())
     }
@@ -179,20 +134,8 @@ impl SimplefinService {
         connection_id: &str,
     ) -> Result<SimplefinSyncSummary, SimplefinError> {
         let started = Instant::now();
-        let inserted = {
-            let mut set = self
-                .runtime
-                .inflight_syncs
-                .lock()
-                .map_err(|_| SimplefinError::InvalidInput("sync lock poisoned".to_string()))?;
-            if set.contains(connection_id) {
-                false
-            } else {
-                set.insert(connection_id.to_string());
-                true
-            }
-        };
-        if !inserted {
+        let Some(_guard) = InFlightGuard::try_acquire(&self.runtime.inflight_syncs, connection_id)
+        else {
             return Ok(SimplefinSyncSummary {
                 connection_id: connection_id.to_string(),
                 status: "ok".to_string(),
@@ -200,10 +143,6 @@ impl SimplefinService {
                 duration_ms: started.elapsed().as_millis() as i64,
                 ..Default::default()
             });
-        }
-        let _guard = SyncLockGuard {
-            inflight: self.runtime.inflight_syncs.clone(),
-            connection_id: connection_id.to_string(),
         };
 
         let _conn = self.load_connection(connection_id).await?;
@@ -418,33 +357,17 @@ impl SimplefinService {
         let interval_secs = cfg.sync_interval_minutes.max(1) * 60;
         let mut due: Vec<String> = Vec::new();
         for r in rows {
-            let is_due = match r.last_sync_at.as_deref() {
-                None => true,
-                Some(s) => match DateTime::parse_from_rfc3339(s) {
-                    Ok(dt) => {
-                        now.signed_duration_since(dt.with_timezone(&Utc))
-                            .num_seconds()
-                            >= interval_secs
-                    }
-                    Err(_) => true,
-                },
-            };
-            if is_due {
+            if sync_due(r.last_sync_at.as_deref(), now, interval_secs) {
                 due.push(r.connection_id);
             }
         }
-        let mut out = Vec::new();
-        let mut synced_any = false;
-        for (idx, id) in due.iter().enumerate() {
-            if idx > 0 {
-                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-            }
-            if let Ok(s) = self.sync_connection(id).await {
-                synced_any = true;
-                out.push(s);
-            }
-        }
-        if synced_any {
+        let svc = self.clone();
+        let out = run_due_pass(due, std::time::Duration::from_millis(500), move |id| {
+            let svc = svc.clone();
+            async move { svc.sync_connection(&id).await.ok() }
+        })
+        .await;
+        if !out.is_empty() {
             sqlx::query(
                 "UPDATE simplefin_settings SET last_auto_sync_at = ?1, updated_at = ?1 WHERE id = 1",
             )

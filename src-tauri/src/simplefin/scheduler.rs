@@ -1,6 +1,6 @@
 use std::sync::Arc;
-use std::time::Duration;
 
+use crate::connectors::sync::spawn_periodic;
 use crate::db::Db;
 use crate::secrets::SecretStore;
 
@@ -18,18 +18,10 @@ pub fn spawn_simplefin_scheduler_with_timing(
     startup_delay_ms: u64,
     tick_interval_ms: u64,
 ) -> tauri::async_runtime::JoinHandle<()> {
-    tauri::async_runtime::spawn(async move {
-        let svc = SimplefinService::from_parts(db, secrets, runtime, jobs);
-        if startup_delay_ms > 0 {
-            tokio::time::sleep(Duration::from_millis(startup_delay_ms)).await;
-        }
-        let _ = svc.run_due_sync_pass().await;
-        loop {
-            if tick_interval_ms > 0 {
-                tokio::time::sleep(Duration::from_millis(tick_interval_ms)).await;
-            } else {
-                break;
-            }
+    let svc = SimplefinService::from_parts(db, secrets, runtime, jobs);
+    spawn_periodic(startup_delay_ms, tick_interval_ms, move || {
+        let svc = svc.clone();
+        async move {
             let _ = svc.run_due_sync_pass().await;
         }
     })

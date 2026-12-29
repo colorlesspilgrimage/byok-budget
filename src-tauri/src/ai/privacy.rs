@@ -9,7 +9,13 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{FromRow, SqlitePool};
 
+use crate::commands::core::CommandError;
 use crate::ledger::payees::normalize_payee;
+use crate::state::AppState;
+
+use super::ssrf::validate_llm_base_url_with_options;
+use super::store::{estimate_batch_cost_micros, get_provider_row, load_settings, resolve_route};
+use super::{api_key_secret_name, AiError};
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 #[serde(rename_all = "camelCase")]
@@ -325,6 +331,196 @@ pub fn untrusted_user_message(payload: &Value) -> String {
         "<untrusted_financial_data>\n{}\n</untrusted_financial_data>",
         serde_json::to_string(payload).unwrap_or_else(|_| "{}".to_string())
     )
+}
+
+// ---------------------------------------------------------------------------
+// Egress preview (command helper)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewEgressInput {
+    pub provider_id: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub budget_id: Option<String>,
+    #[serde(default)]
+    pub transaction_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EgressPreviewResult {
+    pub endpoint: String,
+    pub method: String,
+    pub model: String,
+    pub body_json: String,
+    pub estimated_prompt_tokens: u32,
+    pub estimated_completion_tokens: u32,
+    pub estimated_cost_micros: i64,
+    pub included_transaction_count: usize,
+    pub is_local: bool,
+}
+
+pub async fn ai_preview_egress_inner(
+    state: &AppState,
+    input: PreviewEgressInput,
+) -> Result<EgressPreviewResult, CommandError> {
+    let pool = state.db.pool();
+    let row = get_provider_row(pool, &input.provider_id)
+        .await?
+        .ok_or_else(|| AiError::Config("provider not found".into()))?;
+    let settings = load_settings(pool).await?;
+    let route = resolve_route(pool, "categorize").await?;
+    let model = input
+        .model
+        .filter(|m| !m.trim().is_empty())
+        .or_else(|| {
+            route.as_ref().and_then(|r| {
+                if r.provider_id == row.id {
+                    Some(r.model.clone())
+                } else {
+                    None
+                }
+            })
+        })
+        .unwrap_or_else(|| "gpt-4o-mini".to_string());
+
+    // Validate endpoint (no HTTP request is sent).
+    let endpoint = validate_llm_base_url_with_options(
+        &row.base_url,
+        row.allow_private_network != 0,
+        settings.local_only_mode,
+    )
+    .await?;
+
+    let budget_id = match input.budget_id {
+        Some(b) => b,
+        None => sqlx::query_scalar::<_, String>(
+            "SELECT id FROM budgets ORDER BY created_at ASC LIMIT 1",
+        )
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(|| AiError::Config("no budget exists to preview".into()))?,
+    };
+
+    let scope = load_privacy_scope(pool, &row.id).await?;
+    let uncat = crate::ledger::categories::find_uncategorized_category_id(pool, &budget_id).await?;
+
+    let mut qb = sqlx::QueryBuilder::<sqlx::Sqlite>::new(crate::ai::categorize::CANDIDATE_SELECT);
+    crate::ai::categorize::candidate_filter_sql(
+        &mut qb,
+        &budget_id,
+        uncat.as_deref(),
+        &scope,
+        input.transaction_ids.as_deref(),
+    )?;
+    qb.push(" ORDER BY t.posted_date ASC, t.id ASC LIMIT ");
+    qb.push_bind(input.limit.unwrap_or(10).clamp(1, 25));
+    let rows = qb
+        .build_query_as::<crate::ai::privacy::CandidateBatchRow>()
+        .fetch_all(pool)
+        .await?;
+
+    let accounts = sqlx::query_as::<_, AccountAliasRow>(
+        "SELECT id, is_closed FROM accounts WHERE budget_id = ?1 ORDER BY id ASC",
+    )
+    .bind(&budget_id)
+    .fetch_all(pool)
+    .await?;
+    let categories = load_category_prompt_entries(pool, &budget_id).await?;
+    let built = build_categorization_prompt(
+        &rows,
+        &accounts,
+        &categories,
+        &scope,
+        settings.allow_amount_rounding,
+    );
+
+    let (body, full_endpoint) = match row.kind.as_str() {
+        "anthropic" => {
+            let schema = crate::ai::schema::categorization_schema();
+            let tool_name = "structured_categorize";
+            let b = json!({
+                "model": model,
+                "max_tokens": 2048,
+                "system": built.system_prompt,
+                "messages": [{ "role": "user", "content": crate::ai::privacy::untrusted_user_message(&built.untrusted_payload) }],
+                "tools": [{ "name": tool_name, "description": "Return structured categories", "input_schema": schema }],
+                "tool_choice": { "type": "tool", "name": tool_name }
+            });
+            (
+                b,
+                format!(
+                    "{}/messages",
+                    crate::ai::gateway::anthropic_v1_base(&endpoint.normalized_url)
+                ),
+            )
+        }
+        _ => {
+            let strict = row.kind == "openai";
+            let body = crate::ai::gateway::build_structured_body(
+                &row.kind,
+                &model,
+                "categorize",
+                &built.system_prompt,
+                &built.untrusted_payload,
+                2048,
+                if strict { "json_schema" } else { "json_object" },
+                !strict,
+            );
+            (
+                body,
+                format!(
+                    "{}/chat/completions",
+                    endpoint.normalized_url.trim_end_matches('/')
+                ),
+            )
+        }
+    };
+
+    let pretty = serde_json::to_string_pretty(&body).unwrap_or_else(|_| "{}".to_string());
+    // Safety guarantee: egress preview never leaks the stored API key in body/endpoint.
+    if let Some(key) = state
+        .secrets
+        .store()
+        .get_secret(&api_key_secret_name(&row.id))?
+        .filter(|k| !k.is_empty())
+    {
+        if pretty.contains(&key) || full_endpoint.contains(&key) {
+            return Err(AiError::Config(
+                "internal error: API key leaked into egress preview".into(),
+            )
+            .into());
+        }
+    }
+
+    let est_comp = (built.included_row_ids.len() as u32).saturating_mul(80);
+    let est_cost = estimate_batch_cost_micros(
+        pool,
+        &row.id,
+        &row.kind,
+        &model,
+        built.estimated_prompt_tokens,
+        est_comp,
+        endpoint.is_local,
+    )
+    .await?;
+
+    Ok(EgressPreviewResult {
+        endpoint: full_endpoint,
+        method: "POST".to_string(),
+        model,
+        body_json: pretty,
+        estimated_prompt_tokens: built.estimated_prompt_tokens,
+        estimated_completion_tokens: est_comp,
+        estimated_cost_micros: est_cost,
+        included_transaction_count: built.included_row_ids.len(),
+        is_local: endpoint.is_local,
+    })
 }
 
 #[cfg(test)]
