@@ -6,6 +6,9 @@ import type { AiReadiness, ProactiveInsight } from '../../types';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { ChatPage } from '../ai/ChatPage';
+import { notifyChanged } from '../../lib/actions';
+import { useDomainVersion, queryStoreFor } from '../../lib/queryStore';
+import { useOptionalWorkspace, useResolvedIpc } from '../../lib/workspace';
 
 const QUICK_PROMPTS = [
   'Give me a snapshot of my financial health this month',
@@ -15,24 +18,27 @@ const QUICK_PROMPTS = [
 ];
 
 export function AgentPanel({
-  ipc,
-  budgetId,
-  currencyCode,
-  refreshKey,
+  ipc: ipcProp,
+  budgetId: budgetIdProp,
+  currencyCode: currencyCodeProp,
   readiness,
   externalPrompt,
   onOpenAiSettings,
   onDataChanged,
 }: {
-  ipc: IpcBridge;
-  budgetId: string | null;
-  currencyCode: string;
-  refreshKey: number;
+  ipc?: IpcBridge;
+  budgetId?: string | null;
+  currencyCode?: string;
   readiness: AiReadiness | null;
   externalPrompt?: { text: string; nonce: number } | null;
   onOpenAiSettings: () => void;
-  onDataChanged: () => void;
+  onDataChanged?: () => void;
 }) {
+  const ws = useOptionalWorkspace();
+  const ipc = useResolvedIpc(ipcProp);
+  const budgetId = budgetIdProp ?? ws?.budgetId ?? null;
+  const currencyCode = currencyCodeProp ?? ws?.currencyCode ?? 'USD';
+  const version = useDomainVersion(['ai', 'goals', 'budgetMonth', 'transactions'], ipc);
   const [insights, setInsights] = useState<ProactiveInsight[]>([]);
   const [insightsOpen, setInsightsOpen] = useState(true);
   const [insightsLoading, setInsightsLoading] = useState(false);
@@ -62,13 +68,7 @@ export function AgentPanel({
 
   useEffect(() => {
     void loadInsights();
-  }, [loadInsights, refreshKey]);
-
-  useEffect(() => {
-    const handler = () => void loadInsights();
-    window.addEventListener('byok:ai-readiness-changed', handler);
-    return () => window.removeEventListener('byok:ai-readiness-changed', handler);
-  }, [loadInsights]);
+  }, [loadInsights, version]);
 
   function sendPrompt(text: string) {
     setLocalPrompt({ text, nonce: Date.now() });
@@ -79,7 +79,8 @@ export function AgentPanel({
     try {
       await ipc.aiEnqueueCategorizeJob(budgetId);
       setTimeout(() => {
-        onDataChanged();
+        queryStoreFor(ipc).invalidate('ai', 'transactions', 'budgetMonth');
+        void onDataChanged?.();
         void loadInsights();
       }, 2500);
     } catch (err) {
@@ -208,7 +209,7 @@ export function AgentPanel({
           externalPrompt={localPrompt}
           onOpenAiSettings={onOpenAiSettings}
           onDataChanged={() => {
-            onDataChanged();
+            void notifyChanged(ipc, ['transactions', 'budgetMonth', 'ai', 'goals', 'accounts'], onDataChanged);
             void loadInsights();
           }}
         />

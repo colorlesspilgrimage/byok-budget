@@ -16,20 +16,26 @@ import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Card, CardContent, CardHeader } from '../ui/card';
 import { Input, Select } from '../ui/input';
+import { notifyChanged } from '../../lib/actions';
+import { useOptionalWorkspace, useResolvedIpc } from '../../lib/workspace';
 
 const DATE_FORMATS = ['auto', 'YYYY-MM-DD', 'MM/DD/YYYY', 'DD/MM/YYYY', 'MMM D, YYYY'];
 
 export function ImportWizard({
-  ipc,
-  budgetId,
-  currencyCode,
+  ipc: ipcProp,
+  budgetId: budgetIdProp,
+  currencyCode: currencyCodeProp,
   onDataChanged,
 }: {
-  ipc: IpcBridge;
-  budgetId: string;
-  currencyCode: string;
+  ipc?: IpcBridge;
+  budgetId?: string;
+  currencyCode?: string;
   onDataChanged?: () => void | Promise<void>;
 }) {
+  const ws = useOptionalWorkspace();
+  const ipc = useResolvedIpc(ipcProp);
+  const budgetId = budgetIdProp ?? ws?.budgetId ?? '';
+  const currencyCode = currencyCodeProp ?? ws?.currencyCode ?? 'USD';
   const [accounts, setAccounts] = useState<AccountWithBalance[]>([]);
   const [presets, setPresets] = useState<CsvPreset[]>([]);
   const [batches, setBatches] = useState<ImportBatch[]>([]);
@@ -157,7 +163,7 @@ export function ImportWizard({
       setCommitResult(res);
       setStep(4);
       await refreshBatches();
-      await onDataChanged?.();
+      await notifyChanged(ipc, ['transactions', 'accounts', 'categories', 'goals', 'budgetMonth'], onDataChanged);
     } catch (err) {
       setError(formatIpcError(err));
     } finally {
@@ -176,7 +182,7 @@ export function ImportWizard({
           (r.skippedCount > 0 ? `, skipped ${r.skippedCount} (reconciled or edited).` : '.'),
       );
       await refreshBatches();
-      await onDataChanged?.();
+      await notifyChanged(ipc, ['transactions', 'accounts', 'categories', 'goals', 'budgetMonth'], onDataChanged);
     } catch (err) {
       setError(formatIpcError(err));
     } finally {

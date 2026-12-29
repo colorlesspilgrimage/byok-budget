@@ -2,9 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, Copy, Sparkles } from 'lucide-react';
 import type { IpcBridge } from '../../lib/ipc';
 import { formatIpcError } from '../../lib/ipc';
+import { queryStoreFor } from '../../lib/queryStore';
+import { useResolvedIpc } from '../../lib/workspace';
 import type { AiProviderKind, Budget, ProbeResult } from '../../types';
 import { PlaidCredentialsCard } from '../plaid/PlaidCredentialsCard';
 import type { TabId } from '../../lib/tabs';
+import { BudgetFormFields } from '../common/BudgetFormFields';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Input, Select } from '../ui/input';
@@ -74,7 +77,6 @@ const AI_PRESETS: AiPreset[] = [
   },
 ];
 
-const CURRENCIES = ['USD', 'CAD', 'EUR', 'GBP', 'AUD'];
 const STEP_TITLES = [
   'Welcome & budget',
   'Starting point',
@@ -84,14 +86,15 @@ const STEP_TITLES = [
 ];
 
 export function OnboardingWizard({
-  ipc,
+  ipc: ipcProp,
   budgets,
   onCompleted,
 }: {
-  ipc: IpcBridge;
+  ipc?: IpcBridge;
   budgets: Budget[];
   onCompleted: (completion: OnboardingCompletion) => void | Promise<void>;
 }) {
+  const ipc = useResolvedIpc(ipcProp);
   const [step, setStep] = useState(1);
   const [budgetMode, setBudgetMode] = useState<'existing' | 'new'>(budgets.length > 0 ? 'existing' : 'new');
   const [budgetName, setBudgetName] = useState('My Budget');
@@ -248,7 +251,7 @@ export function OnboardingWizard({
         throw new Error(r.reason);
       }
       setAiEnabled(true);
-      window.dispatchEvent(new CustomEvent('byok:ai-readiness-changed'));
+      queryStoreFor(ipc).invalidate('ai');
       setStep(5);
     });
   }
@@ -371,33 +374,16 @@ export function OnboardingWizard({
 
               {(budgetMode === 'new' || budgets.length === 0) && (
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  <div>
-                    <label htmlFor="onboarding-budget-name" className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
-                      Budget name
-                    </label>
-                    <Input
-                      id="onboarding-budget-name"
-                      value={budgetName}
-                      onChange={(e) => setBudgetName(e.target.value)}
-                      placeholder="My Budget"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="onboarding-currency" className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
-                      Home currency
-                    </label>
-                    <Select
-                      id="onboarding-currency"
-                      value={currency}
-                      onChange={(e) => setCurrency(e.target.value)}
-                    >
-                      {CURRENCIES.map((c) => (
-                        <option key={c} value={c}>
-                          {c}
-                        </option>
-                      ))}
-                    </Select>
-                  </div>
+                  <BudgetFormFields
+                    nameId="onboarding-budget-name"
+                    currencyId="onboarding-currency"
+                    currencyLabel="Home currency"
+                    name={budgetName}
+                    currency={currency}
+                    onNameChange={setBudgetName}
+                    onCurrencyChange={setCurrency}
+                    namePlaceholder="My Budget"
+                  />
                 </div>
               )}
             </div>

@@ -14,6 +14,7 @@ import type {
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { UiCardView } from './UiCardView';
+import { queryStoreFor } from '../../lib/queryStore';
 
 interface TurnContext {
   requestId: string;
@@ -112,6 +113,7 @@ export function ChatPage({
         // Keep existing messages if refresh fails.
       }
     }
+    queryStoreFor(ipc).invalidate('transactions', 'budgetMonth', 'ai', 'goals', 'accounts');
     onDataChanged?.();
   }, [ipc, onDataChanged]);
 
@@ -173,7 +175,10 @@ export function ChatPage({
       } catch (err) {
         setError(formatIpcError(err));
       }
-      if (ctx.producedProposal) onDataChanged?.();
+      if (ctx.producedProposal) {
+        queryStoreFor(ipc).invalidate('transactions', 'budgetMonth', 'ai', 'goals', 'accounts');
+        onDataChanged?.();
+      }
       return;
     }
 

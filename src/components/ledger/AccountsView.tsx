@@ -19,22 +19,27 @@ import { Button } from '../ui/button';
 import { Card, CardContent, CardHeader } from '../ui/card';
 import { Input, Select } from '../ui/input';
 import { ReconcileModal } from './ReconcileModal';
+import { useOptionalWorkspace, useResolvedIpc } from '../../lib/workspace';
 
 export interface AccountsViewProps {
-  ipc: IpcBridge;
-  budgetId: string;
-  currencyCode: string;
+  ipc?: IpcBridge;
+  budgetId?: string;
+  currencyCode?: string;
   onOpenAccountTransactions?: (accountId: string) => void;
   onNavigateToBudget?: () => void;
 }
 
 export function AccountsView({
-  ipc,
-  budgetId,
-  currencyCode,
+  ipc: ipcProp,
+  budgetId: budgetIdProp,
+  currencyCode: currencyCodeProp,
   onOpenAccountTransactions,
   onNavigateToBudget,
 }: AccountsViewProps) {
+  const ws = useOptionalWorkspace();
+  const ipc = useResolvedIpc(ipcProp);
+  const budgetId = budgetIdProp ?? ws?.budgetId ?? '';
+  const currencyCode = currencyCodeProp ?? ws?.currencyCode ?? 'USD';
   const [accounts, setAccounts] = useState<AccountWithBalance[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);

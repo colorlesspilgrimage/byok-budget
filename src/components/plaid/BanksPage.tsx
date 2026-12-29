@@ -16,21 +16,32 @@ import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Card, CardContent, CardHeader } from '../ui/card';
 import { Select } from '../ui/input';
-import { AccountMappingModal } from './AccountMappingModal';
+import { AccountMappingModal } from '../banks/AccountMappingModal';
+import { DisconnectDialog } from '../banks/DisconnectDialog';
 import { PlaidCredentialsCard } from './PlaidCredentialsCard';
 import { SimpleFinSection } from '../simplefin/SimpleFinSection';
+import { formatBankSyncSummaries } from '../../lib/bankSummary';
+import { plaidAdapter } from '../../lib/bankProviders';
+import { notifyChanged } from '../../lib/actions';
+import { useDomainVersion } from '../../lib/queryStore';
+import { useOptionalWorkspace, useResolvedIpc } from '../../lib/workspace';
 
 export function BanksPage({
-  ipc,
-  budgetId,
-  currencyCode,
+  ipc: ipcProp,
+  budgetId: budgetIdProp,
+  currencyCode: currencyCodeProp,
   onDataChanged,
 }: {
-  ipc: IpcBridge;
-  budgetId: string;
-  currencyCode: string;
+  ipc?: IpcBridge;
+  budgetId?: string;
+  currencyCode?: string;
   onDataChanged?: () => void;
 }) {
+  const ws = useOptionalWorkspace();
+  const ipc = useResolvedIpc(ipcProp);
+  const budgetId = budgetIdProp ?? ws?.budgetId ?? '';
+  const currencyCode = currencyCodeProp ?? ws?.currencyCode ?? 'USD';
+  const version = useDomainVersion(['banks', 'accounts', 'categories'], ipc);
   const [config, setConfig] = useState<PlaidConfigView | null>(null);
   const [items, setItems] = useState<PlaidItemView[]>([]);
   const [removedTxns, setRemovedTxns] = useState<RemovedTransactionView[]>([]);
@@ -65,7 +76,6 @@ export function BanksPage({
       if (budgetId) {
         setPfc(await ipc.plaidListPfcMappings(budgetId));
       }
-      setError(null);
     } catch (err) {
       setError(formatIpcError(err));
     }
@@ -73,7 +83,7 @@ export function BanksPage({
 
   useEffect(() => {
     void reload();
-  }, [reload]);
+  }, [reload, version]);
 
   // Poll link sessions every 2s while waiting.
   const activeSessionId = activeSession?.info.sessionId;
@@ -120,10 +130,10 @@ export function BanksPage({
       void (async () => {
         setNotice('Bank re-authenticated. Item is active and syncing from its saved cursor.');
         await reload();
-        onDataChanged?.();
+        await notifyChanged(ipc, ['banks', 'accounts', 'transactions', 'budgetMonth'], onDataChanged);
       })();
     }
-  }, [activeSession, reload, onDataChanged]);
+  }, [activeSession, reload, onDataChanged, ipc]);
 
   async function beginLink(updateItemId?: string) {
     setBusy(true);
@@ -189,28 +199,29 @@ export function BanksPage({
     setNotice(null);
     try {
       const summaries = await ipc.plaidSyncNow(itemId ?? null);
-      const added = summaries.reduce((s, x) => s + x.addedCount, 0);
-      const updated = summaries.reduce((s, x) => s + x.modifiedCount, 0);
-      const failed = summaries.filter((s) => Boolean(s.errorMessage || s.errorCode));
+      const result = formatBankSyncSummaries(
+        'plaid',
+        summaries.map((s) => ({
+          id: s.itemId,
+          addedCount: s.addedCount,
+          modifiedCount: s.modifiedCount,
+          errorCode: s.errorCode,
+          errorMessage: s.errorMessage,
+        })),
+        (id) => items.find((i) => i.itemId === id)?.institutionName ?? id,
+      );
       await reload();
-      onDataChanged?.();
-      if (failed.length > 0) {
-        const succeededCount = summaries.length - failed.length;
-        const details = failed
-          .map((s) => {
-            const item = items.find((i) => i.itemId === s.itemId);
-            const label = item?.institutionName ?? s.itemId;
-            const message = s.errorMessage ?? 'Unknown sync error';
-            const code = s.errorCode && s.errorCode !== message ? ` (${s.errorCode})` : '';
-            return `${label}: ${message}${code}`;
-          })
-          .join('; ');
-        const partial =
-          succeededCount > 0
-            ? ` ${succeededCount} other item(s) synced successfully (${added} added, ${updated} modified).`
-            : '';
-        setError(`Sync failed for ${failed.length} item(s): ${details}.${partial}`);
+      await notifyChanged(
+        ipc,
+        ['banks', 'accounts', 'transactions', 'budgetMonth', 'categories', 'goals', 'ai'],
+        onDataChanged,
+      );
+      if (!result.ok) {
+        setError(result.text);
       } else {
+        setError(null);
+        const added = summaries.reduce((s, x) => s + x.addedCount, 0);
+        const updated = summaries.reduce((s, x) => s + x.modifiedCount, 0);
         setNotice(`Sync finished: ${summaries.length} item(s), ${added} added, ${updated} modified.`);
       }
     } catch (err) {
@@ -228,7 +239,8 @@ export function BanksPage({
       setNotice(msg);
       setRefreshModalItem(null);
       await reload();
-      onDataChanged?.();
+      await notifyChanged(ipc, ['banks', 'transactions', 'budgetMonth'], onDataChanged);
+      setError(null);
     } catch (err) {
       setError(formatIpcError(err));
     } finally {
@@ -247,7 +259,8 @@ export function BanksPage({
       );
       setDisconnectModalItem(null);
       await reload();
-      onDataChanged?.();
+      await notifyChanged(ipc, ['banks', 'accounts', 'transactions', 'budgetMonth'], onDataChanged);
+      setError(null);
     } catch (err) {
       setError(formatIpcError(err));
     } finally {
@@ -297,7 +310,7 @@ export function BanksPage({
         setNotice(`Permanently removed ${ids.length} bank-deleted transaction(s) (Undo available).`);
       }
       await reload();
-      onDataChanged?.();
+      await notifyChanged(ipc, ['banks', 'accounts', 'transactions', 'budgetMonth'], onDataChanged);
     } catch (err) {
       setError(formatIpcError(err));
     } finally {
@@ -444,12 +457,7 @@ export function BanksPage({
 
       <PlaidCredentialsCard ipc={ipc} onSaved={reload} />
 
-      <SimpleFinSection
-        ipc={ipc}
-        budgetId={budgetId}
-        currencyCode={currencyCode}
-        onDataChanged={onDataChanged}
-      />
+      <SimpleFinSection ipc={ipc} budgetId={budgetId} currencyCode={currencyCode} />
 
       {config?.environment === 'sandbox' && (
         <Card>
@@ -614,16 +622,17 @@ export function BanksPage({
 
       {mappingTarget && (
         <AccountMappingModal
+          adapter={plaidAdapter}
           ipc={ipc}
           budgetId={budgetId}
           currencyCode={currencyCode}
-          itemId={mappingTarget.itemId}
+          connectionId={mappingTarget.itemId}
           institutionName={mappingTarget.institutionName}
           onClose={() => setMappingTarget(null)}
           onConfirmed={async () => {
             setNotice('Accounts mapped and initial Plaid sync started.');
             await reload();
-            onDataChanged?.();
+            await notifyChanged(ipc, ['banks', 'accounts', 'transactions', 'budgetMonth'], onDataChanged);
           }}
         />
       )}
@@ -644,39 +653,27 @@ export function BanksPage({
       )}
 
       {disconnectModalItem && (
-        <div role="dialog" aria-modal="true" aria-label="Disconnect bank item" className="fixed inset-0 animate-backdrop-in z-50 flex items-center justify-center bg-black/40 p-4">
-          <Card className="animate-modal-in w-full max-w-lg">
-            <CardHeader title={`Disconnect ${disconnectModalItem.institutionName ?? disconnectModalItem.itemId}?`} description="Access tokens are removed from the keychain and Plaid /item/remove is attempted." />
-            <CardContent className="space-y-4">
-              <label className="flex items-start gap-2 text-sm">
-                <input
-                  type="radio"
-                  name="disconnect-mode"
-                  checked={disconnectMode === 'keep_history'}
-                  onChange={() => setDisconnectMode('keep_history')}
-                />
-                <span>
-                  <strong>Keep local transaction history</strong> — accounts stay in your budget with all imported and manual transactions intact; bank link is unlinked.
-                </span>
-              </label>
-              <label className="flex items-start gap-2 text-sm">
-                <input
-                  type="radio"
-                  name="disconnect-mode"
-                  checked={disconnectMode === 'delete_imported_history'}
-                  onChange={() => setDisconnectMode('delete_imported_history')}
-                />
-                <span>
-                  <strong>Also delete imported Plaid transactions</strong> — deletes rows with source = Plaid from this Item (manual entries are kept). Recorded as an undoable batch.
-                </span>
-              </label>
-              <div className="flex justify-end gap-2">
-                <Button variant="secondary" onClick={() => setDisconnectModalItem(null)}>Cancel</Button>
-                <Button variant="destructive" disabled={busy} onClick={() => void confirmDisconnect()}>Disconnect</Button>
-              </div>
-            </CardContent>
-          </Card>
-        </div>
+        <DisconnectDialog
+          ariaLabel="Disconnect bank item"
+          title={`Disconnect ${disconnectModalItem.institutionName ?? disconnectModalItem.itemId}?`}
+          description="Access tokens are removed from the keychain and Plaid /item/remove is attempted."
+          radioName="disconnect-mode"
+          mode={disconnectMode}
+          onModeChange={setDisconnectMode}
+          busy={busy}
+          onCancel={() => setDisconnectModalItem(null)}
+          onConfirm={confirmDisconnect}
+          keepLabel={
+            <>
+              <strong>Keep local transaction history</strong> — accounts stay in your budget with all imported and manual transactions intact; bank link is unlinked.
+            </>
+          }
+          deleteLabel={
+            <>
+              <strong>Also delete imported Plaid transactions</strong> — deletes rows with source = Plaid from this Item (manual entries are kept). Recorded as an undoable batch.
+            </>
+          }
+        />
       )}
     </div>
   );
