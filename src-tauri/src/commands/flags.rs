@@ -6,6 +6,7 @@ use std::sync::atomic::Ordering;
 
 use sqlx::SqlitePool;
 
+use crate::ipc_command;
 use crate::state::AppState;
 
 use super::core::CommandError;
@@ -80,6 +81,7 @@ pub async fn get_app_flags_inner(
         .collect())
 }
 
+#[ipc_command]
 pub async fn set_app_flag_inner(
     state: &AppState,
     key: &str,
@@ -110,15 +112,6 @@ pub async fn get_app_flags(
     state: tauri::State<'_, AppState>,
 ) -> Result<BTreeMap<String, String>, CommandError> {
     get_app_flags_inner(state.db.pool()).await
-}
-
-#[tauri::command]
-pub async fn set_app_flag(
-    key: String,
-    value: String,
-    state: tauri::State<'_, AppState>,
-) -> Result<BTreeMap<String, String>, CommandError> {
-    set_app_flag_inner(&state, &key, &value).await
 }
 
 #[cfg(test)]

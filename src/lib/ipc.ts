@@ -370,691 +370,337 @@ export interface IpcBridge {
   onUpdaterProgress(callback: (progress: UpdateProgress) => void): Promise<() => void>;
 }
 
-export class TauriIpc implements IpcBridge {
-  getAppHealth(): Promise<AppHealth> {
-    return invoke<AppHealth>('get_app_health');
+/**
+ * Declarative Tauri invoke route table. Each entry maps an `IpcBridge` method to the Rust
+ * command name and the invoke payload keys, in payload order.
+ *
+ * By default `args[i]` is read from the method's i-th argument. Entries whose invoke payload is
+ * not a positional copy of the method arguments (flattened patch/input objects) declare
+ * `sources`, mapping each payload key to `[argumentIndex]` or `[argumentIndex, propertyName]`.
+ */
+type RouteSource = readonly [paramIndex: number] | readonly [paramIndex: number, prop: string];
+
+export type RouteSpec = {
+  readonly cmd: string;
+  /** Invoke payload keys, in the order they are serialized to the Rust command. */
+  readonly args: readonly string[];
+  /** Optional per-key overrides of the default positional (`args[i]` <- arg `i`) sourcing. */
+  readonly sources?: readonly RouteSource[];
+  /**
+   * Optional payload-key defaults substituted when the method argument is `undefined`
+   * (mirrors TypeScript default parameters such as `filter = {}`).
+   */
+  readonly defaults?: Readonly<Record<string, unknown>>;
+  /** Commands whose `invoke()` result is discarded (TS method returns `Promise<void>`). */
+  readonly returnsVoid?: boolean;
+};
+
+type CustomIpcMethod = 'aiChatSend' | 'onUpdaterProgress';
+
+/** Bridge methods that are not plain request/response invokes and stay hand-written below. */
+export const CUSTOM_IPC_METHODS: readonly CustomIpcMethod[] = ['aiChatSend', 'onUpdaterProgress'];
+
+export const TAURI_COMMAND_ROUTES = {
+  getAppHealth: { cmd: 'get_app_health', args: [] },
+  listBudgets: { cmd: 'list_budgets', args: [] },
+  createBudget: { cmd: 'create_budget', args: ['name', 'currencyCode'] },
+  secretPutStatus: { cmd: 'secret_put_status', args: ['label', 'secret'] },
+  secretHas: { cmd: 'secret_has', args: ['label'] },
+  secretDelete: { cmd: 'secret_delete', args: ['label'] },
+  unlockVault: { cmd: 'unlock_vault', args: ['passphrase'] },
+  listAccounts: { cmd: 'list_accounts', args: ['budgetId'] },
+  createAccount: { cmd: 'create_account', args: ['input'] },
+  updateAccount: { cmd: 'update_account', args: ['accountId', 'input'] },
+  setAccountClosed: { cmd: 'set_account_closed', args: ['accountId', 'isClosed'] },
+  deleteAccount: { cmd: 'delete_account', args: ['accountId'] },
+  listCategoryTree: { cmd: 'list_category_tree', args: ['budgetId'] },
+  createCategoryGroup: { cmd: 'create_category_group', args: ['input'] },
+  updateCategoryGroup: {
+    cmd: 'update_category_group',
+    args: ['groupId', 'name', 'sortOrder', 'isArchived'],
+    sources: [[0], [1, 'name'], [1, 'sortOrder'], [1, 'isArchived']],
+  },
+  createCategory: { cmd: 'create_category', args: ['input'] },
+  updateCategory: {
+    cmd: 'update_category',
+    args: ['categoryId', 'name', 'groupId', 'sortOrder', 'isArchived'],
+    sources: [[0], [1, 'name'], [1, 'groupId'], [1, 'sortOrder'], [1, 'isArchived']],
+  },
+  deleteCategory: { cmd: 'delete_category', args: ['categoryId'] },
+  listPayees: { cmd: 'list_payees', args: ['budgetId'] },
+  deletePayee: { cmd: 'delete_payee', args: ['payeeId'] },
+  listTransactions: {
+    cmd: 'list_transactions',
+    args: ['budgetId', 'filter'],
+    defaults: { filter: {} },
+  },
+  createTransaction: { cmd: 'create_transaction', args: ['input'] },
+  updateTransaction: { cmd: 'update_transaction', args: ['transactionId', 'input'] },
+  deleteTransaction: { cmd: 'delete_transaction', args: ['transactionId'] },
+  setTransactionCleared: { cmd: 'set_transaction_cleared', args: ['transactionId', 'isCleared'] },
+  createTransfer: { cmd: 'create_transfer', args: ['input'] },
+  getReconcilePreview: {
+    cmd: 'get_reconcile_preview',
+    args: ['accountId', 'statementDate', 'statementBalanceMinor'],
+  },
+  reconcileAccount: {
+    cmd: 'reconcile_account',
+    args: ['accountId', 'statementDate', 'statementBalanceMinor', 'createAdjustment'],
+  },
+  unreconcileAccount: { cmd: 'unreconcile_account', args: ['accountId', 'fromDate'] },
+  unreconcileTransaction: { cmd: 'unreconcile_transaction', args: ['transactionId'] },
+  getBudgetMonth: { cmd: 'get_budget_month', args: ['budgetId', 'month'] },
+  setAllocation: {
+    cmd: 'set_allocation',
+    args: ['budgetId', 'month', 'categoryId', 'budgetedMinor'],
+  },
+  moveBudgetMoney: {
+    cmd: 'move_budget_money',
+    args: ['budgetId', 'month', 'fromCategoryId', 'toCategoryId', 'amountMinor'],
+  },
+  assignReadyToAssign: {
+    cmd: 'assign_ready_to_assign',
+    args: ['budgetId', 'month', 'strategy', 'categoryIds', 'amounts'],
+  },
+  holdForNextMonth: { cmd: 'hold_for_next_month', args: ['budgetId', 'month', 'amountMinor'] },
+  setHold: { cmd: 'set_hold', args: ['budgetId', 'month', 'heldMinor'] },
+  copyLastMonth: { cmd: 'copy_last_month', args: ['budgetId', 'month'] },
+  quickFill: { cmd: 'quick_fill', args: ['budgetId', 'month', 'mode', 'categoryIds'] },
+  setOverspendingPolicy: {
+    cmd: 'set_overspending_policy',
+    args: ['budgetId', 'policy', 'currentMonth'],
+  },
+  getOverspendingPolicy: { cmd: 'get_overspending_policy', args: ['budgetId'] },
+  getCashFlowReport: { cmd: 'get_cash_flow_report', args: ['budgetId', 'endMonth', 'months'] },
+  getSpendingByCategory: { cmd: 'get_spending_by_category', args: ['budgetId', 'month'] },
+  listChangeBatches: {
+    cmd: 'list_change_batches',
+    args: ['budgetId', 'limit'],
+    defaults: { limit: 50 },
+  },
+  undoChangeBatch: { cmd: 'undo_change_batch', args: ['budgetId', 'batchId'] },
+  getBudgetRevision: { cmd: 'get_budget_revision', args: ['budgetId'] },
+  csvPresets: { cmd: 'csv_presets', args: [] },
+  previewCsvFile: { cmd: 'preview_csv_file', args: ['path', 'accountId', 'mapping'] },
+  previewCsvText: { cmd: 'preview_csv_text', args: ['text', 'accountId', 'mapping'] },
+  commitCsvImport: { cmd: 'commit_csv_import', args: ['input'] },
+  rollbackImportBatch: { cmd: 'rollback_import_batch', args: ['batchId'] },
+  listImportBatches: { cmd: 'list_import_batches', args: ['budgetId'] },
+  listRules: { cmd: 'list_rules', args: ['budgetId'] },
+  createRule: { cmd: 'create_rule', args: ['input'] },
+  updateRule: { cmd: 'update_rule', args: ['ruleId', 'input'] },
+  deleteRule: { cmd: 'delete_rule', args: ['ruleId'] },
+  toggleRule: { cmd: 'toggle_rule', args: ['ruleId', 'enabled'] },
+  reorderRules: { cmd: 'reorder_rules', args: ['budgetId', 'orderedIds'] },
+  applyRulesDryRun: { cmd: 'apply_rules_dry_run', args: ['budgetId', 'scope'] },
+  applyRules: { cmd: 'apply_rules', args: ['budgetId', 'scope', 'dryRunHash'] },
+  rememberMerchant: { cmd: 'remember_merchant', args: ['budgetId', 'rawPayee', 'categoryId'] },
+  listMerchantMemory: { cmd: 'list_merchant_memory', args: ['budgetId'] },
+  createRuleFromTransaction: {
+    cmd: 'create_rule_from_transaction',
+    args: ['transactionId', 'categoryId'],
+  },
+  exportTransactionsCsv: { cmd: 'export_transactions_csv', args: ['budgetId', 'path'] },
+  exportBudgetAllocationsCsv: {
+    cmd: 'export_budget_allocations_csv',
+    args: ['budgetId', 'path', 'month', 'endMonth'],
+  },
+  exportCategoriesCsv: { cmd: 'export_categories_csv', args: ['budgetId', 'path'] },
+  exportFullJson: { cmd: 'export_full_json', args: ['budgetId', 'path'] },
+  importFullJsonPreview: { cmd: 'import_full_json_preview', args: ['path'] },
+  importFullJson: { cmd: 'import_full_json', args: ['path', 'newBudgetName'] },
+  createEncryptedBackup: { cmd: 'create_encrypted_backup', args: ['path', 'passphrase'] },
+  inspectEncryptedBackup: { cmd: 'inspect_encrypted_backup', args: ['path', 'passphrase'] },
+  restoreEncryptedBackup: { cmd: 'restore_encrypted_backup', args: ['path', 'passphrase', 'mode'] },
+  createDemoBudget: { cmd: 'create_demo_budget', args: [] },
+  removeDemoBudgets: { cmd: 'remove_demo_budgets', args: [] },
+  aiGetReadiness: { cmd: 'ai_get_readiness', args: [] },
+  aiActivateProvider: {
+    cmd: 'ai_activate_provider',
+    args: ['providerId', 'model', 'apiKey'],
+    sources: [[0, 'providerId'], [0, 'model'], [0, 'apiKey']],
+  },
+  aiImportLocalSubscription: {
+    cmd: 'ai_import_local_subscription',
+    args: ['source', 'providerId'],
+  },
+  aiBrowserOauthLogin: { cmd: 'ai_browser_oauth_login', args: ['source', 'providerId'] },
+  aiProactiveInsights: { cmd: 'ai_proactive_insights', args: ['budgetId', 'month'] },
+  aiGetSettings: { cmd: 'ai_get_settings', args: [] },
+  aiUpdateSettings: { cmd: 'ai_update_settings', args: ['patch'] },
+  aiListProviders: { cmd: 'ai_list_providers', args: [] },
+  aiUpsertProvider: { cmd: 'ai_upsert_provider', args: ['input'] },
+  aiDeleteProvider: { cmd: 'ai_delete_provider', args: ['providerId'] },
+  aiSaveApiKey: { cmd: 'ai_save_api_key', args: ['providerId', 'apiKey'] },
+  aiClearApiKey: { cmd: 'ai_clear_api_key', args: ['providerId'] },
+  aiProbeProvider: { cmd: 'ai_probe_provider', args: ['providerId', 'model', 'opts'] },
+  aiGetRouting: { cmd: 'ai_get_routing', args: [] },
+  aiSetRouting: { cmd: 'ai_set_routing', args: ['task', 'providerId', 'model'] },
+  aiGetPrivacyScopes: { cmd: 'ai_get_privacy_scopes', args: ['providerId'] },
+  aiSetPrivacyScopes: { cmd: 'ai_set_privacy_scopes', args: ['scope'] },
+  aiGenerateBudgetPlan: {
+    cmd: 'ai_generate_budget_plan',
+    args: ['budgetId', 'month', 'userNotes', 'reserveMinor'],
+    sources: [[0, 'budgetId'], [0, 'month'], [0, 'userNotes'], [0, 'reserveMinor']],
+  },
+  aiFitBudgetPlanProposal: {
+    cmd: 'ai_fit_budget_plan_proposal',
+    args: ['proposalId', 'items', 'reserveMinor'],
+    sources: [[0, 'proposalId'], [0, 'items'], [0, 'reserveMinor']],
+  },
+  aiListProposals: { cmd: 'ai_list_proposals', args: ['budgetId', 'status'] },
+  aiGetProposal: { cmd: 'ai_get_proposal', args: ['proposalId'] },
+  aiCreateProposal: {
+    cmd: 'ai_create_proposal',
+    args: ['budgetId', 'kind', 'title', 'rationale', 'payload', 'previewDiff'],
+    sources: [[0, 'budgetId'], [0, 'kind'], [0, 'title'], [0, 'rationale'], [0, 'payload'], [0, 'previewDiff']],
+  },
+  aiApplyProposal: { cmd: 'ai_apply_proposal', args: ['proposalId'] },
+  aiRejectProposal: { cmd: 'ai_reject_proposal', args: ['proposalId'] },
+  aiRebaseProposal: { cmd: 'ai_rebase_proposal', args: ['proposalId'] },
+  aiChatCancel: { cmd: 'ai_chat_cancel', args: ['requestId'] },
+  aiChatListConversations: { cmd: 'ai_chat_list_conversations', args: ['budgetId'] },
+  aiChatGetMessages: { cmd: 'ai_chat_get_messages', args: ['conversationId'] },
+  aiChatDeleteConversation: { cmd: 'ai_chat_delete_conversation', args: ['conversationId'] },
+  aiChatRenameConversation: {
+    cmd: 'ai_chat_rename_conversation',
+    args: ['conversationId', 'title'],
+  },
+  aiPreviewEgress: { cmd: 'ai_preview_egress', args: ['input'] },
+  aiEnqueueCategorizeJob: { cmd: 'ai_enqueue_categorize_job', args: ['budgetId', 'options'] },
+  aiListJobs: { cmd: 'ai_list_jobs', args: ['budgetId', 'limit'] },
+  aiGetJob: { cmd: 'ai_get_job', args: ['jobId'] },
+  aiCancelJob: { cmd: 'ai_cancel_job', args: ['jobId'] },
+  aiListSuggestions: { cmd: 'ai_list_suggestions', args: ['budgetId', 'limit'] },
+  aiReviewCounts: { cmd: 'ai_review_counts', args: ['budgetId'] },
+  aiAcceptSuggestions: { cmd: 'ai_accept_suggestions', args: ['input'] },
+  aiRejectSuggestions: { cmd: 'ai_reject_suggestions', args: ['budgetId', 'transactionIds'] },
+  aiResetDismissals: { cmd: 'ai_reset_dismissals', args: ['budgetId'] },
+  aiUsageSummary: { cmd: 'ai_usage_summary', args: [] },
+  aiListModelPrices: { cmd: 'ai_list_model_prices', args: ['providerId'] },
+  aiSetModelPrice: {
+    cmd: 'ai_set_model_price',
+    args: ['providerId', 'model', 'inputPerMillionMicros', 'outputPerMillionMicros'],
+  },
+  plaidGetConfig: { cmd: 'plaid_get_config', args: [] },
+  plaidSaveConfig: { cmd: 'plaid_save_config', args: ['patch'] },
+  plaidSaveSecret: { cmd: 'plaid_save_secret', args: ['secret'] },
+  plaidClearSecret: { cmd: 'plaid_clear_secret', args: [] },
+  plaidTestCredentials: { cmd: 'plaid_test_credentials', args: [] },
+  plaidStartLink: { cmd: 'plaid_start_link', args: [] },
+  plaidGetLinkSession: { cmd: 'plaid_get_link_session', args: ['sessionId'] },
+  plaidCancelLinkSession: { cmd: 'plaid_cancel_link_session', args: ['sessionId'] },
+  plaidStartUpdateMode: { cmd: 'plaid_start_update_mode', args: ['itemId'] },
+  plaidListAccountMapping: { cmd: 'plaid_list_account_mapping', args: ['itemId', 'budgetId'] },
+  plaidConfirmAccountMapping: {
+    cmd: 'plaid_confirm_account_mapping',
+    args: ['itemId', 'decisions', 'budgetId'],
+  },
+  plaidListItems: { cmd: 'plaid_list_items', args: [] },
+  plaidSyncNow: { cmd: 'plaid_sync_now', args: ['itemId'] },
+  plaidForceRefresh: { cmd: 'plaid_force_refresh', args: ['itemId'] },
+  plaidDisconnectItem: { cmd: 'plaid_disconnect_item', args: ['itemId', 'mode'] },
+  plaidListRemovedTransactions: { cmd: 'plaid_list_removed_transactions', args: ['budgetId'] },
+  plaidKeepRemovedTransactions: { cmd: 'plaid_keep_removed_transactions', args: ['ids'] },
+  plaidConfirmRemoveTransactions: {
+    cmd: 'plaid_confirm_remove_transactions',
+    args: ['budgetId', 'ids'],
+  },
+  plaidSandboxCreateTestItem: { cmd: 'plaid_sandbox_create_test_item', args: [] },
+  plaidSandboxResetLogin: { cmd: 'plaid_sandbox_reset_login', args: ['itemId'] },
+  plaidListPfcMappings: { cmd: 'plaid_list_pfc_mappings', args: ['budgetId'] },
+  plaidSetPfcMapping: {
+    cmd: 'plaid_set_pfc_mapping',
+    args: ['pfcPrimary', 'pfcDetailed', 'categoryId'],
+  },
+  plaidDeletePfcMapping: { cmd: 'plaid_delete_pfc_mapping', args: ['pfcPrimary', 'pfcDetailed'] },
+  plaidLearnPfcMapping: { cmd: 'plaid_learn_pfc_mapping', args: ['transactionId'] },
+  plaidGetRecurringPreview: { cmd: 'plaid_get_recurring_preview', args: ['itemId'] },
+  getRecurringBills: { cmd: 'get_recurring_bills', args: ['budgetId', 'daysAhead'] },
+  openExternalHttpsUrl: { cmd: 'open_external_https_url', args: ['url'], returnsVoid: true },
+  getSavingsGoals: {
+    cmd: 'get_savings_goals',
+    args: ['budgetId', 'includeArchived', 'month'],
+    defaults: { includeArchived: false },
+  },
+  createSavingsGoal: { cmd: 'create_savings_goal', args: ['input'] },
+  updateSavingsGoal: { cmd: 'update_savings_goal', args: ['goalId', 'input'] },
+  archiveSavingsGoal: { cmd: 'archive_savings_goal', args: ['goalId', 'archived'] },
+  deleteSavingsGoal: { cmd: 'delete_savings_goal', args: ['goalId'] },
+  simplefinGetConfig: { cmd: 'simplefin_get_config', args: [] },
+  simplefinSaveConfig: { cmd: 'simplefin_save_config', args: ['patch'] },
+  simplefinConnectToken: { cmd: 'simplefin_connect_token', args: ['token', 'budgetId'] },
+  simplefinReconnectToken: { cmd: 'simplefin_reconnect_token', args: ['connectionId', 'token'] },
+  simplefinListConnections: { cmd: 'simplefin_list_connections', args: [] },
+  simplefinListAccountMapping: {
+    cmd: 'simplefin_list_account_mapping',
+    args: ['connectionId', 'budgetId'],
+  },
+  simplefinConfirmAccountMapping: {
+    cmd: 'simplefin_confirm_account_mapping',
+    args: ['connectionId', 'decisions', 'budgetId'],
+  },
+  simplefinSyncNow: { cmd: 'simplefin_sync_now', args: ['connectionId'] },
+  simplefinDisconnectConnection: {
+    cmd: 'simplefin_disconnect_connection',
+    args: ['connectionId', 'mode'],
+  },
+  simplefinOpenBridge: { cmd: 'simplefin_open_bridge', args: [], returnsVoid: true },
+  getAppFlags: { cmd: 'get_app_flags', args: [] },
+  setAppFlag: { cmd: 'set_app_flag', args: ['key', 'value'] },
+  requestNotificationPermission: { cmd: 'request_notification_permission', args: [] },
+  getNotificationPermission: { cmd: 'get_notification_permission', args: [] },
+  updaterCheck: { cmd: 'updater_check', args: [] },
+  updaterInstallAndRestart: { cmd: 'updater_install_and_restart', args: [] },
+} as const satisfies Record<Exclude<keyof IpcBridge, CustomIpcMethod>, RouteSpec>;
+
+type RouteImplementation = (...args: unknown[]) => Promise<unknown>;
+
+function buildRoute(spec: RouteSpec): RouteImplementation {
+  const { cmd, args, sources, defaults, returnsVoid } = spec;
+  return async (...params: unknown[]) => {
+    if (args.length === 0) {
+      const result = await invoke(cmd);
+      return returnsVoid ? undefined : result;
+    }
+    const payload: Record<string, unknown> = {};
+    for (let i = 0; i < args.length; i += 1) {
+      const source: RouteSource = sources?.[i] ?? [i];
+      const [paramIndex, prop] = source;
+      const raw = params[paramIndex];
+      const value =
+        prop === undefined
+          ? raw
+          : (raw as Record<string, unknown> | null | undefined)?.[prop];
+      // Tauri commands take `Option<T>` for nullable payload keys, so absent values are sent as null.
+      payload[args[i]] = value ?? defaults?.[args[i]] ?? null;
+    }
+    const result = await invoke(cmd, payload);
+    return returnsVoid ? undefined : result;
+  };
+}
+
+export function createTauriIpc(): IpcBridge {
+  const routes: Record<string, RouteImplementation> = {};
+  for (const [method, spec] of Object.entries(TAURI_COMMAND_ROUTES)) {
+    routes[method] = buildRoute(spec);
   }
 
-  listBudgets(): Promise<Budget[]> {
-    return invoke<Budget[]>('list_budgets');
-  }
+  const custom: Pick<IpcBridge, CustomIpcMethod> = {
+    async aiChatSend(input: SendChatInput, onEvent: (ev: ChatEvent) => void): Promise<void> {
+      const channel = new Channel<ChatEvent>();
+      channel.onmessage = onEvent;
+      await invoke('ai_chat_send', { input, onEvent: channel });
+    },
+    async onUpdaterProgress(callback: (progress: UpdateProgress) => void): Promise<() => void> {
+      const { listen } = await import('@tauri-apps/api/event');
+      return listen<UpdateProgress>('updater-progress', (event) => callback(event.payload));
+    },
+  };
 
-  createBudget(name: string, currencyCode: string): Promise<Budget> {
-    return invoke<Budget>('create_budget', { name, currencyCode });
-  }
-
-  secretPutStatus(label: string, secret: string): Promise<SecretPutStatus> {
-    return invoke<SecretPutStatus>('secret_put_status', { label, secret });
-  }
-
-  secretHas(label: string): Promise<boolean> {
-    return invoke<boolean>('secret_has', { label });
-  }
-
-  secretDelete(label: string): Promise<void> {
-    return invoke<void>('secret_delete', { label });
-  }
-
-  unlockVault(passphrase: string): Promise<void> {
-    return invoke<void>('unlock_vault', { passphrase });
-  }
-
-  listAccounts(budgetId: string): Promise<AccountWithBalance[]> {
-    return invoke<AccountWithBalance[]>('list_accounts', { budgetId });
-  }
-
-  createAccount(input: CreateAccountInput): Promise<Account> {
-    return invoke<Account>('create_account', { input });
-  }
-
-  updateAccount(accountId: string, input: UpdateAccountInput): Promise<Account> {
-    return invoke<Account>('update_account', { accountId, input });
-  }
-
-  setAccountClosed(accountId: string, isClosed: boolean): Promise<Account> {
-    return invoke<Account>('set_account_closed', { accountId, isClosed });
-  }
-
-  deleteAccount(accountId: string): Promise<void> {
-    return invoke<void>('delete_account', { accountId });
-  }
-
-  listCategoryTree(budgetId: string): Promise<CategoryTree> {
-    return invoke<CategoryTree>('list_category_tree', { budgetId });
-  }
-
-  createCategoryGroup(input: CreateCategoryGroupInput): Promise<CategoryGroup> {
-    return invoke<CategoryGroup>('create_category_group', { input });
-  }
-
-  updateCategoryGroup(groupId: string, patch: CategoryGroupPatch): Promise<CategoryGroup> {
-    return invoke<CategoryGroup>('update_category_group', {
-      groupId,
-      name: patch.name ?? null,
-      sortOrder: patch.sortOrder ?? null,
-      isArchived: patch.isArchived ?? null,
-    });
-  }
-
-  createCategory(input: CreateCategoryInput): Promise<Category> {
-    return invoke<Category>('create_category', { input });
-  }
-
-  updateCategory(categoryId: string, patch: CategoryPatch): Promise<Category> {
-    return invoke<Category>('update_category', {
-      categoryId,
-      name: patch.name ?? null,
-      groupId: patch.groupId ?? null,
-      sortOrder: patch.sortOrder ?? null,
-      isArchived: patch.isArchived ?? null,
-    });
-  }
-
-  deleteCategory(categoryId: string): Promise<void> {
-    return invoke<void>('delete_category', { categoryId });
-  }
-
-  listPayees(budgetId: string): Promise<Payee[]> {
-    return invoke<Payee[]>('list_payees', { budgetId });
-  }
-
-  deletePayee(payeeId: string): Promise<void> {
-    return invoke<void>('delete_payee', { payeeId });
-  }
-
-  listTransactions(budgetId: string, filter: TransactionFilter = {}): Promise<TransactionPage> {
-    return invoke<TransactionPage>('list_transactions', { budgetId, filter });
-  }
-
-  createTransaction(input: CreateTransactionInput): Promise<TransactionRow> {
-    return invoke<TransactionRow>('create_transaction', { input });
-  }
-
-  updateTransaction(
-    transactionId: string,
-    input: UpdateTransactionInput,
-  ): Promise<TransactionRow> {
-    return invoke<TransactionRow>('update_transaction', { transactionId, input });
-  }
-
-  deleteTransaction(transactionId: string): Promise<string[]> {
-    return invoke<string[]>('delete_transaction', { transactionId });
-  }
-
-  setTransactionCleared(transactionId: string, isCleared: boolean): Promise<void> {
-    return invoke<void>('set_transaction_cleared', { transactionId, isCleared });
-  }
-
-  createTransfer(input: CreateTransferInput): Promise<TransferPairResult> {
-    return invoke<TransferPairResult>('create_transfer', { input });
-  }
-
-  getReconcilePreview(
-    accountId: string,
-    statementDate: string,
-    statementBalanceMinor: number,
-  ): Promise<ReconcilePreview> {
-    return invoke<ReconcilePreview>('get_reconcile_preview', {
-      accountId,
-      statementDate,
-      statementBalanceMinor,
-    });
-  }
-
-  reconcileAccount(
-    accountId: string,
-    statementDate: string,
-    statementBalanceMinor: number,
-    createAdjustment: boolean,
-  ): Promise<ReconcileOutcome> {
-    return invoke<ReconcileOutcome>('reconcile_account', {
-      accountId,
-      statementDate,
-      statementBalanceMinor,
-      createAdjustment,
-    });
-  }
-
-  unreconcileAccount(accountId: string, fromDate?: string | null): Promise<number> {
-    return invoke<number>('unreconcile_account', { accountId, fromDate: fromDate ?? null });
-  }
-
-  unreconcileTransaction(transactionId: string): Promise<void> {
-    return invoke<void>('unreconcile_transaction', { transactionId });
-  }
-
-  getBudgetMonth(budgetId: string, month: string): Promise<BudgetMonthSummary> {
-    return invoke<BudgetMonthSummary>('get_budget_month', { budgetId, month });
-  }
-
-  setAllocation(
-    budgetId: string,
-    month: string,
-    categoryId: string,
-    budgetedMinor: number,
-  ): Promise<BudgetMonthSummary> {
-    return invoke<BudgetMonthSummary>('set_allocation', {
-      budgetId,
-      month,
-      categoryId,
-      budgetedMinor,
-    });
-  }
-
-  moveBudgetMoney(
-    budgetId: string,
-    month: string,
-    fromCategoryId: string | null,
-    toCategoryId: string | null,
-    amountMinor: number,
-  ): Promise<BudgetMonthSummary> {
-    return invoke<BudgetMonthSummary>('move_budget_money', {
-      budgetId,
-      month,
-      fromCategoryId,
-      toCategoryId,
-      amountMinor,
-    });
-  }
-
-  assignReadyToAssign(
-    budgetId: string,
-    month: string,
-    strategy: AssignStrategy,
-    categoryIds?: string[] | null,
-    amounts?: AllocationAmountInput[] | null,
-  ): Promise<BudgetMonthSummary> {
-    return invoke<BudgetMonthSummary>('assign_ready_to_assign', {
-      budgetId,
-      month,
-      strategy,
-      categoryIds: categoryIds ?? null,
-      amounts: amounts ?? null,
-    });
-  }
-
-  holdForNextMonth(
-    budgetId: string,
-    month: string,
-    amountMinor: number,
-  ): Promise<BudgetMonthSummary> {
-    return invoke<BudgetMonthSummary>('hold_for_next_month', { budgetId, month, amountMinor });
-  }
-
-  setHold(budgetId: string, month: string, heldMinor: number): Promise<BudgetMonthSummary> {
-    return invoke<BudgetMonthSummary>('set_hold', { budgetId, month, heldMinor });
-  }
-
-  copyLastMonth(budgetId: string, month: string): Promise<BudgetMonthSummary> {
-    return invoke<BudgetMonthSummary>('copy_last_month', { budgetId, month });
-  }
-
-  quickFill(
-    budgetId: string,
-    month: string,
-    mode: QuickFillMode,
-    categoryIds?: string[] | null,
-  ): Promise<BudgetMonthSummary> {
-    return invoke<BudgetMonthSummary>('quick_fill', {
-      budgetId,
-      month,
-      mode,
-      categoryIds: categoryIds ?? null,
-    });
-  }
-
-  setOverspendingPolicy(
-    budgetId: string,
-    policy: OverspendingPolicy,
-    currentMonth?: string | null,
-  ): Promise<OverspendingPolicyInfo> {
-    return invoke<OverspendingPolicyInfo>('set_overspending_policy', {
-      budgetId,
-      policy,
-      currentMonth: currentMonth ?? null,
-    });
-  }
-
-  getOverspendingPolicy(budgetId: string): Promise<OverspendingPolicyInfo> {
-    return invoke<OverspendingPolicyInfo>('get_overspending_policy', { budgetId });
-  }
-
-  getCashFlowReport(
-    budgetId: string,
-    endMonth: string,
-    months: number,
-  ): Promise<CashFlowMonthPoint[]> {
-    return invoke<CashFlowMonthPoint[]>('get_cash_flow_report', { budgetId, endMonth, months });
-  }
-
-  getSpendingByCategory(budgetId: string, month: string): Promise<CategorySpendingRow[]> {
-    return invoke<CategorySpendingRow[]>('get_spending_by_category', { budgetId, month });
-  }
-
-  listChangeBatches(budgetId: string, limit = 50): Promise<ChangeBatch[]> {
-    return invoke<ChangeBatch[]>('list_change_batches', { budgetId, limit });
-  }
-
-  undoChangeBatch(budgetId: string, batchId?: string | null): Promise<UndoResult> {
-    return invoke<UndoResult>('undo_change_batch', { budgetId, batchId: batchId ?? null });
-  }
-
-  getBudgetRevision(budgetId: string): Promise<number> {
-    return invoke<number>('get_budget_revision', { budgetId });
-  }
-  // M2: CSV Import
-  csvPresets(): Promise<CsvPreset[]> {
-    return invoke<CsvPreset[]>('csv_presets');
-  }
-  previewCsvFile(path: string, accountId: string, mapping: CsvMapping): Promise<CsvPreview> {
-    return invoke<CsvPreview>('preview_csv_file', { path, accountId, mapping });
-  }
-  previewCsvText(text: string, accountId: string, mapping: CsvMapping): Promise<CsvPreview> {
-    return invoke<CsvPreview>('preview_csv_text', { text, accountId, mapping });
-  }
-  commitCsvImport(input: CommitCsvImportInput): Promise<CommitCsvImportResult> {
-    return invoke<CommitCsvImportResult>('commit_csv_import', { input });
-  }
-  rollbackImportBatch(batchId: string): Promise<ImportBatchRollbackReport> {
-    return invoke<ImportBatchRollbackReport>('rollback_import_batch', { batchId });
-  }
-  listImportBatches(budgetId: string): Promise<ImportBatch[]> {
-    return invoke<ImportBatch[]>('list_import_batches', { budgetId });
-  }
-
-  // M2: Rules & merchant memory
-  listRules(budgetId: string): Promise<Rule[]> {
-    return invoke<Rule[]>('list_rules', { budgetId });
-  }
-  createRule(input: CreateRuleInput): Promise<Rule> {
-    return invoke<Rule>('create_rule', { input });
-  }
-  updateRule(ruleId: string, input: UpdateRuleInput): Promise<Rule> {
-    return invoke<Rule>('update_rule', { ruleId, input });
-  }
-  deleteRule(ruleId: string): Promise<void> {
-    return invoke<void>('delete_rule', { ruleId });
-  }
-  toggleRule(ruleId: string, enabled: boolean): Promise<Rule> {
-    return invoke<Rule>('toggle_rule', { ruleId, enabled });
-  }
-  reorderRules(budgetId: string, orderedIds: string[]): Promise<Rule[]> {
-    return invoke<Rule[]>('reorder_rules', { budgetId, orderedIds });
-  }
-  applyRulesDryRun(budgetId: string, scope: RuleScopeInput): Promise<RuleDryRunResult> {
-    return invoke<RuleDryRunResult>('apply_rules_dry_run', { budgetId, scope });
-  }
-  applyRules(budgetId: string, scope: RuleScopeInput, dryRunHash?: string | null): Promise<RuleApplyResult> {
-    return invoke<RuleApplyResult>('apply_rules', { budgetId, scope, dryRunHash: dryRunHash ?? null });
-  }
-  rememberMerchant(budgetId: string, rawPayee: string, categoryId: string): Promise<MerchantMemoryRow> {
-    return invoke<MerchantMemoryRow>('remember_merchant', { budgetId, rawPayee, categoryId });
-  }
-  listMerchantMemory(budgetId: string): Promise<MerchantMemoryRow[]> {
-    return invoke<MerchantMemoryRow[]>('list_merchant_memory', { budgetId });
-  }
-  createRuleFromTransaction(transactionId: string, categoryId?: string | null): Promise<Rule> {
-    return invoke<Rule>('create_rule_from_transaction', { transactionId, categoryId: categoryId ?? null });
-  }
-
-  // M2: Export, backup/restore, JSON round-trip, demo
-  exportTransactionsCsv(budgetId: string, path: string): Promise<ExportResult> {
-    return invoke<ExportResult>('export_transactions_csv', { budgetId, path });
-  }
-  exportBudgetAllocationsCsv(budgetId: string, path: string, month?: string | null, endMonth?: string | null): Promise<ExportResult> {
-    return invoke<ExportResult>('export_budget_allocations_csv', { budgetId, path, month: month ?? null, endMonth: endMonth ?? null });
-  }
-  exportCategoriesCsv(budgetId: string, path: string): Promise<ExportResult> {
-    return invoke<ExportResult>('export_categories_csv', { budgetId, path });
-  }
-  exportFullJson(budgetId: string, path: string): Promise<ExportResult> {
-    return invoke<ExportResult>('export_full_json', { budgetId, path });
-  }
-  importFullJsonPreview(path: string): Promise<ImportFullJsonPreview> {
-    return invoke<ImportFullJsonPreview>('import_full_json_preview', { path });
-  }
-  importFullJson(path: string, newBudgetName?: string | null): Promise<ImportFullJsonResult> {
-    return invoke<ImportFullJsonResult>('import_full_json', { path, newBudgetName: newBudgetName ?? null });
-  }
-  createEncryptedBackup(path: string, passphrase: string): Promise<CreateBackupResult> {
-    return invoke<CreateBackupResult>('create_encrypted_backup', { path, passphrase });
-  }
-  inspectEncryptedBackup(path: string, passphrase: string): Promise<BackupInspection> {
-    return invoke<BackupInspection>('inspect_encrypted_backup', { path, passphrase });
-  }
-  restoreEncryptedBackup(path: string, passphrase: string, mode?: string | null): Promise<RestoreResult> {
-    return invoke<RestoreResult>('restore_encrypted_backup', { path, passphrase, mode: mode ?? null });
-  }
-  createDemoBudget(): Promise<Budget> {
-    return invoke<Budget>('create_demo_budget');
-  }
-  removeDemoBudgets(): Promise<RemoveDemoResult> {
-    return invoke<RemoveDemoResult>('remove_demo_budgets');
-  }
-  // M3: AI
-  aiGetReadiness(): Promise<AiReadiness> {
-    return invoke<AiReadiness>('ai_get_readiness');
-  }
-  aiActivateProvider(input: ActivateAiProviderInput): Promise<AiReadiness> {
-    return invoke<AiReadiness>('ai_activate_provider', {
-      providerId: input.providerId,
-      model: input.model ?? null,
-      apiKey: input.apiKey ?? null,
-    });
-  }
-  aiImportLocalSubscription(source: 'claude_code' | 'codex_cli', providerId: string): Promise<ApiKeyStatus> {
-    return invoke<ApiKeyStatus>('ai_import_local_subscription', { source, providerId });
-  }
-
-  aiBrowserOauthLogin(source: 'claude_code' | 'codex_cli', providerId: string): Promise<ApiKeyStatus> {
-    return invoke<ApiKeyStatus>('ai_browser_oauth_login', { source, providerId });
-  }
-  aiProactiveInsights(budgetId: string, month?: string | null): Promise<ProactiveInsight[]> {
-    return invoke<ProactiveInsight[]>('ai_proactive_insights', { budgetId, month: month ?? null });
-  }
-  aiGetSettings(): Promise<AiSettings> {
-    return invoke<AiSettings>('ai_get_settings');
-  }
-  aiUpdateSettings(patch: AiSettingsPatch): Promise<AiSettings> {
-    return invoke<AiSettings>('ai_update_settings', { patch });
-  }
-  aiListProviders(): Promise<AiProviderView[]> {
-    return invoke<AiProviderView[]>('ai_list_providers');
-  }
-  aiUpsertProvider(input: UpsertProviderInput): Promise<AiProviderView> {
-    return invoke<AiProviderView>('ai_upsert_provider', { input });
-  }
-  aiDeleteProvider(providerId: string): Promise<void> {
-    return invoke<void>('ai_delete_provider', { providerId });
-  }
-  aiSaveApiKey(providerId: string, apiKey: string): Promise<ApiKeyStatus> {
-    return invoke<ApiKeyStatus>('ai_save_api_key', { providerId, apiKey });
-  }
-  aiClearApiKey(providerId: string): Promise<ApiKeyStatus> {
-    return invoke<ApiKeyStatus>('ai_clear_api_key', { providerId });
-  }
-  aiProbeProvider(providerId: string, model?: string | null, opts?: ProbeOptions): Promise<ProbeResult> {
-    return invoke<ProbeResult>('ai_probe_provider', { providerId, model: model ?? null, opts: opts ?? null });
-  }
-  aiGetRouting(): Promise<AiRoutingView> {
-    return invoke<AiRoutingView>('ai_get_routing');
-  }
-  aiSetRouting(task: string, providerId?: string | null, model?: string | null): Promise<AiRoutingView> {
-    return invoke<AiRoutingView>('ai_set_routing', { task, providerId: providerId ?? null, model: model ?? null });
-  }
-  aiGetPrivacyScopes(providerId: string): Promise<PrivacyScopeView> {
-    return invoke<PrivacyScopeView>('ai_get_privacy_scopes', { providerId });
-  }
-  aiSetPrivacyScopes(scope: PrivacyScopeView): Promise<PrivacyScopeView> {
-    return invoke<PrivacyScopeView>('ai_set_privacy_scopes', { scope });
-  }
-  aiGenerateBudgetPlan(input: GenerateBudgetPlanInput): Promise<BudgetPlanPreview> {
-    return invoke<BudgetPlanPreview>('ai_generate_budget_plan', {
-      budgetId: input.budgetId,
-      month: input.month,
-      userNotes: input.userNotes ?? null,
-      reserveMinor: input.reserveMinor ?? null,
-    });
-  }
-  aiFitBudgetPlanProposal(input: FitBudgetPlanInput): Promise<BudgetPlanPreview> {
-    return invoke<BudgetPlanPreview>('ai_fit_budget_plan_proposal', {
-      proposalId: input.proposalId,
-      items: input.items,
-      reserveMinor: input.reserveMinor ?? null,
-    });
-  }
-  aiListProposals(budgetId: string, status?: string | null): Promise<AiProposalView[]> {
-    return invoke<AiProposalView[]>('ai_list_proposals', { budgetId, status: status ?? null });
-  }
-  aiGetProposal(proposalId: string): Promise<AiProposalView> {
-    return invoke<AiProposalView>('ai_get_proposal', { proposalId });
-  }
-  aiCreateProposal(input: CreateProposalInput): Promise<AiProposalView> {
-    return invoke<AiProposalView>('ai_create_proposal', {
-      budgetId: input.budgetId,
-      kind: input.kind,
-      title: input.title,
-      rationale: input.rationale,
-      payload: input.payload,
-      previewDiff: input.previewDiff,
-    });
-  }
-  aiApplyProposal(proposalId: string): Promise<AiProposalView> {
-    return invoke<AiProposalView>('ai_apply_proposal', { proposalId });
-  }
-  aiRejectProposal(proposalId: string): Promise<AiProposalView> {
-    return invoke<AiProposalView>('ai_reject_proposal', { proposalId });
-  }
-  aiRebaseProposal(proposalId: string): Promise<AiProposalView> {
-    return invoke<AiProposalView>('ai_rebase_proposal', { proposalId });
-  }
-  async aiChatSend(input: SendChatInput, onEvent: (ev: ChatEvent) => void): Promise<void> {
-    const channel = new Channel<ChatEvent>();
-    channel.onmessage = onEvent;
-    await invoke('ai_chat_send', { input, onEvent: channel });
-  }
-  aiChatCancel(requestId: string): Promise<void> {
-    return invoke<void>('ai_chat_cancel', { requestId });
-  }
-  aiChatListConversations(budgetId: string): Promise<ChatConversationView[]> {
-    return invoke<ChatConversationView[]>('ai_chat_list_conversations', { budgetId });
-  }
-  aiChatGetMessages(conversationId: string): Promise<ChatMessageView[]> {
-    return invoke<ChatMessageView[]>('ai_chat_get_messages', { conversationId });
-  }
-  aiChatDeleteConversation(conversationId: string): Promise<void> {
-    return invoke<void>('ai_chat_delete_conversation', { conversationId });
-  }
-  aiChatRenameConversation(conversationId: string, title: string): Promise<void> {
-    return invoke<void>('ai_chat_rename_conversation', { conversationId, title });
-  }
-  aiPreviewEgress(input: PreviewEgressInput): Promise<EgressPreviewResult> {
-    return invoke<EgressPreviewResult>('ai_preview_egress', { input });
-  }
-  aiEnqueueCategorizeJob(budgetId: string, options?: CategorizeRunOptions | null): Promise<AiJobRow> {
-    return invoke<AiJobRow>('ai_enqueue_categorize_job', { budgetId, options: options ?? null });
-  }
-  aiListJobs(budgetId?: string | null, limit?: number | null): Promise<AiJobRow[]> {
-    return invoke<AiJobRow[]>('ai_list_jobs', { budgetId: budgetId ?? null, limit: limit ?? null });
-  }
-  aiGetJob(jobId: string): Promise<AiJobRow> {
-    return invoke<AiJobRow>('ai_get_job', { jobId });
-  }
-  aiCancelJob(jobId: string): Promise<AiJobRow> {
-    return invoke<AiJobRow>('ai_cancel_job', { jobId });
-  }
-  aiListSuggestions(budgetId: string, limit?: number | null): Promise<AiSuggestionItem[]> {
-    return invoke<AiSuggestionItem[]>('ai_list_suggestions', { budgetId, limit: limit ?? null });
-  }
-  aiReviewCounts(budgetId: string): Promise<AiReviewCounts> {
-    return invoke<AiReviewCounts>('ai_review_counts', { budgetId });
-  }
-  aiAcceptSuggestions(input: AcceptSuggestionsInput): Promise<AcceptSuggestionsResult> {
-    return invoke<AcceptSuggestionsResult>('ai_accept_suggestions', { input });
-  }
-  aiRejectSuggestions(budgetId: string, transactionIds: string[]): Promise<number> {
-    return invoke<number>('ai_reject_suggestions', { budgetId, transactionIds });
-  }
-  aiResetDismissals(budgetId: string): Promise<number> {
-    return invoke<number>('ai_reset_dismissals', { budgetId });
-  }
-  aiUsageSummary(): Promise<AiUsageSummary> {
-    return invoke<AiUsageSummary>('ai_usage_summary');
-  }
-  aiListModelPrices(providerId?: string | null): Promise<ModelPrice[]> {
-    return invoke<ModelPrice[]>('ai_list_model_prices', { providerId: providerId ?? null });
-  }
-  aiSetModelPrice(providerId: string, model: string, inputPerMillionMicros: number, outputPerMillionMicros: number): Promise<ModelPrice> {
-    return invoke<ModelPrice>('ai_set_model_price', { providerId, model, inputPerMillionMicros, outputPerMillionMicros });
-  }
-
-  plaidGetConfig(): Promise<PlaidConfigView> {
-    return invoke<PlaidConfigView>('plaid_get_config');
-  }
-  plaidSaveConfig(patch: PlaidConfigPatch): Promise<PlaidConfigView> {
-    return invoke<PlaidConfigView>('plaid_save_config', { patch });
-  }
-  plaidSaveSecret(secret: string): Promise<PlaidSecretStatus> {
-    return invoke<PlaidSecretStatus>('plaid_save_secret', { secret });
-  }
-  plaidClearSecret(): Promise<PlaidSecretStatus> {
-    return invoke<PlaidSecretStatus>('plaid_clear_secret');
-  }
-  plaidTestCredentials(): Promise<PlaidTestCredentialsResult> {
-    return invoke<PlaidTestCredentialsResult>('plaid_test_credentials');
-  }
-  plaidStartLink(): Promise<PlaidStartLinkResult> {
-    return invoke<PlaidStartLinkResult>('plaid_start_link');
-  }
-  plaidGetLinkSession(sessionId: string): Promise<PlaidLinkSessionStatus> {
-    return invoke<PlaidLinkSessionStatus>('plaid_get_link_session', { sessionId });
-  }
-  plaidCancelLinkSession(sessionId: string): Promise<PlaidLinkSessionStatus> {
-    return invoke<PlaidLinkSessionStatus>('plaid_cancel_link_session', { sessionId });
-  }
-  plaidStartUpdateMode(itemId: string): Promise<PlaidStartLinkResult> {
-    return invoke<PlaidStartLinkResult>('plaid_start_update_mode', { itemId });
-  }
-  plaidListAccountMapping(itemId: string, budgetId?: string | null): Promise<PlaidAccountMappingRow[]> {
-    return invoke<PlaidAccountMappingRow[]>('plaid_list_account_mapping', { itemId, budgetId: budgetId ?? null });
-  }
-  plaidConfirmAccountMapping(itemId: string, decisions: PlaidMappingDecision[], budgetId?: string | null): Promise<PlaidSyncSummary> {
-    return invoke<PlaidSyncSummary>('plaid_confirm_account_mapping', { itemId, decisions, budgetId: budgetId ?? null });
-  }
-  plaidListItems(): Promise<PlaidItemView[]> {
-    return invoke<PlaidItemView[]>('plaid_list_items');
-  }
-  plaidSyncNow(itemId?: string | null): Promise<PlaidSyncSummary[]> {
-    return invoke<PlaidSyncSummary[]>('plaid_sync_now', { itemId: itemId ?? null });
-  }
-  plaidForceRefresh(itemId: string): Promise<string> {
-    return invoke<string>('plaid_force_refresh', { itemId });
-  }
-  plaidDisconnectItem(itemId: string, mode: string): Promise<PlaidDisconnectResult> {
-    return invoke<PlaidDisconnectResult>('plaid_disconnect_item', { itemId, mode });
-  }
-  plaidListRemovedTransactions(budgetId: string): Promise<RemovedTransactionView[]> {
-    return invoke<RemovedTransactionView[]>('plaid_list_removed_transactions', { budgetId });
-  }
-  plaidKeepRemovedTransactions(ids: string[]): Promise<number> {
-    return invoke<number>('plaid_keep_removed_transactions', { ids });
-  }
-  plaidConfirmRemoveTransactions(budgetId: string, ids: string[]): Promise<ConfirmRemoveResult> {
-    return invoke<ConfirmRemoveResult>('plaid_confirm_remove_transactions', { budgetId, ids });
-  }
-  plaidSandboxCreateTestItem(): Promise<PlaidSandboxItemResult> {
-    return invoke<PlaidSandboxItemResult>('plaid_sandbox_create_test_item');
-  }
-  plaidSandboxResetLogin(itemId: string): Promise<void> {
-    return invoke<void>('plaid_sandbox_reset_login', { itemId });
-  }
-  plaidListPfcMappings(budgetId: string): Promise<PlaidPfcMappingsOverview> {
-    return invoke<PlaidPfcMappingsOverview>('plaid_list_pfc_mappings', { budgetId });
-  }
-  plaidSetPfcMapping(pfcPrimary: string, pfcDetailed: string | null, categoryId: string): Promise<void> {
-    return invoke<void>('plaid_set_pfc_mapping', { pfcPrimary, pfcDetailed, categoryId });
-  }
-  plaidDeletePfcMapping(pfcPrimary: string, pfcDetailed: string | null): Promise<void> {
-    return invoke<void>('plaid_delete_pfc_mapping', { pfcPrimary, pfcDetailed });
-  }
-  plaidLearnPfcMapping(transactionId: string): Promise<boolean> {
-    return invoke<boolean>('plaid_learn_pfc_mapping', { transactionId });
-  }
-  plaidGetRecurringPreview(itemId: string): Promise<PlaidRecurringPreview> {
-    return invoke<PlaidRecurringPreview>('plaid_get_recurring_preview', { itemId });
-  }
-  getRecurringBills(budgetId: string, daysAhead?: number | null): Promise<RecurringBill[]> {
-    return invoke<RecurringBill[]>('get_recurring_bills', { budgetId, daysAhead: daysAhead ?? null });
-  }
-  openExternalHttpsUrl(url: string): Promise<void> {
-    return invoke<unknown>('open_external_https_url', { url }).then(() => undefined);
-  }
-  getSavingsGoals(budgetId: string, includeArchived = false, month?: string | null): Promise<SavingsGoalView[]> {
-    return invoke<SavingsGoalView[]>('get_savings_goals', { budgetId, includeArchived, month: month ?? null });
-  }
-  createSavingsGoal(input: CreateSavingsGoalInput): Promise<SavingsGoalView> {
-    return invoke<SavingsGoalView>('create_savings_goal', { input });
-  }
-  updateSavingsGoal(goalId: string, input: UpdateSavingsGoalInput): Promise<SavingsGoalView> {
-    return invoke<SavingsGoalView>('update_savings_goal', { goalId, input });
-  }
-  archiveSavingsGoal(goalId: string, archived: boolean): Promise<SavingsGoalView> {
-    return invoke<SavingsGoalView>('archive_savings_goal', { goalId, archived });
-  }
-  deleteSavingsGoal(goalId: string): Promise<void> {
-    return invoke<void>('delete_savings_goal', { goalId });
-  }
-
-  simplefinGetConfig(): Promise<SimplefinConfigView> {
-    return invoke<SimplefinConfigView>('simplefin_get_config');
-  }
-  simplefinSaveConfig(patch: SimplefinConfigPatch): Promise<SimplefinConfigView> {
-    return invoke<SimplefinConfigView>('simplefin_save_config', { patch });
-  }
-  simplefinConnectToken(token: string, budgetId?: string | null): Promise<SimplefinConnectResult> {
-    return invoke<SimplefinConnectResult>('simplefin_connect_token', { token, budgetId: budgetId ?? null });
-  }
-  simplefinReconnectToken(connectionId: string, token: string): Promise<SimplefinSyncSummary> {
-    return invoke<SimplefinSyncSummary>('simplefin_reconnect_token', { connectionId, token });
-  }
-  simplefinListConnections(): Promise<SimplefinConnectionView[]> {
-    return invoke<SimplefinConnectionView[]>('simplefin_list_connections');
-  }
-  simplefinListAccountMapping(connectionId: string, budgetId?: string | null): Promise<SimplefinAccountMappingRow[]> {
-    return invoke<SimplefinAccountMappingRow[]>('simplefin_list_account_mapping', {
-      connectionId,
-      budgetId: budgetId ?? null,
-    });
-  }
-  simplefinConfirmAccountMapping(
-    connectionId: string,
-    decisions: SimplefinMappingDecision[],
-    budgetId?: string | null,
-  ): Promise<SimplefinSyncSummary> {
-    return invoke<SimplefinSyncSummary>('simplefin_confirm_account_mapping', {
-      connectionId,
-      decisions,
-      budgetId: budgetId ?? null,
-    });
-  }
-  simplefinSyncNow(connectionId?: string | null): Promise<SimplefinSyncSummary[]> {
-    return invoke<SimplefinSyncSummary[]>('simplefin_sync_now', { connectionId: connectionId ?? null });
-  }
-  simplefinDisconnectConnection(connectionId: string, mode: string): Promise<SimplefinDisconnectResult> {
-    return invoke<SimplefinDisconnectResult>('simplefin_disconnect_connection', { connectionId, mode });
-  }
-  simplefinOpenBridge(): Promise<void> {
-    return invoke<unknown>('simplefin_open_bridge').then(() => undefined);
-  }
-
-  getAppFlags(): Promise<AppFlags> {
-    return invoke<AppFlags>('get_app_flags');
-  }
-
-  setAppFlag(key: AppFlagKey | string, value: string): Promise<AppFlags> {
-    return invoke<AppFlags>('set_app_flag', { key, value });
-  }
-
-  requestNotificationPermission(): Promise<string> {
-    return invoke<string>('request_notification_permission');
-  }
-
-  getNotificationPermission(): Promise<string> {
-    return invoke<string>('get_notification_permission');
-  }
-
-  updaterCheck(): Promise<UpdateCheckInfo> {
-    return invoke<UpdateCheckInfo>('updater_check');
-  }
-
-  updaterInstallAndRestart(): Promise<void> {
-    return invoke<void>('updater_install_and_restart');
-  }
-
-  async onUpdaterProgress(callback: (progress: UpdateProgress) => void): Promise<() => void> {
-    const { listen } = await import('@tauri-apps/api/event');
-    return listen<UpdateProgress>('updater-progress', (event) => callback(event.payload));
-  }
+  // Single isolated boundary cast: `TAURI_COMMAND_ROUTES` covers every `IpcBridge` method except
+  // `CustomIpcMethod`, and `custom` is typed to provide exactly those methods.
+  return { ...routes, ...custom } as unknown as IpcBridge;
 }
 
 export function isTauriRuntime(): boolean {
@@ -1084,7 +730,7 @@ export async function getDefaultIpc(): Promise<IpcBridge> {
   if (!pending) {
     pending = (async () => {
       if (isTauriRuntime()) {
-        singleton = new TauriIpc();
+        singleton = createTauriIpc();
       } else {
         const { MockIpc } = await import('./mockIpc');
         singleton = new MockIpc();

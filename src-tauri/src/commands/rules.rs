@@ -1,6 +1,7 @@
 use sqlx::SqlitePool;
 
 use crate::db::undo::{finish_budget_mutation_tx, Recorder};
+use crate::ipc_command;
 use crate::ledger::transactions::get_transaction_tx;
 use crate::ledger::LedgerError;
 use crate::rules::service::{
@@ -13,6 +14,7 @@ use crate::state::AppState;
 
 use super::core::CommandError;
 
+#[ipc_command]
 pub async fn list_rules_inner(
     state: &AppState,
     budget_id: &str,
@@ -20,6 +22,7 @@ pub async fn list_rules_inner(
     Ok(list_rules_pool(state.db.pool(), budget_id).await?)
 }
 
+#[ipc_command]
 pub async fn create_rule_inner(
     state: &AppState,
     input: &CreateRuleInput,
@@ -47,6 +50,7 @@ async fn find_rule_budget(pool: &SqlitePool, rule_id: &str) -> Result<String, Le
         .ok_or_else(|| LedgerError::NotFound(format!("rule {rule_id}")))
 }
 
+#[ipc_command]
 pub async fn update_rule_inner(
     state: &AppState,
     rule_id: &str,
@@ -68,6 +72,7 @@ pub async fn update_rule_inner(
     Ok(rule)
 }
 
+#[ipc_command]
 pub async fn delete_rule_inner(state: &AppState, rule_id: &str) -> Result<(), CommandError> {
     let mut tx = state.db.pool().begin().await?;
     let mut rec = Recorder::new();
@@ -77,6 +82,7 @@ pub async fn delete_rule_inner(state: &AppState, rule_id: &str) -> Result<(), Co
     Ok(())
 }
 
+#[ipc_command]
 pub async fn toggle_rule_inner(
     state: &AppState,
     rule_id: &str,
@@ -93,6 +99,7 @@ pub async fn toggle_rule_inner(
     .await
 }
 
+#[ipc_command]
 pub async fn reorder_rules_inner(
     state: &AppState,
     budget_id: &str,
@@ -132,6 +139,7 @@ pub async fn reorder_rules_inner(
     Ok(list_rules_pool(state.db.pool(), budget_id).await?)
 }
 
+#[ipc_command]
 pub async fn apply_rules_dry_run_inner(
     state: &AppState,
     budget_id: &str,
@@ -143,6 +151,7 @@ pub async fn apply_rules_dry_run_inner(
     Ok(res)
 }
 
+#[ipc_command]
 pub async fn apply_rules_inner(
     state: &AppState,
     budget_id: &str,
@@ -165,6 +174,7 @@ pub async fn apply_rules_inner(
     Ok(res)
 }
 
+#[ipc_command]
 pub async fn remember_merchant_inner(
     state: &AppState,
     budget_id: &str,
@@ -186,6 +196,7 @@ pub async fn remember_merchant_inner(
     Ok(mem)
 }
 
+#[ipc_command]
 pub async fn list_merchant_memory_inner(
     state: &AppState,
     budget_id: &str,
@@ -193,6 +204,7 @@ pub async fn list_merchant_memory_inner(
     Ok(list_merchant_memory_pool(state.db.pool(), budget_id).await?)
 }
 
+#[ipc_command]
 pub async fn create_rule_from_transaction_inner(
     state: &AppState,
     transaction_id: &str,
@@ -245,105 +257,4 @@ pub async fn create_rule_from_transaction_inner(
     .await?;
     tx.commit().await?;
     Ok(rule)
-}
-
-// ---------------------------------------------------------------------------
-// Thin Tauri command handlers.
-// ---------------------------------------------------------------------------
-
-#[tauri::command]
-pub async fn list_rules(
-    budget_id: String,
-    state: tauri::State<'_, AppState>,
-) -> Result<Vec<Rule>, CommandError> {
-    list_rules_inner(&state, &budget_id).await
-}
-
-#[tauri::command]
-pub async fn create_rule(
-    input: CreateRuleInput,
-    state: tauri::State<'_, AppState>,
-) -> Result<Rule, CommandError> {
-    create_rule_inner(&state, &input).await
-}
-
-#[tauri::command]
-pub async fn update_rule(
-    rule_id: String,
-    input: UpdateRuleInput,
-    state: tauri::State<'_, AppState>,
-) -> Result<Rule, CommandError> {
-    update_rule_inner(&state, &rule_id, &input).await
-}
-
-#[tauri::command]
-pub async fn delete_rule(
-    rule_id: String,
-    state: tauri::State<'_, AppState>,
-) -> Result<(), CommandError> {
-    delete_rule_inner(&state, &rule_id).await
-}
-
-#[tauri::command]
-pub async fn toggle_rule(
-    rule_id: String,
-    enabled: bool,
-    state: tauri::State<'_, AppState>,
-) -> Result<Rule, CommandError> {
-    toggle_rule_inner(&state, &rule_id, enabled).await
-}
-
-#[tauri::command]
-pub async fn reorder_rules(
-    budget_id: String,
-    ordered_ids: Vec<String>,
-    state: tauri::State<'_, AppState>,
-) -> Result<Vec<Rule>, CommandError> {
-    reorder_rules_inner(&state, &budget_id, ordered_ids).await
-}
-
-#[tauri::command]
-pub async fn apply_rules_dry_run(
-    budget_id: String,
-    scope: RuleScopeInput,
-    state: tauri::State<'_, AppState>,
-) -> Result<RuleDryRunResult, CommandError> {
-    apply_rules_dry_run_inner(&state, &budget_id, &scope).await
-}
-
-#[tauri::command]
-pub async fn apply_rules(
-    budget_id: String,
-    scope: RuleScopeInput,
-    dry_run_hash: Option<String>,
-    state: tauri::State<'_, AppState>,
-) -> Result<RuleApplyResult, CommandError> {
-    apply_rules_inner(&state, &budget_id, &scope, dry_run_hash.as_deref()).await
-}
-
-#[tauri::command]
-pub async fn remember_merchant(
-    budget_id: String,
-    raw_payee: String,
-    category_id: String,
-    state: tauri::State<'_, AppState>,
-) -> Result<MerchantMemoryRow, CommandError> {
-    remember_merchant_inner(&state, &budget_id, &raw_payee, &category_id).await
-}
-
-#[tauri::command]
-pub async fn list_merchant_memory(
-    budget_id: String,
-    state: tauri::State<'_, AppState>,
-) -> Result<Vec<MerchantMemoryRow>, CommandError> {
-    list_merchant_memory_inner(&state, &budget_id).await
-}
-
-#[tauri::command]
-pub async fn create_rule_from_transaction(
-    transaction_id: String,
-    category_id: Option<String>,
-    state: tauri::State<'_, AppState>,
-) -> Result<Rule, CommandError> {
-    create_rule_from_transaction_inner(&state, &transaction_id, category_id).await
 }

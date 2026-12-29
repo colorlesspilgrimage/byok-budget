@@ -1,5 +1,6 @@
 use tauri::State;
 
+use crate::ipc_command;
 use crate::ledger::goals::{compute_goal_views, create_goal, delete_goal, update_goal};
 use crate::plaid::types::{CreateSavingsGoalInput, SavingsGoalView, UpdateSavingsGoalInput};
 use crate::state::AppState;
@@ -15,6 +16,7 @@ pub async fn get_savings_goals_inner(
     Ok(compute_goal_views(state.db.pool(), budget_id, include_archived, month).await?)
 }
 
+#[ipc_command]
 pub async fn create_savings_goal_inner(
     state: &AppState,
     input: &CreateSavingsGoalInput,
@@ -22,6 +24,7 @@ pub async fn create_savings_goal_inner(
     Ok(create_goal(state.db.pool(), input).await?)
 }
 
+#[ipc_command]
 pub async fn update_savings_goal_inner(
     state: &AppState,
     goal_id: &str,
@@ -30,6 +33,7 @@ pub async fn update_savings_goal_inner(
     Ok(update_goal(state.db.pool(), goal_id, input).await?)
 }
 
+#[ipc_command]
 pub async fn archive_savings_goal_inner(
     state: &AppState,
     goal_id: &str,
@@ -46,6 +50,7 @@ pub async fn archive_savings_goal_inner(
     .await?)
 }
 
+#[ipc_command]
 pub async fn delete_savings_goal_inner(
     state: &AppState,
     goal_id: &str,
@@ -67,38 +72,4 @@ pub async fn get_savings_goals(
         month.as_deref(),
     )
     .await
-}
-
-#[tauri::command]
-pub async fn create_savings_goal(
-    input: CreateSavingsGoalInput,
-    state: State<'_, AppState>,
-) -> Result<SavingsGoalView, CommandError> {
-    create_savings_goal_inner(&state, &input).await
-}
-
-#[tauri::command]
-pub async fn update_savings_goal(
-    goal_id: String,
-    input: UpdateSavingsGoalInput,
-    state: State<'_, AppState>,
-) -> Result<SavingsGoalView, CommandError> {
-    update_savings_goal_inner(&state, &goal_id, &input).await
-}
-
-#[tauri::command]
-pub async fn archive_savings_goal(
-    goal_id: String,
-    archived: bool,
-    state: State<'_, AppState>,
-) -> Result<SavingsGoalView, CommandError> {
-    archive_savings_goal_inner(&state, &goal_id, archived).await
-}
-
-#[tauri::command]
-pub async fn delete_savings_goal(
-    goal_id: String,
-    state: State<'_, AppState>,
-) -> Result<(), CommandError> {
-    delete_savings_goal_inner(&state, &goal_id).await
 }
