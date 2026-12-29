@@ -37,7 +37,7 @@ keyring = { version = "3", features = [
     "sync-secret-service",
     "crypto-rust",
 ] }
-aes-gcm = "0.10"
+aes-gcm = "0.11"
 argon2 = "0.5"
 rand = "0.8"
 base64 = "0.22"
