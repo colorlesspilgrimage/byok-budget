@@ -1,3 +1,8 @@
+---
+status: living
+verified: 2026-12-29
+---
+
 # Release & Updater Signing Guide (Maintainers)
 
 This guide covers cutting **byok-budget `1.0.0`** (and subsequent releases) for the repository **`colorlesspilgrimage/byok-budget`**.
@@ -24,16 +29,16 @@ Tauri Updater does **not** rely on Apple or Windows code-signing certificates. I
 
 Generate the keypair **outside the git repository**. On the maintainer machine the canonical backup location is:
 
-- Private key: `/home/samh/.config/byok-budget/updater-signing-private.key`
-- Public key: `/home/samh/.config/byok-budget/updater-signing-private.key.pub`
+- Private key: `~/.config/byok-budget/updater-signing-private.key`
+- Public key: `~/.config/byok-budget/updater-signing-private.key.pub`
 
 Run from the repo root (or any directory with pnpm/Tauri CLI access):
 
 ```bash
-install -d -m 0700 /home/samh/.config/byok-budget
-pnpm tauri signer generate -w /home/samh/.config/byok-budget/updater-signing-private.key --force
-chmod 0700 /home/samh/.config/byok-budget
-chmod 0600 /home/samh/.config/byok-budget/updater-signing-private.key
+install -d -m 0700 ~/.config/byok-budget
+pnpm tauri signer generate -w ~/.config/byok-budget/updater-signing-private.key --force
+chmod 0700 ~/.config/byok-budget
+chmod 0600 ~/.config/byok-budget/updater-signing-private.key
 ```
 
 **Password: empty.** At the interactive password prompts, press **Enter** without typing a password (both prompts). This matches the release workflow setting:
@@ -45,9 +50,9 @@ TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
 Verify permissions (`0600` on the `.key` file, `0700` on the directory) and save the `.pub` file safely too:
 
 ```bash
-ls -ld /home/samh/.config/byok-budget
-ls -l /home/samh/.config/byok-budget/updater-signing-private.key*
-cat /home/samh/.config/byok-budget/updater-signing-private.key.pub
+ls -ld ~/.config/byok-budget
+ls -l ~/.config/byok-budget/updater-signing-private.key*
+cat ~/.config/byok-budget/updater-signing-private.key.pub
 ```
 
 > **Note on `--force`:** passing `--force` overwrites an existing key file at that path. Only run with `--force` if you have intentionally generated a new keypair and understand the [rotation consequences](#3-key-rotation-consequences) — never overwrite your production updater key by accident.
@@ -65,7 +70,7 @@ Set the private key content as a GitHub Actions repository secret named **`TAURI
   ```bash
   gh secret set TAURI_SIGNING_PRIVATE_KEY \
     --repo colorlesspilgrimage/byok-budget \
-    < /home/samh/.config/byok-budget/updater-signing-private.key
+    < ~/.config/byok-budget/updater-signing-private.key
   ```
 
 In `.github/workflows/release.yml` the build step passes it through environment variables:
@@ -400,7 +405,7 @@ Test with a **previous build signed by the same updater private key** (e.g. prio
 
 - End-user guide (install, unsigned warnings, backups, Plaid, BYOK, troubleshooting): [`docs/USER_GUIDE.md`](USER_GUIDE.md)
 - Locked accounting equations: [`docs/ACCOUNTING.md`](ACCOUNTING.md)
-- Plaid architecture and live verification steps: [`docs/PLAID_DESKTOP.md`](PLAID_DESKTOP.md), [`docs/PLAID_SPIKE.md`](PLAID_SPIKE.md)
+- Plaid architecture and live verification steps: [`docs/PLAID_DESKTOP.md`](PLAID_DESKTOP.md), [`docs/archive/PLAID_SPIKE.md`](archive/PLAID_SPIKE.md)
 - Tauri Updater docs: <https://v2.tauri.app/plugin/updater/>
 - Plaid billing and OAuth docs: <https://plaid.com/docs/account/billing/>, <https://plaid.com/docs/link/oauth/>
 

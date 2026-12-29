@@ -2,7 +2,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { BudgetGrid } from '../components/budget/BudgetGrid';
-import { MockIpc } from '../lib/ipc';
+import { MockIpc } from '../lib/mockIpc';
 import { formatMoneyMinor } from '../lib/money';
 
 describe('BudgetGrid UI', () => {

@@ -1,7 +1,8 @@
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { MockIpc, formatIpcError, isTauriRuntime } from '../lib/ipc';
+import { formatIpcError, isTauriRuntime } from '../lib/ipc';
+import { MockIpc } from '../lib/mockIpc';
 
 function sqlMigrationCount(): number {
   const dir = join(process.cwd(), 'src-tauri', 'migrations');

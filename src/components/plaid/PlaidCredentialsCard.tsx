@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { CheckCircle2, ExternalLink, KeyRound, ShieldCheck } from 'lucide-react';
 import type { IpcBridge } from '../../lib/ipc';
 import { formatIpcError } from '../../lib/ipc';
-import type { PlaidConfigView } from '../../types';
+import type { PlaidConfigView, PlaidEnvironment } from '../../types';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Card, CardContent, CardHeader } from '../ui/card';
@@ -69,7 +69,7 @@ export function PlaidCredentialsCard({
     }
   }
 
-  async function toggleEnvironment(env: string) {
+  async function toggleEnvironment(env: PlaidEnvironment) {
     setBusy(true);
     setError(null);
     setSecret('');

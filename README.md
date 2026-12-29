@@ -122,15 +122,20 @@ PLAID_CLIENT_ID="your_sandbox_client_id" PLAID_SECRET="your_sandbox_secret" \
 
 ## Documentation
 
+See **[docs/README.md](docs/README.md)** for the full documentation index with status and last-verified dates.
+
+Living guides:
 - **[User Guide](docs/USER_GUIDE.md)** (`USER_GUIDE.md`) — complete user documentation for v1.
 - **[Release & Signing Guide](docs/RELEASE.md)** (`RELEASE.md`) — maintainer key management, unsigned build policy, CI pipeline, cutting releases, verification checklist.
-- **[Security Audit](docs/SECURITY_AUDIT.md)** (`SECURITY_AUDIT.md`) — dependency audit results, reachability justifications for ignored transitive advisories, and static CSP/IPC capability checks.
 - **[Accounting specification](docs/ACCOUNTING.md)** (`ACCOUNTING.md`) — locked sign conventions, RTA/Available/CC equations, overspending policies, transfers, refunds, reconciliation, golden scenarios.
 - **[Plaid desktop integration design](docs/PLAID_DESKTOP.md)** (`PLAID_DESKTOP.md`) — Hosted Link + polling architecture, cursor sync algorithm, sign conventions, OAuth consent & re-auth, billing notes.
 - **[SimpleFIN bank sync](docs/SIMPLEFIN.md)** (`SIMPLEFIN.md`) — setup-token claim flow, secret storage, account mapping, rate limits, re-auth/disconnect behavior, limitations.
-- **[Plaid Hosted Link spike notes](docs/PLAID_SPIKE.md)** (`PLAID_SPIKE.md`) — request shapes, Sandbox institution IDs, automated test coverage, and live-test steps.
-- **[Implementation plan](docs/IMPLEMENTATION_PLAN.md)** (`IMPLEMENTATION_PLAN.md`) — architecture, milestones M0–M6, security threat model, risk register, locked decisions.
-- **[Feature research](docs/FEATURE_RESEARCH.md)** (`FEATURE_RESEARCH.md`) — competitive landscape, feature catalog, and priorities.
+
+Archived design history & records — **[docs/archive/](docs/archive/)**:
+- [Security Audit v1.0.0](docs/archive/SECURITY_AUDIT.md) — dependency audit results, reachability justifications for ignored transitive advisories, and static CSP/IPC capability checks at v1.0.0.
+- [Plaid Hosted Link spike notes](docs/archive/PLAID_SPIKE.md) — request shapes, Sandbox institution IDs, automated test coverage, and live-test steps.
+- [Implementation plan](docs/archive/IMPLEMENTATION_PLAN.md) — original architecture, milestones M0–M6, security threat model, risk register, locked decisions.
+- [Feature research](docs/archive/FEATURE_RESEARCH.md) — competitive landscape, feature catalog, and early priorities.
 
 ## License
 

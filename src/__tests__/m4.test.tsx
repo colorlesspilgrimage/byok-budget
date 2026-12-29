@@ -5,7 +5,7 @@ import { BudgetPlanModal } from '../components/ai/BudgetPlanModal';
 import { ChatPage } from '../components/ai/ChatPage';
 import { ProposalCard } from '../components/ai/ProposalCard';
 import { UiCardView } from '../components/ai/UiCardView';
-import { MockIpc } from '../lib/ipc';
+import { MockIpc } from '../lib/mockIpc';
 import { formatMoneyMinor, parseMoneyToMinor } from '../lib/money';
 import type { BudgetPlanPreview, UiCard } from '../types';
 

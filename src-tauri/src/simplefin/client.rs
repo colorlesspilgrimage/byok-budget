@@ -6,17 +6,14 @@ use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_S
 use base64::Engine;
 use url::{Host, Url};
 
-use crate::plaid::error::sanitize_display_message;
-use crate::plaid::RetryPolicy;
+use crate::connectors::http::{
+    read_body_bounded as read_http_body_bounded, sanitize_display_message, RetryPolicy,
+};
 
 use super::error::{SimplefinApiError, SimplefinError};
 use super::types::AccountSet;
 
 const MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
-
-fn sanitize(msg: &str, secrets: &[&str]) -> String {
-    sanitize_display_message(msg, secrets)
-}
 
 fn ipv4_blocked(ip: Ipv4Addr) -> bool {
     ip.is_private()
@@ -130,21 +127,9 @@ async fn read_body_bounded(
     cap: usize,
     secrets: &[&str],
 ) -> Result<Vec<u8>, SimplefinError> {
-    let mut out = Vec::new();
-    while let Some(chunk) = resp
-        .chunk()
+    read_http_body_bounded(resp, cap, "SimpleFIN")
         .await
-        .map_err(|e| SimplefinError::Network(sanitize(&e.without_url().to_string(), secrets)))?
-    {
-        if out.len().saturating_add(chunk.len()) > cap {
-            return Err(SimplefinError::Network(format!(
-                "SimpleFIN response exceeded {} MiB size limit",
-                cap / (1024 * 1024)
-            )));
-        }
-        out.extend_from_slice(&chunk);
-    }
-    Ok(out)
+        .map_err(|msg| SimplefinError::Network(sanitize_display_message(&msg, secrets)))
 }
 
 #[async_trait]
@@ -236,7 +221,7 @@ impl HttpSimplefinApi {
                         attempt += 1;
                         continue;
                     }
-                    return Err(SimplefinError::Network(sanitize(
+                    return Err(SimplefinError::Network(sanitize_display_message(
                         &e.without_url().to_string(),
                         &[],
                     )));
@@ -262,7 +247,7 @@ impl HttpSimplefinApi {
         } else {
             body_trim.chars().take(240).collect::<String>()
         };
-        let message = sanitize(&raw, secrets);
+        let message = sanitize_display_message(&raw, secrets);
         match status {
             402 => SimplefinError::PaymentRequired(
                 "SimpleFIN subscription payment is required; check your SimpleFIN Bridge subscription"
@@ -370,9 +355,11 @@ impl SimplefinApi for HttpSimplefinApi {
             .send_with_retry(move || http.get(&req_url).basic_auth(&req_user, Some(&req_pass)))
             .await
             .map_err(|e| match e {
-                SimplefinError::Network(msg) => SimplefinError::Network(sanitize(&msg, &secrets)),
+                SimplefinError::Network(msg) => {
+                    SimplefinError::Network(sanitize_display_message(&msg, &secrets))
+                }
                 SimplefinError::InvalidInput(msg) => {
-                    SimplefinError::InvalidInput(sanitize(&msg, &secrets))
+                    SimplefinError::InvalidInput(sanitize_display_message(&msg, &secrets))
                 }
                 other => other,
             })?;
@@ -386,7 +373,7 @@ impl SimplefinApi for HttpSimplefinApi {
         }
         let bytes = read_body_bounded(&mut resp, MAX_RESPONSE_BYTES, &secrets).await?;
         serde_json::from_slice::<AccountSet>(&bytes).map_err(|e| {
-            SimplefinError::Network(sanitize(
+            SimplefinError::Network(sanitize_display_message(
                 &format!("unexpected SimpleFIN response schema ({e})"),
                 &secrets,
             ))

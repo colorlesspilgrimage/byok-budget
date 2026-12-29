@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { MockIpc } from '../lib/ipc';
+import { MockIpc } from '../lib/mockIpc';
 import type { AiJobRow } from '../types';
 
 const SECRET_KEY = 'sk-test-supersecret-9876543210';
@@ -63,7 +63,7 @@ describe('MockIpc AI service', () => {
     vi.useRealTimers();
   });
 
-  it('rejects turning off the master AI or categorize switches and still enqueues jobs', async () => {
+  it('rejects turning off AI and still enqueues jobs', async () => {
     const ipc = new MockIpc();
     const { budgetId } = await seedTransactions(ipc, ['Starbucks Coffee']);
     await setupCloudRoute(ipc);
@@ -71,12 +71,9 @@ describe('MockIpc AI service', () => {
     await expect(ipc.aiUpdateSettings({ enabled: false })).rejects.toMatchObject({
       code: 'validation_error',
     });
-    await expect(ipc.aiUpdateSettings({ categorizeEnabled: false })).rejects.toMatchObject({
-      code: 'validation_error',
-    });
     const settings = await ipc.aiGetSettings();
     expect(settings.enabled).toBe(true);
-    expect(settings.categorizeEnabled).toBe(true);
+    expect(Object.keys(settings)).not.toContain('categorizeEnabled');
 
     const job = await ipc.aiEnqueueCategorizeJob(budgetId, { limit: 10, lane: 'interactive' });
     expect(job.id).toBeTruthy();

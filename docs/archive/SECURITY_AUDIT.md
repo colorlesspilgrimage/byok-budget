@@ -1,3 +1,8 @@
+---
+status: historical
+verified: 2026-12-29
+---
+
 # Security Audit (v1.0.0 / Milestone M6)
 
 This document records the dependency audit results, reachability analysis for unpatched transitive advisories, and static security checks for byok-budget v1.0.0.

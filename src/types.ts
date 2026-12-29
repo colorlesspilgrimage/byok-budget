@@ -424,7 +424,7 @@ export type IpcErrorCode =
   | 'undo_conflict';
 
 export interface IpcErrorShape {
-  code: IpcErrorCode | string;
+  code: IpcErrorCode;
   message: string;
 }
 
@@ -515,7 +515,7 @@ export interface ImportBatch {
   rowCount: number;
   importedCount: number;
   skippedDuplicateCount: number;
-  status: 'committed' | 'rolled_back' | string;
+  status: 'committed' | 'rolled_back';
   rollbackJson: string;
   mappingJson: string;
   changeBatchId: string | null;
@@ -547,7 +547,7 @@ export interface RuleCondition {
 }
 
 export interface RuleConditions {
-  match: 'all' | 'any' | string;
+  match: 'all' | 'any';
   conditions: RuleCondition[];
 }
 
@@ -593,7 +593,7 @@ export interface UpdateRuleInput {
 export type RuleScopeKind = 'all_uncategorized' | 'all' | 'selected_ids';
 
 export interface RuleScopeInput {
-  scope: RuleScopeKind | string;
+  scope: RuleScopeKind;
   transactionIds?: string[] | null;
 }
 
@@ -724,7 +724,6 @@ export type AiProviderKind = 'openai' | 'anthropic' | 'openai_compatible';
 export interface AiSettings {
   enabled: boolean;
   localOnlyMode: boolean;
-  categorizeEnabled: boolean;
   autoApplyEnabled: boolean;
   autoApplyThreshold: number;
   monthlyCostCapMicros: number | null;
@@ -738,7 +737,6 @@ export interface AiSettings {
 export interface AiSettingsPatch {
   enabled?: boolean;
   localOnlyMode?: boolean;
-  categorizeEnabled?: boolean;
   autoApplyEnabled?: boolean;
   autoApplyThreshold?: number;
   monthlyCostCapMicros?: number | null;
@@ -793,7 +791,7 @@ export interface AiReadiness {
   providerId: string | null;
   providerName: string | null;
   providerKind: string | null;
-  authMode: AiAuthMode | string;
+  authMode: AiAuthMode;
   model: string | null;
   keyLast4: string | null;
   lastVerifiedAt: string | null;
@@ -802,12 +800,12 @@ export interface AiReadiness {
 
 export interface ProactiveInsight {
   id: string;
-  kind: 'goal' | 'spending' | 'bills' | 'review' | 'budget' | 'briefing' | string;
-  severity: 'warning' | 'positive' | 'info' | string;
+  kind: 'goal' | 'spending' | 'bills' | 'review' | 'budget' | 'briefing';
+  severity: 'warning' | 'positive' | 'info';
   title: string;
   body: string;
   metricLabel: string | null;
-  actionKind: 'ask' | 'categorize' | string;
+  actionKind: 'ask' | 'categorize';
   prompt: string | null;
 }
 
@@ -842,7 +840,7 @@ export interface AiRouteEntry {
   task: string;
   providerId: string | null;
   model: string | null;
-  source: 'override' | 'default' | 'unrouted' | string;
+  source: 'override' | 'default' | 'unrouted';
 }
 
 export interface AiRoutingView {
@@ -891,8 +889,8 @@ export interface AiJobRow {
   id: string;
   budgetId: string | null;
   kind: string;
-  lane: 'interactive' | 'background' | string;
-  status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | string;
+  lane: 'interactive' | 'background';
+  status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
   payloadJson: string;
   resultJson: string | null;
   progressDone: number;
@@ -1206,7 +1204,7 @@ export type PlaidEnvironment = 'sandbox' | 'production';
 export type PlaidTrackingMode = 'budget' | 'off_budget' | 'ignored';
 
 export interface PlaidConfigView {
-  environment: PlaidEnvironment | string;
+  environment: PlaidEnvironment;
   clientId: string | null;
   hasSecret: boolean;
   secretLast4: string | null;
@@ -1216,13 +1214,12 @@ export interface PlaidConfigView {
   autoSyncEnabled: boolean;
   syncIntervalMinutes: number;
   learnPfcMappings: boolean;
-  autoAiOnSync: boolean;
   usePlaidRecurring: boolean;
   configured: boolean;
 }
 
 export interface PlaidConfigPatch {
-  environment?: PlaidEnvironment | string | null;
+  environment?: PlaidEnvironment | null;
   clientId?: string | null;
   clientName?: string | null;
   countryCodes?: string[] | null;
@@ -1253,8 +1250,8 @@ export interface PlaidStartLinkResult {
 
 export interface PlaidLinkSessionStatus {
   sessionId: string;
-  kind: 'new' | 'update' | string;
-  status: 'waiting' | 'completed' | 'cancelled' | 'exited' | 'expired' | string;
+  kind: 'new' | 'update';
+  status: 'waiting' | 'completed' | 'cancelled' | 'exited' | 'expired';
   statusMessage: string | null;
   expiresAt: string;
   items: PlaidLinkedItemDiscovery[];
@@ -1279,19 +1276,19 @@ export interface PlaidAccountMappingRow {
   trackingMode: string;
   linkedLocalAccountId: string | null;
   localBalanceMinor: number | null;
-  suggestedAction: 'link_existing' | 'create_new' | 'ignore' | string;
+  suggestedAction: 'link_existing' | 'create_new' | 'ignore';
   suggestedLocalAccountId: string | null;
-  suggestedAccountType: AccountType | string;
-  suggestedTrackingMode: PlaidTrackingMode | string;
+  suggestedAccountType: AccountType;
+  suggestedTrackingMode: PlaidTrackingMode;
   duplicateWarning: boolean;
 }
 
 export interface PlaidMappingDecision {
   plaidAccountId: string;
-  action: 'link_existing' | 'create_new' | 'ignore' | string;
+  action: 'link_existing' | 'create_new' | 'ignore';
   localAccountId?: string | null;
-  accountType?: AccountType | string | null;
-  trackingMode?: PlaidTrackingMode | string | null;
+  accountType?: AccountType | null;
+  trackingMode?: PlaidTrackingMode | null;
 }
 
 export interface PlaidAccountView {
@@ -1329,7 +1326,7 @@ export interface PlaidItemView {
   environment: string;
   institutionId: string | null;
   institutionName: string | null;
-  status: 'active' | 'needs_reauth' | 'removed' | string;
+  status: 'active' | 'needs_reauth' | 'removed';
   consentExpirationTime: string | null;
   consentExpiresInDays: number | null;
   consentWarning: boolean;
@@ -1347,7 +1344,7 @@ export interface PlaidItemView {
 
 export interface PlaidDisconnectResult {
   itemId: string;
-  mode: 'keep_history' | 'delete_imported_history' | string;
+  mode: 'keep_history' | 'delete_imported_history';
   deletedTransactionCount: number;
   undoBatchId: string | null;
   warningIfPlaidRemoveFailed: string | null;
@@ -1400,7 +1397,7 @@ export interface PlaidPfcMappingsOverview {
 
 export interface PlaidRecurringStreamView {
   name: string;
-  kind: 'outflow' | 'inflow' | string;
+  kind: 'outflow' | 'inflow';
   frequency: string | null;
   averageAmountMinor: number | null;
   lastDate: string | null;
@@ -1520,7 +1517,7 @@ export interface SimplefinAccountView {
 export interface SimplefinConnectionView {
   connectionId: string;
   label: string;
-  status: 'active' | 'needs_reauth' | 'error' | string;
+  status: 'active' | 'needs_reauth' | 'error';
   lastSyncAt: string | null;
   lastErrorCode: string | null;
   lastErrorMessage: string | null;
@@ -1540,18 +1537,18 @@ export interface SimplefinAccountMappingRow {
   trackingMode: string;
   linkedLocalAccountId: string | null;
   localBalanceMinor: number | null;
-  suggestedAction: 'link_existing' | 'create_new' | 'ignore' | string;
+  suggestedAction: 'link_existing' | 'create_new' | 'ignore';
   suggestedLocalAccountId: string | null;
-  suggestedAccountType: AccountType | string;
+  suggestedAccountType: AccountType;
   suggestedTrackingMode: string;
   duplicateWarning: boolean;
 }
 
 export interface SimplefinMappingDecision {
   simplefinAccountId: string;
-  action: 'link_existing' | 'create_new' | 'ignore' | string;
+  action: 'link_existing' | 'create_new' | 'ignore';
   localAccountId?: string | null;
-  accountType?: AccountType | string | null;
+  accountType?: AccountType | null;
   trackingMode?: string | null;
 }
 

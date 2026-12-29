@@ -288,10 +288,9 @@ function TransactionForm({
             memo: memo.trim(),
             isCleared: cleared,
             clearSplits: true,
+            categoryId: categoryId || null,
+            clearCategory: !categoryId,
           });
-          if (categoryId) {
-            await ipc.updateTransaction(existing.id, { categoryId });
-          }
         } else {
           await ipc.updateTransaction(existing.id, {
             postedDate: date,

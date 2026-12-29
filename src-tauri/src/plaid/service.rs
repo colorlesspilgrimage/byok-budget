@@ -5,6 +5,9 @@ use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use sqlx::{Row, SqlitePool};
 use tokio_util::sync::CancellationToken;
 
+use crate::connectors::http::{
+    sanitize_display_message, BrowserOpener, RetryPolicy, SystemBrowserOpener,
+};
 use crate::db::undo::{
     fetch_row_by_pk, fetch_splits_for_txns, finish_budget_mutation_tx, insert_change_batch,
     InverseOp, Recorder, TableName,
@@ -19,9 +22,9 @@ use crate::secrets::SecretStore;
 
 use super::client::{
     balance_number_to_minor, read_env_client_id, HttpPlaidClientFactory, PlaidApi,
-    PlaidClientFactory, PlaidCredentials, RetryPolicy, StorePlaidCredentials,
+    PlaidClientFactory, PlaidCredentials, StorePlaidCredentials,
 };
-use super::error::{sanitize_display_message, PlaidError};
+use super::error::PlaidError;
 use super::types::*;
 use super::{access_token_key, client_secret_key, PlaidEnvironment};
 
@@ -85,49 +88,6 @@ pub fn plaid_type_compatible(plaid_type: &str, local_type: &str) -> bool {
         "depository" => matches!(local_type, "checking" | "savings" | "cash" | "other_asset"),
         "loan" => matches!(local_type, "loan" | "other_asset"),
         _ => matches!(local_type, "other_asset" | "checking"),
-    }
-}
-
-pub trait BrowserOpener: Send + Sync {
-    fn open(&self, url: &str) -> Result<(), PlaidError>;
-}
-
-/// Production browser opener using tauri-plugin-opener from Rust (never exposed to webview IPC).
-pub struct SystemBrowserOpener;
-
-impl BrowserOpener for SystemBrowserOpener {
-    fn open(&self, url: &str) -> Result<(), PlaidError> {
-        if !url.starts_with("https://") {
-            return Err(PlaidError::BrowserOpen(
-                "only https:// URLs may be opened".into(),
-            ));
-        }
-        tauri_plugin_opener::open_url(url, None::<&str>)
-            .map_err(|e| PlaidError::BrowserOpen(e.to_string()))
-    }
-}
-
-#[derive(Debug, Default)]
-pub struct RecordingBrowserOpener {
-    pub opened: Mutex<Vec<String>>,
-}
-
-impl RecordingBrowserOpener {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn opened_urls(&self) -> Vec<String> {
-        self.opened.lock().map(|v| v.clone()).unwrap_or_default()
-    }
-}
-
-impl BrowserOpener for RecordingBrowserOpener {
-    fn open(&self, url: &str) -> Result<(), PlaidError> {
-        if let Ok(mut v) = self.opened.lock() {
-            v.push(url.to_string());
-        }
-        Ok(())
     }
 }
 
@@ -551,7 +511,12 @@ impl PlaidService {
         .execute(self.pool())
         .await?;
 
-        if let Err(e) = self.runtime.opener.open(&hosted_url) {
+        if let Err(e) = self
+            .runtime
+            .opener
+            .open(&hosted_url)
+            .map_err(PlaidError::BrowserOpen)
+        {
             sqlx::query("UPDATE plaid_link_sessions SET status_message = ?2, updated_at = ?3 WHERE id = ?1")
                 .bind(&session_id)
                 .bind(format!("Browser could not be opened automatically ({e}). Use Open link again or Copy link."))

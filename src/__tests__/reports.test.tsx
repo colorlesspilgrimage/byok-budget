@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
-import { MockIpc } from '../lib/ipc';
+import { MockIpc } from '../lib/mockIpc';
 import { currentYm, formatMoneyMinor, monthLabel, shiftMonth } from '../lib/money';
 import { ReportsView } from '../components/reports';
 
