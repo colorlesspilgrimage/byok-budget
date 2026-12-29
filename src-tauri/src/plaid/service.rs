@@ -1491,18 +1491,18 @@ impl PlaidService {
 
         tx.commit().await?;
 
-        // Kick initial sync; failures are recorded on the item and reported via summary defaults.
+        // Kick initial sync; failures are recorded on the item and reported via the summary.
         match self.sync_item(item_id).await {
             Ok(summary) => Ok(summary),
-            Err(_) => {
-                let item = self.load_item(item_id).await?;
-                Ok(PlaidSyncSummary {
-                    item_id: item_id.to_string(),
-                    transactions_update_status: item
-                        .transactions_update_status
-                        .unwrap_or_else(|| "NOT_READY".into()),
-                    ..Default::default()
-                })
+            Err(err) => {
+                let summary = self.failed_sync_summary(item_id, &err).await;
+                tracing::warn!(
+                    item_id = %item_id,
+                    error_code = ?summary.error_code,
+                    error_message = ?summary.error_message,
+                    "Plaid initial sync after account mapping failed"
+                );
+                Ok(summary)
             }
         }
     }
@@ -1613,6 +1613,44 @@ impl PlaidService {
         })
     }
 
+    async fn failed_sync_summary(&self, item_id: &str, err: &PlaidError) -> PlaidSyncSummary {
+        let (status, last_code, last_msg, env_str) = match self.load_item(item_id).await {
+            Ok(item) => (
+                item.transactions_update_status
+                    .unwrap_or_else(|| "NOT_READY".into()),
+                item.last_error_code,
+                item.last_error_message,
+                Some(item.environment),
+            ),
+            Err(_) => ("NOT_READY".to_string(), None, None, None),
+        };
+        let error_code = last_code.or_else(|| err.api_error_code().map(str::to_string));
+        let raw_message = last_msg
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| err.to_string());
+        let mut secret_values: Vec<String> = Vec::new();
+        if let Some(env) = env_str
+            .as_deref()
+            .and_then(|s| PlaidEnvironment::parse(s).ok())
+        {
+            if let Ok(Some(token)) = self.secrets.get_secret(&access_token_key(env, item_id)) {
+                secret_values.push(token);
+            }
+            if let Ok(Some(secret)) = self.secrets.get_secret(&client_secret_key(env)) {
+                secret_values.push(secret);
+            }
+        }
+        let refs: Vec<&str> = secret_values.iter().map(String::as_str).collect();
+        let error_message = sanitize_display_message(&raw_message, &refs);
+        PlaidSyncSummary {
+            item_id: item_id.to_string(),
+            transactions_update_status: status,
+            error_code,
+            error_message: Some(error_message),
+            ..Default::default()
+        }
+    }
+
     pub async fn sync_now(
         &self,
         item_id: Option<&str>,
@@ -1629,16 +1667,15 @@ impl PlaidService {
                 for it in items {
                     match self.sync_item(&it.item_id).await {
                         Ok(s) => out.push(s),
-                        Err(_) => {
-                            if let Ok(cur) = self.load_item(&it.item_id).await {
-                                out.push(PlaidSyncSummary {
-                                    item_id: it.item_id.clone(),
-                                    transactions_update_status: cur
-                                        .transactions_update_status
-                                        .unwrap_or_else(|| "NOT_READY".into()),
-                                    ..Default::default()
-                                });
-                            }
+                        Err(err) => {
+                            let summary = self.failed_sync_summary(&it.item_id, &err).await;
+                            tracing::warn!(
+                                item_id = %it.item_id,
+                                error_code = ?summary.error_code,
+                                error_message = ?summary.error_message,
+                                "Plaid batch sync item failed"
+                            );
+                            out.push(summary);
                         }
                     }
                     if self.runtime.inter_item_delay_ms > 0 {
@@ -2212,16 +2249,15 @@ impl PlaidService {
             }
             match self.sync_item(&it.item_id).await {
                 Ok(s) => out.push(s),
-                Err(_) => {
-                    if let Ok(cur) = self.load_item(&it.item_id).await {
-                        out.push(PlaidSyncSummary {
-                            item_id: it.item_id.clone(),
-                            transactions_update_status: cur
-                                .transactions_update_status
-                                .unwrap_or_else(|| "NOT_READY".into()),
-                            ..Default::default()
-                        });
-                    }
+                Err(err) => {
+                    let summary = self.failed_sync_summary(&it.item_id, &err).await;
+                    tracing::warn!(
+                        item_id = %it.item_id,
+                        error_code = ?summary.error_code,
+                        error_message = ?summary.error_message,
+                        "Plaid scheduled sync item failed"
+                    );
+                    out.push(summary);
                 }
             }
             if self.runtime.inter_item_delay_ms > 0 {

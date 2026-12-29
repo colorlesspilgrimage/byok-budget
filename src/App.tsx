@@ -328,7 +328,22 @@ export function App({ ipc = getDefaultIpc() }: { ipc?: IpcBridge }) {
         try {
           const summaries = await ipc.plaidSyncNow(null);
           bumpData();
-          setActionNotice(`Plaid sync finished for ${summaries.length} item(s); AI categorization is running automatically.`);
+          const failed = summaries.filter((s) => Boolean(s.errorMessage || s.errorCode));
+          if (failed.length > 0) {
+            const added = summaries.reduce((s, x) => s + x.addedCount, 0);
+            const updated = summaries.reduce((s, x) => s + x.modifiedCount, 0);
+            const details = failed
+              .map((s) => `${s.itemId}: ${s.errorMessage ?? 'Unknown sync error'}${s.errorCode ? ` (${s.errorCode})` : ''}`)
+              .join('; ');
+            const succeededCount = summaries.length - failed.length;
+            const partial =
+              succeededCount > 0
+                ? ` ${succeededCount} other item(s) synced successfully (${added} added, ${updated} modified).`
+                : '';
+            setActionNotice(`Plaid sync failed for ${failed.length} item(s): ${details}.${partial}`);
+          } else {
+            setActionNotice(`Plaid sync finished for ${summaries.length} item(s); AI categorization is running automatically.`);
+          }
         } catch (err) {
           setActionNotice(`Plaid sync could not run: ${formatIpcError(err)}`);
         }
