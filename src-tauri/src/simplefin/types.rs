@@ -289,3 +289,103 @@ impl AccountSet {
         self.connections.iter().find(|c| c.conn_id == conn_id)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mapping_decision_deserializes_from_camel_case_ipc_json() {
+        let json = r#"{
+            "simplefinAccountId": "act-1",
+            "action": "link_existing",
+            "localAccountId": "acc-1",
+            "accountType": "checking",
+            "trackingMode": "budget"
+        }"#;
+        let d: SimplefinMappingDecision = serde_json::from_str(json).unwrap();
+        assert_eq!(d.simplefin_account_id, "act-1");
+        assert_eq!(d.action, "link_existing");
+        assert_eq!(d.local_account_id.as_deref(), Some("acc-1"));
+        assert_eq!(d.account_type.as_deref(), Some("checking"));
+        assert_eq!(d.tracking_mode.as_deref(), Some("budget"));
+    }
+
+    #[test]
+    fn mapping_decision_optional_fields_default_when_omitted_or_null() {
+        let minimal: SimplefinMappingDecision =
+            serde_json::from_str(r#"{"simplefinAccountId": "act-2", "action": "ignore"}"#).unwrap();
+        assert!(minimal.local_account_id.is_none());
+        assert!(minimal.account_type.is_none());
+        assert!(minimal.tracking_mode.is_none());
+
+        let nulls: SimplefinMappingDecision = serde_json::from_str(
+            r#"{
+                "simplefinAccountId": "act-3",
+                "action": "create_new",
+                "localAccountId": null,
+                "accountType": "savings",
+                "trackingMode": null
+            }"#,
+        )
+        .unwrap();
+        assert!(nulls.local_account_id.is_none());
+        assert_eq!(nulls.account_type.as_deref(), Some("savings"));
+        assert!(nulls.tracking_mode.is_none());
+    }
+
+    #[test]
+    fn config_patch_deserializes_camel_case_with_partial_fields() {
+        let patch: SimplefinConfigPatch =
+            serde_json::from_str(r#"{"historyDays": 30, "autoSyncEnabled": false}"#).unwrap();
+        assert_eq!(patch.history_days, Some(30));
+        assert_eq!(patch.include_pending, None);
+        assert_eq!(patch.auto_sync_enabled, Some(false));
+        assert_eq!(patch.sync_interval_minutes, None);
+
+        let empty: SimplefinConfigPatch = serde_json::from_str("{}").unwrap();
+        assert!(empty.history_days.is_none());
+        assert!(empty.include_pending.is_none());
+        assert!(empty.auto_sync_enabled.is_none());
+        assert!(empty.sync_interval_minutes.is_none());
+    }
+
+    #[test]
+    fn view_structs_serialize_camel_case() {
+        let config = SimplefinConfigView {
+            history_days: 90,
+            include_pending: false,
+            auto_sync_enabled: true,
+            sync_interval_minutes: 1440,
+        };
+        let v = serde_json::to_value(&config).unwrap();
+        assert_eq!(v["historyDays"], 90);
+        assert_eq!(v["includePending"], false);
+        assert_eq!(v["autoSyncEnabled"], true);
+        assert_eq!(v["syncIntervalMinutes"], 1440);
+
+        let mapping = SimplefinAccountMappingRow {
+            simplefin_account_id: "act-1".into(),
+            name: Some("Checking".into()),
+            institution_name: Some("Bank".into()),
+            currency: Some("USD".into()),
+            balance_minor: Some(100),
+            available_balance_minor: Some(100),
+            tracking_mode: "budget".into(),
+            linked_local_account_id: None,
+            local_balance_minor: None,
+            suggested_action: "create_new".into(),
+            suggested_local_account_id: None,
+            suggested_account_type: "checking".into(),
+            suggested_tracking_mode: "budget".into(),
+            duplicate_warning: false,
+        };
+        let v = serde_json::to_value(&mapping).unwrap();
+        assert_eq!(v["simplefinAccountId"], "act-1");
+        assert_eq!(v["suggestedAction"], "create_new");
+        assert_eq!(v["suggestedLocalAccountId"], Value::Null);
+        assert_eq!(v["suggestedAccountType"], "checking");
+        assert_eq!(v["suggestedTrackingMode"], "budget");
+        assert_eq!(v["duplicateWarning"], false);
+    }
+}

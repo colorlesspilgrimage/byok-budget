@@ -249,6 +249,21 @@ async fn migration_0011_preserves_rows_fks_constraints_and_indexes() -> anyhow::
         .await?;
     assert_eq!(fk_violations, 0);
 
+    // The temporary split backup table must be gone and FK enforcement still on.
+    let backup_tables: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = '_transaction_splits_backup'",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(backup_tables, 0, "temp split backup table must be dropped");
+    let fk_enabled: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(
+        fk_enabled, 1,
+        "foreign_keys must stay enforced after migration"
+    );
+
     // 'simplefin' source accepted; bogus source rejected by CHECK.
     sqlx::query(
         "INSERT INTO transactions (id, budget_id, account_id, posted_date, amount_minor, source, created_at, updated_at) \

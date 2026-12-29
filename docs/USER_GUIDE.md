@@ -549,6 +549,15 @@ Both options call **`/item/remove`** on Plaid on a best-effort basis (still proc
 
 > **Clean exit tip:** before decommissioning an old computer or moving your setup to a new machine, either keep syncing on one machine only or Disconnect Plaid Items cleanly and Quit the app so the old installation does not keep running background syncs with a still-valid keychain token.
 
+### SimpleFIN bank sync (no developer account needed)
+
+If you do not want to create a Plaid developer team, **Banks → SimpleFIN Bank Sync** offers an alternative read-only sync path over the open SimpleFIN protocol:
+
+- Subscribe to [SimpleFIN Bridge](https://beta-bridge.simplefin.org/) yourself, connect your banks there, and generate a **setup token** (single-use).
+- Paste the setup token into the SimpleFIN card and click **`Connect with SimpleFIN`**. Rust claims the token, receives the Access URL, and stores it only in the OS keychain / encrypted vault — never in SQLite or the webview. Use the mapping modal to **link** each SimpleFIN account to an existing local account, **create** a new one, or **ignore** it.
+- Sync runs on a scheduler (default every **24 hours**, minimum **60 minutes**; pending transactions are off by default) or manually with **`Sync`**. The connection card shows `needs_reauth` if the Access URL stops working; paste a fresh setup token to **Reconnect**. **`Disconnect`** offers the same `keep_history` vs. undoable `delete_imported_history` choices as Plaid, but SimpleFIN has no remote-revoke API — revoke in the SimpleFIN Bridge dashboard too.
+- Full details (security model, config defaults, rate limits, limitations): **[SimpleFIN bank sync](SIMPLEFIN.md)**.
+
 ---
 
 ## 8. AI / BYOK setup, privacy & features
