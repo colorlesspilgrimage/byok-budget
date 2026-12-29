@@ -1230,7 +1230,6 @@ export interface PlaidConfigPatch {
   autoSyncEnabled?: boolean | null;
   syncIntervalMinutes?: number | null;
   learnPfcMappings?: boolean | null;
-  autoAiOnSync?: boolean | null;
   usePlaidRecurring?: boolean | null;
 }
 

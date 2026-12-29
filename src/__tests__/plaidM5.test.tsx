@@ -303,6 +303,14 @@ describe('M5 savings goals and recurring bills', () => {
     expect(netflix!.cadence).toBe('monthly');
     expect(netflix!.typicalAmountMinor).toBe(1599);
   });
+
+  it('keeps autoAiOnSync forced on for every config patch', async () => {
+    const ipc = new MockIpc();
+    await configureMockPlaid(ipc);
+    expect((await ipc.plaidGetConfig()).autoAiOnSync).toBe(true);
+    await ipc.plaidSaveConfig({ autoSyncEnabled: false, learnPfcMappings: false, usePlaidRecurring: true });
+    expect((await ipc.plaidGetConfig()).autoAiOnSync).toBe(true);
+  });
 });
 
 describe('M5 UI smoke & navigation', () => {
@@ -325,6 +333,8 @@ describe('M5 UI smoke & navigation', () => {
 
     await user.click(screen.getByRole('button', { name: 'Settings' }));
     expect(await screen.findByLabelText(/Plaid secret \(sandbox\)/i)).toBeInTheDocument();
+    // Core AI is always on: there must be no user-facing toggle for auto AI on sync.
+    expect(screen.queryByLabelText(/AI categorization runs automatically on new Plaid rows/i)).toBeNull();
   });
 
   it('saves secret in Settings clearing input, and connects/maps bank through Banks UI', async () => {

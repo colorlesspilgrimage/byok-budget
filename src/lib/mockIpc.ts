@@ -36,6 +36,9 @@ import type {
   UpsertProviderInput,
 } from '../types';
 import { MockAiService } from './mockAi';
+
+// Count migration files from Vite's module graph keys so SQL is never bundled into the browser mock.
+const MIGRATION_FILE_COUNT = Object.keys(import.meta.glob('../../src-tauri/migrations/*.sql')).length;
 import type { MockAiHost } from './mockAi';
 import type {
   Account,
@@ -467,7 +470,7 @@ export class MockIpc implements IpcBridge, MockAiHost {
       dbPath: '/mock/app-data/byok-budget/budget.db',
       dbReady: true,
       secretBackend: 'keyring',
-      migrationCount: 6,
+      migrationCount: MIGRATION_FILE_COUNT,
       secretVaultLocked: this.vaultLocked,
     };
   }
