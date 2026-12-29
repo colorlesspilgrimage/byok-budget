@@ -3,11 +3,18 @@
 use std::future::Future;
 use std::time::Instant;
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
+use crate::commands::core::CommandError;
+use crate::ledger::now_iso;
+use crate::state::AppState;
+
 use super::gateway::{models_request_url, ProviderRuntime};
-use super::ProbeResult;
+use super::oauth_refresh::ensure_fresh_oauth_token;
+use super::ssrf::validate_llm_base_url_with_options;
+use super::store::{build_gateway_with_explicit_key, get_provider_row, load_settings};
+use super::{api_key_secret_name, AiError, ProbeOptions, ProbeResult};
 
 pub async fn run_models_probe<F, Fut>(
     rt: &ProviderRuntime,
@@ -163,4 +170,106 @@ where
         latency_ms,
         detail,
     }
+}
+
+// ---------------------------------------------------------------------------
+// Test-connection probe (command helper)
+// ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// Probe (explicit user click allowed even when master switch is OFF)
+// ---------------------------------------------------------------------------
+
+pub async fn ai_probe_provider_inner(
+    state: &AppState,
+    provider_id: &str,
+    model: Option<String>,
+    opts: Option<ProbeOptions>,
+) -> Result<ProbeResult, CommandError> {
+    let pool = state.db.pool();
+    let row = get_provider_row(pool, provider_id)
+        .await?
+        .ok_or_else(|| AiError::Config("provider not found".into()))?;
+    let opts = opts.unwrap_or_default();
+    let probe_model = model
+        .filter(|m| !m.trim().is_empty())
+        .or_else(|| {
+            row.capabilities_json
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                .and_then(|v| {
+                    v.get("probeModel")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
+        })
+        .filter(|m| {
+            !(crate::ai::codex_responses::is_codex_oauth(&row.kind, &row.auth_mode)
+                && m == "gpt-4o-mini")
+        })
+        .unwrap_or_else(|| {
+            if crate::ai::codex_responses::is_codex_oauth(&row.kind, &row.auth_mode) {
+                crate::ai::codex_responses::CODEX_DEFAULT_MODEL.to_string()
+            } else {
+                match row.kind.as_str() {
+                    "openai" => "gpt-4o-mini".to_string(),
+                    "anthropic" => "claude-3-5-haiku-latest".to_string(),
+                    _ => "llama3.1".to_string(),
+                }
+            }
+        });
+
+    let settings = load_settings(pool).await?;
+    let endpoint = validate_llm_base_url_with_options(
+        &row.base_url,
+        row.allow_private_network != 0,
+        settings.local_only_mode,
+    )
+    .await?;
+
+    if opts
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .is_none()
+    {
+        // Probe with the current stored credential (refreshing linked OAuth token first if near expiry).
+        ensure_fresh_oauth_token(pool, state.secrets.store(), &row, false).await?;
+    }
+    let stored_key = state
+        .secrets
+        .store()
+        .get_secret(&api_key_secret_name(provider_id))?
+        .filter(|k| !k.is_empty());
+    let api_key = opts
+        .api_key
+        .clone()
+        .filter(|k| !k.is_empty())
+        .or(stored_key);
+
+    // For probe without master switch, construct gateway directly (bypass master switch intentionally).
+    let built =
+        build_gateway_with_explicit_key(&row, &probe_model, endpoint.clone(), api_key, pool)?;
+    let result = built.gateway.probe(opts).await?;
+    let mut caps = row
+        .capabilities_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .filter(|v| v.is_object())
+        .unwrap_or_else(|| json!({}));
+    caps["reachable"] = json!(result.reachable);
+    caps["supportsStructuredOutput"] = json!(result.supports_structured_output);
+    caps["supportsTools"] = json!(result.supports_tools);
+    caps["supportsVision"] = json!(result.supports_vision);
+    caps["probeModel"] = json!(probe_model);
+    caps["modelsFound"] = json!(result.models_found.iter().take(200).collect::<Vec<_>>());
+    sqlx::query("UPDATE ai_providers SET capabilities_json = ?1, probed_at = ?2, updated_at = ?3 WHERE id = ?4")
+        .bind(caps.to_string())
+        .bind(now_iso())
+        .bind(now_iso())
+        .bind(provider_id)
+        .execute(pool)
+        .await?;
+    Ok(result)
 }

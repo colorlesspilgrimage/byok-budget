@@ -185,39 +185,81 @@ pub fn tool_specs() -> Vec<ToolSpec> {
     ]
 }
 
+pub struct ToolMeta {
+    pub name: &'static str,
+    pub label: &'static str,
+    pub allowed: bool,
+    pub proposal: bool,
+}
+
+/// Single source of truth for tool names, UI labels, allowlist membership and proposal flags.
+/// `tool_specs()` schemas and `execute_tool` dispatch must stay in sync with this table (covered by
+/// the unit test at the bottom of this file).
+pub const TOOL_META: &[ToolMeta] = &[
+    ToolMeta {
+        name: "get_budget_summary",
+        label: "Reading budget summary",
+        allowed: true,
+        proposal: false,
+    },
+    ToolMeta {
+        name: "get_category_spending",
+        label: "Analyzing category spending",
+        allowed: true,
+        proposal: false,
+    },
+    ToolMeta {
+        name: "search_transactions",
+        label: "Searching transactions",
+        allowed: true,
+        proposal: false,
+    },
+    ToolMeta {
+        name: "get_savings_goals",
+        label: "Reviewing savings goals",
+        allowed: true,
+        proposal: false,
+    },
+    ToolMeta {
+        name: "get_upcoming_bills",
+        label: "Finding upcoming bills",
+        allowed: true,
+        proposal: false,
+    },
+    ToolMeta {
+        name: "simulate_budget_change",
+        label: "Simulating budget change",
+        allowed: true,
+        proposal: false,
+    },
+    ToolMeta {
+        name: "propose_recategorization",
+        label: "Drafting recategorization proposal",
+        allowed: true,
+        proposal: true,
+    },
+    ToolMeta {
+        name: "propose_budget_allocation",
+        label: "Drafting allocation proposal",
+        allowed: true,
+        proposal: true,
+    },
+];
+
+fn tool_meta(name: &str) -> Option<&'static ToolMeta> {
+    TOOL_META.iter().find(|m| m.name == name)
+}
+
 pub fn is_allowed_tool_name(name: &str) -> bool {
-    matches!(
-        name,
-        "get_budget_summary"
-            | "get_category_spending"
-            | "search_transactions"
-            | "get_savings_goals"
-            | "get_upcoming_bills"
-            | "simulate_budget_change"
-            | "propose_recategorization"
-            | "propose_budget_allocation"
-    )
+    tool_meta(name).is_some_and(|m| m.allowed)
 }
 
 pub fn is_proposal_tool(name: &str) -> bool {
-    matches!(
-        name,
-        "propose_recategorization" | "propose_budget_allocation"
-    )
+    tool_meta(name).is_some_and(|m| m.proposal)
 }
 
 pub fn tool_label(name: &str) -> &'static str {
-    match name {
-        "get_budget_summary" => "Reading budget summary",
-        "get_category_spending" => "Analyzing category spending",
-        "search_transactions" => "Searching transactions",
-        "get_savings_goals" => "Reviewing savings goals",
-        "get_upcoming_bills" => "Finding upcoming bills",
-        "simulate_budget_change" => "Simulating budget change",
-        "propose_recategorization" => "Drafting recategorization proposal",
-        "propose_budget_allocation" => "Drafting allocation proposal",
-        _ => "Tool",
-    }
+    tool_meta(name).map(|m| m.label).unwrap_or("Tool")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1354,4 +1396,40 @@ async fn tool_savings_goals(ctx: &ToolContext<'_>, args: &Value) -> Result<ToolO
         summary: format!("Loaded {} savings goal(s)", goals.len()),
         created_proposal: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_meta_and_tool_specs_names_match_exactly() {
+        let specs = tool_specs();
+        assert_eq!(specs.len(), TOOL_META.len());
+        for spec in &specs {
+            assert!(
+                TOOL_META.iter().any(|m| m.name == spec.name),
+                "tool_specs name {} missing from TOOL_META",
+                spec.name
+            );
+        }
+        for meta in TOOL_META {
+            assert!(
+                specs.iter().any(|s| s.name == meta.name),
+                "TOOL_META name {} missing from tool_specs",
+                meta.name
+            );
+        }
+        // Every registered tool is on the allowlist; only proposal tools carry the proposal flag.
+        for meta in TOOL_META {
+            assert!(is_allowed_tool_name(meta.name));
+            assert_eq!(
+                is_proposal_tool(meta.name),
+                meta.name.starts_with("propose_")
+            );
+            assert!(!tool_label(meta.name).is_empty());
+        }
+        assert!(!is_allowed_tool_name("unknown_tool"));
+        assert_eq!(tool_label("unknown_tool"), "Tool");
+    }
 }

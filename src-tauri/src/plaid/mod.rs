@@ -16,7 +16,7 @@ pub use client::{
     PlaidApi, PlaidClient, PlaidClientFactory, PlaidCredentials, StorePlaidCredentials,
 };
 pub use error::{PlaidApiError, PlaidError};
-pub use service::{PlaidRuntime, PlaidService};
+pub use service::{learn_pfc_from_transaction_tx, row_status_finished, PlaidRuntime, PlaidService};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

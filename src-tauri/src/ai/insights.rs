@@ -10,8 +10,10 @@ use sqlx::{FromRow, SqlitePool};
 
 use crate::ai::recurring::detect_recurring_bills;
 use crate::budget::engine::get_budget_month;
+use crate::commands::core::CommandError;
 use crate::ledger::goals::compute_goal_views;
 use crate::ledger::{now_iso, validate_ym};
+use crate::state::AppState;
 
 use super::AiError;
 
@@ -322,4 +324,16 @@ mod tests {
         assert_eq!(shift_month_minus3("2026-01"), "2025-10");
         assert_eq!(shift_month_minus3("2026-06"), "2026-03");
     }
+}
+
+// ---------------------------------------------------------------------------
+// Command helper
+// ---------------------------------------------------------------------------
+
+pub async fn ai_proactive_insights_inner(
+    state: &AppState,
+    budget_id: &str,
+    month: Option<&str>,
+) -> Result<Vec<ProactiveInsight>, CommandError> {
+    Ok(compute_proactive_insights(state.db.pool(), budget_id, month).await?)
 }

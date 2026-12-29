@@ -10,10 +10,18 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 
+use crate::commands::core::CommandError;
+use crate::ledger::now_iso;
 use crate::secrets::{SecretError, SecretStore};
+use crate::state::AppState;
 
-use super::store::{get_provider_row, list_provider_rows, load_settings, AiProviderRow};
-use super::{api_key_secret_name, AiError};
+use super::oauth_refresh::{ensure_fresh_oauth_token, is_expiring_soon};
+use super::probe::ai_probe_provider_inner;
+use super::store::{
+    ai_save_api_key_inner, get_provider_row, list_provider_rows, load_settings, update_settings,
+    AiProviderRow, AiSettingsPatch, ApiKeyStatus, ROUTING_TASKS,
+};
+use super::{api_key_secret_name, oauth_refresh_token_secret_name, AiError, ProbeOptions};
 
 pub const AI_ACTIVATION_SETTING_KEY: &str = "ai_activation";
 
@@ -589,4 +597,344 @@ mod tests {
             "eyJhbGciOi..."
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// Readiness, activation, subscription import & browser OAuth command helpers
+// ---------------------------------------------------------------------------
+
+pub async fn ai_get_readiness_inner(state: &AppState) -> Result<AiReadiness, CommandError> {
+    let pool = state.db.pool();
+    let secrets = state.secrets.store();
+    let r = compute_ai_readiness(pool, secrets).await?;
+    if let Some(pid) = r.provider_id.clone() {
+        if let Some(row) = get_provider_row(pool, &pid).await? {
+            if row.oauth_refresh_error.is_none()
+                && matches!(
+                    ensure_fresh_oauth_token(pool, secrets, &row, false).await,
+                    Ok(Some(_))
+                )
+            {
+                return Ok(compute_ai_readiness(pool, secrets).await?);
+            }
+        }
+    }
+    Ok(r)
+}
+
+pub async fn ai_activate_provider_inner(
+    state: &AppState,
+    provider_id: &str,
+    model: Option<String>,
+    api_key: Option<String>,
+) -> Result<AiReadiness, CommandError> {
+    let pool = state.db.pool();
+    let row = get_provider_row(pool, provider_id)
+        .await?
+        .ok_or_else(|| AiError::Config("provider not found".into()))?;
+
+    if let Some(k) = api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+        ai_save_api_key_inner(state, provider_id, k).await?;
+    }
+
+    let stored = state
+        .secrets
+        .store()
+        .get_secret(&api_key_secret_name(provider_id))?
+        .filter(|k| !k.trim().is_empty())
+        .ok_or_else(|| {
+            AiError::Auth("Enter an API key or subscription token before activating".into())
+        })?;
+
+    let model = model
+        .filter(|m| !m.trim().is_empty())
+        .map(|m| m.trim().to_string())
+        .filter(|m| {
+            !(crate::ai::codex_responses::is_codex_oauth(&row.kind, &row.auth_mode)
+                && m == "gpt-4o-mini")
+        })
+        .unwrap_or_else(|| provider_default_model(&row));
+
+    // Live verification: probe /models plus a tiny structured-output inference ping.
+    let probe = ai_probe_provider_inner(
+        state,
+        provider_id,
+        Some(model.clone()),
+        Some(ProbeOptions {
+            run_inference_test: true,
+            api_key: None,
+        }),
+    )
+    .await?;
+
+    if !probe.reachable {
+        return Err(if probe.detail.contains("Authentication failed") {
+            AiError::Auth(probe.detail).into()
+        } else {
+            AiError::Network(probe.detail).into()
+        });
+    }
+    if !probe.supports_structured_output {
+        return Err(AiError::Config(format!(
+            "Provider connected, but the structured-output capability test failed: {}",
+            probe.detail
+        ))
+        .into());
+    }
+
+    update_settings(
+        pool,
+        AiSettingsPatch {
+            enabled: Some(true),
+            categorize_enabled: Some(true),
+            default_provider_id: Some(Some(provider_id.to_string())),
+            default_model: Some(Some(model.clone())),
+            ..Default::default()
+        },
+    )
+    .await?;
+
+    // Route every built-in AI task to the verified provider/model by default.
+    for task in ROUTING_TASKS {
+        sqlx::query(
+            "INSERT INTO ai_routing (task, provider_id, model, updated_at) VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT(task) DO UPDATE SET provider_id = excluded.provider_id, model = excluded.model, updated_at = excluded.updated_at",
+        )
+        .bind(task)
+        .bind(provider_id)
+        .bind(&model)
+        .bind(now_iso())
+        .execute(pool)
+        .await?;
+    }
+
+    sqlx::query("UPDATE plaid_settings SET auto_ai_on_sync = 1, updated_at = ?1 WHERE id = 1")
+        .bind(now_iso())
+        .execute(pool)
+        .await?;
+
+    // Re-read the secret AFTER probing because the probe may have refreshed a near-expiry OAuth token.
+    let current_secret = state
+        .secrets
+        .store()
+        .get_secret(&api_key_secret_name(provider_id))?
+        .filter(|k| !k.trim().is_empty())
+        .unwrap_or(stored);
+    sqlx::query(
+        "UPDATE ai_providers SET oauth_refresh_error = NULL, updated_at = ?1 WHERE id = ?2",
+    )
+    .bind(now_iso())
+    .bind(provider_id)
+    .execute(pool)
+    .await?;
+    write_activation_record(
+        pool,
+        &ActivationRecord {
+            provider_id: provider_id.to_string(),
+            model,
+            credential_sha256: credential_sha256(&current_secret),
+            verified_at: now_iso(),
+        },
+    )
+    .await?;
+
+    state.jobs.wake();
+    ai_get_readiness_inner(state).await
+}
+
+/// Browser OAuth login orchestration decoupled from window creation so tests can drive the callback
+/// through a mock `obtain_code` without opening a GUI window.
+pub async fn ai_browser_oauth_login_with_inner<F, Fut>(
+    state: &AppState,
+    source: &str,
+    provider_id: &str,
+    token_url_override: Option<&str>,
+    obtain_code: F,
+) -> Result<ApiKeyStatus, CommandError>
+where
+    F: FnOnce(crate::ai::oauth_browser::BrowserOauthPlan) -> Fut,
+    Fut: std::future::Future<Output = Result<String, AiError>>,
+{
+    let row = get_provider_row(state.db.pool(), provider_id)
+        .await?
+        .ok_or_else(|| AiError::Config("provider not found".into()))?;
+    match source {
+        "claude_code" if row.kind == "anthropic" => {}
+        "codex_cli" if row.kind == "openai" => {}
+        "claude_code" => {
+            return Err(AiError::Config(
+                "Claude browser sign-in requires an Anthropic provider".to_string(),
+            )
+            .into());
+        }
+        "codex_cli" => {
+            return Err(AiError::Config(
+                "ChatGPT browser sign-in requires an OpenAI provider".to_string(),
+            )
+            .into());
+        }
+        other => {
+            return Err(
+                AiError::Config(format!("unsupported browser OAuth source '{other}'")).into(),
+            );
+        }
+    }
+
+    let plan = crate::ai::oauth_browser::create_browser_oauth_plan(source)?;
+    let code = obtain_code(plan.clone()).await?;
+    let token_url = token_url_override.unwrap_or(plan.token_url);
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| AiError::Network(format!("HTTP client init failed: {e}")))?;
+    let creds = crate::ai::oauth_browser::exchange_authorization_code(
+        &client,
+        token_url,
+        source,
+        &code,
+        &plan.redirect_uri,
+        &plan.verifier,
+        &plan.state,
+    )
+    .await?;
+
+    import_subscription_credentials_with_overrides_inner(
+        state,
+        source,
+        provider_id,
+        creds,
+        token_url_override,
+    )
+    .await
+}
+
+pub async fn ai_import_local_subscription_inner(
+    state: &AppState,
+    source: &str,
+    provider_id: &str,
+) -> Result<ApiKeyStatus, CommandError> {
+    let source_owned = source.to_string();
+    let creds =
+        tokio::task::spawn_blocking(move || read_local_subscription_credentials(&source_owned))
+            .await
+            .map_err(|e| AiError::Config(format!("subscription import task failed: {e}")))??;
+    import_subscription_credentials_with_overrides_inner(state, source, provider_id, creds, None)
+        .await
+}
+
+async fn row_base_is_openai_api(
+    pool: &sqlx::SqlitePool,
+    provider_id: &str,
+) -> Result<bool, sqlx::Error> {
+    let b: Option<String> = sqlx::query_scalar("SELECT base_url FROM ai_providers WHERE id = ?1")
+        .bind(provider_id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(b.as_deref() == Some("https://api.openai.com/v1"))
+}
+
+pub async fn import_subscription_credentials_inner(
+    state: &AppState,
+    source: &str,
+    provider_id: &str,
+    creds: crate::ai::activation::CliSubscriptionCredentials,
+) -> Result<ApiKeyStatus, CommandError> {
+    import_subscription_credentials_with_overrides_inner(state, source, provider_id, creds, None)
+        .await
+}
+
+/// Store parsed CLI OAuth credentials (access + refresh tokens) in the secret store and link
+/// auto-refresh metadata on the provider row. The raw tokens never enter the webview.
+pub async fn import_subscription_credentials_with_overrides_inner(
+    state: &AppState,
+    source: &str,
+    provider_id: &str,
+    creds: crate::ai::activation::CliSubscriptionCredentials,
+    token_url_override: Option<&str>,
+) -> Result<ApiKeyStatus, CommandError> {
+    let pool = state.db.pool();
+    let _row = get_provider_row(pool, provider_id)
+        .await?
+        .ok_or_else(|| AiError::Config("provider not found".into()))?;
+    let expires_iso = creds
+        .expires_at_ms
+        .and_then(chrono::DateTime::from_timestamp_millis)
+        .map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+    let has_refresh = creds
+        .refresh_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some();
+
+    if is_expiring_soon(expires_iso.as_deref(), 300) && !has_refresh {
+        return Err(AiError::Auth(
+            "Subscription access token is expired (or expires in under 5 minutes) and no refresh token is present — sign in to the CLI again to refresh it".into(),
+        )
+        .into());
+    }
+
+    // Save access token via the standard path (clears any previous refresh-token linkage), then
+    // attach the new refresh token and OAuth metadata directly in Rust.
+    ai_save_api_key_inner(state, provider_id, &creds.access_token).await?;
+
+    let now = now_iso();
+    if let Some(rt) = creds
+        .refresh_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        state
+            .secrets
+            .store()
+            .set_secret(&oauth_refresh_token_secret_name(provider_id), rt)?;
+    }
+
+    // Point Codex subscription providers at ChatGPT's Codex backend unless a custom non-OpenAI base URL is set.
+    if source == "codex_cli"
+        && (row_base_is_openai_api(pool, provider_id).await?
+            || _row.base_url.contains("chatgpt.com"))
+    {
+        sqlx::query("UPDATE ai_providers SET base_url = ?1 WHERE id = ?2")
+            .bind(crate::ai::codex_responses::CODEX_DEFAULT_BASE_URL)
+            .bind(provider_id)
+            .execute(pool)
+            .await?;
+    }
+
+    sqlx::query(
+        "UPDATE ai_providers SET auth_mode = 'oauth', oauth_source = ?1, oauth_expires_at = ?2, oauth_refresh_error = NULL, oauth_account_id = ?3, updated_at = ?4 WHERE id = ?5",
+    )
+    .bind(source)
+    .bind(&expires_iso)
+    .bind(&creds.account_id)
+    .bind(&now)
+    .bind(provider_id)
+    .execute(pool)
+    .await?;
+
+    // If the imported access token is already expired or expiring soon, exchange the refresh token
+    // immediately so the subsequent activation probe uses a live access token.
+    if has_refresh && is_expiring_soon(expires_iso.as_deref(), 300) {
+        if let Some(row) = get_provider_row(pool, provider_id).await? {
+            crate::ai::oauth_refresh::ensure_fresh_oauth_token_with_overrides(
+                pool,
+                state.secrets.store(),
+                &row,
+                false,
+                token_url_override,
+                None,
+            )
+            .await?;
+        }
+    }
+
+    let row = get_provider_row(pool, provider_id)
+        .await?
+        .ok_or_else(|| AiError::Config("provider not found".into()))?;
+    Ok(ApiKeyStatus {
+        has_key: true,
+        key_last4: row.key_last4,
+    })
 }

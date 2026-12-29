@@ -903,67 +903,16 @@ impl SimplefinService {
         let mut deleted_count = 0i64;
         let mut undo_batch_id: Option<String> = None;
         if mode == "delete_imported_history" {
-            let mut recs: std::collections::BTreeMap<String, Recorder> =
-                std::collections::BTreeMap::new();
-            for (lid, budget) in &local_budgets {
-                let tx_ids: Vec<String> = sqlx::query_scalar(
-                    "SELECT id FROM transactions WHERE account_id = ?1 AND source = 'simplefin'",
-                )
-                .bind(lid)
-                .fetch_all(&mut *tx)
-                .await?;
-                if tx_ids.is_empty() {
-                    continue;
-                }
-                deleted_count += tx_ids.len() as i64;
-                let rec = recs.entry(budget.clone()).or_default();
-                let split_rows = crate::db::undo::fetch_splits_for_txns(&mut tx, &tx_ids).await?;
-                if !split_rows.is_empty() {
-                    rec.ops.push(crate::db::undo::InverseOp::DeleteRows {
-                        table: crate::db::undo::TableName::TransactionSplits,
-                        rows: split_rows,
-                    });
-                }
-                let mut txn_rows = Vec::with_capacity(tx_ids.len());
-                for tid in &tx_ids {
-                    if let Some(r) = crate::db::undo::fetch_row_by_pk(
-                        &mut tx,
-                        crate::db::undo::TableName::Transactions,
-                        &serde_json::json!({ "id": tid }),
-                    )
-                    .await?
-                    {
-                        txn_rows.push(r);
-                    }
-                }
-                rec.ops.push(crate::db::undo::InverseOp::DeleteRows {
-                    table: crate::db::undo::TableName::Transactions,
-                    rows: txn_rows,
-                });
-                sqlx::query(
-                    "DELETE FROM transactions WHERE account_id = ?1 AND source = 'simplefin'",
-                )
-                .bind(lid)
-                .execute(&mut *tx)
-                .await?;
-            }
-            for (bid, rec) in recs {
-                if rec.ops.is_empty() {
-                    continue;
-                }
-                let cb = crate::db::undo::insert_change_batch(
-                    &mut tx,
-                    &bid,
-                    "Disconnect SimpleFIN and delete imported transactions",
-                    "import",
-                    rec,
-                    true,
-                )
-                .await?;
-                if undo_batch_id.is_none() {
-                    undo_batch_id = cb.map(|c| c.id);
-                }
-            }
+            let (deleted, batch_id) = crate::connectors::disconnect::delete_source_history_tx(
+                &mut tx,
+                &local_budgets,
+                "simplefin",
+                "Disconnect SimpleFIN and delete imported transactions",
+                "import",
+            )
+            .await?;
+            deleted_count = deleted;
+            undo_batch_id = batch_id;
         }
         sqlx::query("DELETE FROM simplefin_connections WHERE connection_id = ?1")
             .bind(connection_id)

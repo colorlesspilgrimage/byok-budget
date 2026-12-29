@@ -1,3 +1,6 @@
+// Convention: `*_inner` functions are the single CommandError-normalizing seam and the
+// integration-test entry points; the `#[tauri::command]` wrappers only forward to them.
+
 use std::collections::HashSet;
 
 use serde::Serialize;

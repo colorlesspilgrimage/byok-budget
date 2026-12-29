@@ -7,6 +7,9 @@ use serde_json::Number;
 use sqlx::Row;
 
 use crate::connectors::http::sanitize_display_message;
+use crate::connectors::sync::{
+    edited_set, find_manual_duplicate_tx, ConnectionTable, InFlightGuard,
+};
 use crate::ledger::payees::upsert_payee_tx;
 use crate::ledger::{is_cash_account_type, new_id, now_iso};
 use crate::rules::service::ImportCategorizer;
@@ -18,31 +21,12 @@ use super::types::{PlaidSyncSummary, PlaidTransaction, TransactionsSyncResponse}
 
 const MAX_PAGES_PER_SYNC: usize = 200;
 
-struct SyncLockGuard {
-    inflight: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
-    item_id: String,
-}
-
-impl Drop for SyncLockGuard {
-    fn drop(&mut self) {
-        if let Ok(mut set) = self.inflight.lock() {
-            set.remove(&self.item_id);
-        }
-    }
-}
-
 pub fn plaid_amount_to_minor(num: &Number) -> Option<i64> {
     let dec = Decimal::from_str(&num.to_string()).ok()?;
     crate::ledger::decimal_cents_rounded(dec).map(|v| -v)
 }
 
-#[derive(Clone)]
-struct LocalAccountInfo {
-    id: String,
-    budget_id: String,
-    account_type: String,
-    currency_code: String,
-}
+pub type LocalAccountInfo = crate::connectors::sync::LocalAccountInfo;
 
 #[derive(Default)]
 struct SyncApplyStats {
@@ -60,20 +44,7 @@ impl PlaidService {
     pub async fn sync_item(&self, item_id: &str) -> Result<PlaidSyncSummary, PlaidError> {
         let started = Instant::now();
         // Per-item concurrency lock (re-entrancy returns already_in_progress without blocking).
-        let inserted = {
-            let mut set = self
-                .runtime
-                .inflight_syncs
-                .lock()
-                .map_err(|_| PlaidError::InvalidInput("sync lock poisoned".into()))?;
-            if set.contains(item_id) {
-                false
-            } else {
-                set.insert(item_id.to_string());
-                true
-            }
-        };
-        if !inserted {
+        let Some(_guard) = InFlightGuard::try_acquire(&self.runtime.inflight_syncs, item_id) else {
             return Ok(PlaidSyncSummary {
                 item_id: item_id.to_string(),
                 already_in_progress: true,
@@ -81,10 +52,6 @@ impl PlaidService {
                 error_message: None,
                 ..Default::default()
             });
-        }
-        let _guard = SyncLockGuard {
-            inflight: self.runtime.inflight_syncs.clone(),
-            item_id: item_id.to_string(),
         };
 
         let item = self.load_item(item_id).await?;
@@ -331,15 +298,13 @@ impl PlaidService {
         code: &Option<String>,
         msg: &str,
     ) -> Result<(), PlaidError> {
-        sqlx::query(
-            "UPDATE plaid_items SET status = 'needs_reauth', last_error_code = ?2, last_error_message = ?3, \
-             last_sync_at = ?4, updated_at = ?4 WHERE item_id = ?1",
+        crate::connectors::sync::mark_connection_reauth(
+            self.pool(),
+            ConnectionTable::PlaidItems,
+            item_id,
+            code.as_deref(),
+            msg,
         )
-        .bind(item_id)
-        .bind(code)
-        .bind(msg)
-        .bind(now_iso())
-        .execute(self.pool())
         .await?;
         Ok(())
     }
@@ -378,16 +343,14 @@ impl PlaidService {
         } else {
             msg
         };
-        sqlx::query(
-            "UPDATE plaid_items SET consecutive_errors = consecutive_errors + 1, \
-             last_error_code = ?2, last_error_message = ?3, last_sync_at = ?4, updated_at = ?4 \
-             WHERE item_id = ?1 AND status != 'needs_reauth'",
+        crate::connectors::sync::record_transient_error(
+            self.pool(),
+            ConnectionTable::PlaidItems,
+            item_id,
+            code.as_deref(),
+            &warn_msg,
+            true,
         )
-        .bind(item_id)
-        .bind(&code)
-        .bind(&warn_msg)
-        .bind(now_iso())
-        .execute(self.pool())
         .await?;
         Ok(())
     }
@@ -591,10 +554,6 @@ async fn apply_page_tx(
     Ok(())
 }
 
-fn edited_set(json: &str) -> Vec<String> {
-    serde_json::from_str::<Vec<String>>(json).unwrap_or_default()
-}
-
 fn payee_display_for(t: &PlaidTransaction) -> String {
     t.merchant_name
         .as_deref()
@@ -700,25 +659,6 @@ async fn resolve_category_tx(
 
     // 3. Unmapped -> None (callers assign built-in Uncategorized category and mark needs_review).
     Ok(None)
-}
-
-async fn find_manual_duplicate_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    account_id: &str,
-    posted_date: &str,
-    amount_minor: i64,
-) -> Result<bool, sqlx::Error> {
-    let found: Option<String> = sqlx::query_scalar(
-        "SELECT id FROM transactions WHERE account_id = ?1 AND source = 'manual' AND is_opening_balance = 0 \
-         AND pending = 0 AND amount_minor = ?2 AND ABS(julianday(posted_date) - julianday(?3)) <= 3 \
-         AND source_deleted_at IS NULL LIMIT 1",
-    )
-    .bind(account_id)
-    .bind(amount_minor)
-    .bind(posted_date)
-    .fetch_optional(&mut **tx)
-    .await?;
-    Ok(found.is_some())
 }
 
 /// Returns true if a new row was inserted (false if merged into existing).

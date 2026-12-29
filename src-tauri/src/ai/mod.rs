@@ -8,6 +8,7 @@ pub mod codex_responses;
 pub mod gateway;
 pub mod insights;
 pub mod oauth_browser;
+pub mod oauth_desktop;
 pub mod oauth_refresh;
 pub mod openai;
 pub mod openai_compat;

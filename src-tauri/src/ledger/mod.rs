@@ -4,6 +4,7 @@ pub mod goals;
 pub mod models;
 pub mod payees;
 pub mod reconcile;
+pub mod service;
 pub mod transactions;
 
 pub use models::*;
