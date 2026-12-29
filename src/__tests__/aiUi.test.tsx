@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { AiReviewPage } from '../components/AiReviewPage';
 import { AiSettingsPage } from '../components/ai/AiSettingsPage';
-import { MockIpc } from '../lib/ipc';
+import { MockIpc } from '../lib/mockIpc';
 import { activateMockAi, openMoreTool } from './testUtils';
 
 async function seedAccountAndTxns(ipc: MockIpc, payees: string[]) {
@@ -54,7 +54,6 @@ describe('AiSettingsPage UI', () => {
     expect(screen.queryByLabelText('Master AI switch')).toBeNull();
     expect(screen.getByText('AI always on')).toBeInTheDocument();
     expect((await ipc.aiGetSettings()).enabled).toBe(true);
-    expect((await ipc.aiGetSettings()).categorizeEnabled).toBe(true);
     await expect(ipc.aiUpdateSettings({ enabled: false })).rejects.toMatchObject({ code: 'validation_error' });
 
     await user.type(screen.getByLabelText('Provider name'), 'OpenAI Main');

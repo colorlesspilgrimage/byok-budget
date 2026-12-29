@@ -204,9 +204,19 @@ describe('TransactionModal splits', () => {
     await screen.findByLabelText('Split category 1');
     await user.click(screen.getByRole('button', { name: 'Split transaction' }));
     await user.selectOptions(screen.getByLabelText('Category'), dineId);
+    const updateSpy = vi.spyOn(ipc, 'updateTransaction');
     await user.click(screen.getByRole('button', { name: 'Save transaction' }));
 
     await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+    expect(updateSpy).toHaveBeenCalledWith(
+      view.id,
+      expect.objectContaining({
+        clearSplits: true,
+        categoryId: dineId,
+        clearCategory: false,
+      }),
+    );
     const after = (await ipc.listTransactions(BID, { includeOpening: false })).items[0];
     expect(after.splits).toHaveLength(0);
     expect(after.categoryId).toBe(dineId);

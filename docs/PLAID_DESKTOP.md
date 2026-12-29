@@ -1,6 +1,11 @@
+---
+status: living
+verified: 2026-12-29
+---
+
 # Plaid Desktop Integration Design
 
-*Status: Implemented in M5 (December 27, 2026). This document began as the design baseline; sections 1–9 describe the design, and section 10 records what shipped, where implementation differs from early design notes, and which items remain pending live Plaid credential verification. See `docs/PLAID_SPIKE.md` for exact live-test steps.*
+*Status: Implemented in M5 (December 27, 2026). This document began as the design baseline; sections 1–9 describe the design, and section 10 records what shipped, where implementation differs from early design notes, and which items remain pending live Plaid credential verification. See `docs/archive/PLAID_SPIKE.md` for exact live-test steps.*
 
 ---
 
@@ -288,8 +293,8 @@ Because a local desktop app has no public webhook URL, it will not receive `SYNC
 - **Frontend:** **Banks & Sync** modal (`BanksPage`, `AccountMappingModal`) and **Goals & Bills** modal (`GoalsBillsPage`) opened from the header / More tools menu, shared `PlaidCredentialsCard` in both Banks and Settings (per-env `client_id` memory, secret input cleared after save, days 30–730, country codes, auto-sync, learn-PFC, **AI categorization on new Plaid rows automatic as a core AI behavior**, Plaid recurring opt-in off by default, Test credentials, Dashboard link). Transactions view has source filter (`plaid` / `manual` / `csv`) and a **Bank** badge on Plaid rows. Full `MockIpc` parity (`mockPlaid.ts`, `mockGoals.ts`).
 
 ### Verified without live credentials
-- Rust: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test` all pass (119 passed, 0 failed, 4 ignored). `src-tauri/tests/plaid_m5.rs` exercises wiremock HTTP flows for auth, retries, Hosted Link, Update Mode, cursor atomicity/mutation restart, category priority, user-edit protection, tombstones + Undo, re-auth/transient/consent states, disconnect modes, and goals/recurring bills.
-- Frontend: `pnpm lint`, `pnpm typecheck`, `pnpm test:run` (96 tests), and `pnpm build` pass.
+- Rust: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test` all pass. `src-tauri/tests/plaid_m5.rs` exercises wiremock HTTP flows for auth, retries, Hosted Link, Update Mode, cursor atomicity/mutation restart, category priority, user-edit protection, tombstones + Undo, re-auth/transient/consent states, disconnect modes, and goals/recurring bills.
+- Frontend: `pnpm lint`, `pnpm typecheck`, `pnpm test:run`, and `pnpm build` pass.
 
 ### Pending live Plaid credentials (NOT verified here)
 - Live Sandbox `/link/token/create` acceptance of exact Hosted Link parameters and browser OAuth flow.
@@ -297,4 +302,4 @@ Because a local desktop app has no public webhook URL, it will not receive `SYNC
 - Live `/sandbox/item/reset_login` → Hosted Link Update Mode round-trip against a real Sandbox Item (the wiremock Update Mode test is verified).
 - Production Trial plan limits, Compliance Center / OAuth gates, and per-plan Force Refresh / recurring enrichment pricing. Re-check in your Plaid Dashboard before entering Production secrets.
 
-Exact live-test instructions are in `docs/PLAID_SPIKE.md` §5.
+Exact live-test instructions are in `docs/archive/PLAID_SPIKE.md` §5.

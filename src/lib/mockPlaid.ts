@@ -43,7 +43,7 @@ interface MockPlaidItemInternal {
   environment: string;
   institutionId: string;
   institutionName: string;
-  status: string;
+  status: PlaidItemView['status'];
   consentExpirationTime: string | null;
   lastSyncAt: string | null;
   lastSuccessfulUpdate: string | null;
@@ -63,7 +63,7 @@ interface MockPlaidItemInternal {
 interface MockLinkSessionInternal {
   sessionId: string;
   kind: 'new' | 'update';
-  status: string;
+  status: PlaidLinkSessionStatus['status'];
   statusMessage: string | null;
   expiresAt: string;
   hostedLinkUrl: string;
@@ -186,7 +186,6 @@ export class MockPlaidService {
       autoSyncEnabled: this.autoSyncEnabled,
       syncIntervalMinutes: this.syncIntervalMinutes,
       learnPfcMappings: this.learnPfcMappings,
-      autoAiOnSync: true,
       usePlaidRecurring: this.usePlaidRecurring,
       configured: Boolean(clientId && hasSecret),
     };

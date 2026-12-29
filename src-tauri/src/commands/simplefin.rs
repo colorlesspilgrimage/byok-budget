@@ -99,7 +99,7 @@ pub async fn simplefin_open_bridge_inner(state: &AppState) -> Result<(), Command
         .simplefin_runtime
         .opener
         .open(SIMPLEFIN_BRIDGE_URL)
-        .map_err(|e| SimplefinError::BrowserOpen(e.to_string()))?;
+        .map_err(SimplefinError::BrowserOpen)?;
     Ok(())
 }
 

@@ -2,7 +2,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
-import { MockIpc } from '../lib/ipc';
+import { MockIpc } from '../lib/mockIpc';
 import { activateMockAi, openMoreTool } from './testUtils';
 
 describe('App budget selector and shell', () => {

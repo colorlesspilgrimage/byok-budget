@@ -1,3 +1,8 @@
+---
+status: historical
+verified: 2026-12-29
+---
+
 # Plaid Hosted Link Spike & Verification Notes
 
 **Status (M5 implementation complete, December 27, 2026):** The M5 Plaid bank sync, recurring bills, and savings goals feature is implemented and verified against recorded HTTP fixtures (`wiremock`) and an in-memory mock IPC bridge. **Live Plaid Sandbox / Production credential verification is still pending** because no Plaid developer `client_id` / `secret` were available in the build environment.

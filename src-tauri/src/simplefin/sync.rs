@@ -4,10 +4,10 @@ use std::time::Instant;
 use chrono::{DateTime, Utc};
 use sqlx::Row;
 
+use crate::connectors::http::sanitize_display_message;
 use crate::ledger::categories::find_uncategorized_category_tx;
 use crate::ledger::payees::upsert_payee_tx;
 use crate::ledger::{decimal_cents_rounded, is_cash_account_type, new_id, now_iso};
-use crate::plaid::error::sanitize_display_message;
 use crate::rules::service::ImportCategorizer;
 use crate::rules::RuleSubject;
 

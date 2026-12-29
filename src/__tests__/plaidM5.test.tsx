@@ -390,12 +390,12 @@ describe('M5 savings goals and recurring bills', () => {
     expect(netflix!.typicalAmountMinor).toBe(1599);
   });
 
-  it('keeps autoAiOnSync forced on for every config patch', async () => {
+  it('does not expose a disable-AI flag on PlaidConfigView', async () => {
     const ipc = new MockIpc();
     await configureMockPlaid(ipc);
-    expect((await ipc.plaidGetConfig()).autoAiOnSync).toBe(true);
+    expect(Object.keys(await ipc.plaidGetConfig())).not.toContain('autoAiOnSync');
     await ipc.plaidSaveConfig({ autoSyncEnabled: false, learnPfcMappings: false, usePlaidRecurring: true });
-    expect((await ipc.plaidGetConfig()).autoAiOnSync).toBe(true);
+    expect(Object.keys(await ipc.plaidGetConfig())).not.toContain('autoAiOnSync');
   });
 });
 

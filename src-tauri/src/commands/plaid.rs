@@ -283,7 +283,11 @@ pub fn open_external_https_url_inner(state: &AppState, url: &str) -> Result<(), 
         )
         .into());
     }
-    state.plaid_runtime.opener.open(url)?;
+    state
+        .plaid_runtime
+        .opener
+        .open(url)
+        .map_err(PlaidError::BrowserOpen)?;
     Ok(())
 }
 

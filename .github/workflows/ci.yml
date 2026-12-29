@@ -14,9 +14,50 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check:
-    name: Frontend & Rust checks (Linux)
+  frontend:
+    name: Frontend checks (Linux)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Release scripts unit tests
+        run: python3 scripts/test_release_scripts.py
+
+      - name: Documentation checks
+        run: |
+          python3 scripts/test_check_docs.py
+          python3 scripts/check_docs.py
+
+      - name: Frontend lint
+        run: pnpm lint
+
+      - name: Frontend typecheck
+        run: pnpm typecheck
+
+      - name: Frontend unit tests
+        run: pnpm test:run
+
+      - name: Frontend production build
+        run: pnpm build
+
+  rust:
+    name: Rust checks (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
     env:
       # Debug test binaries with full DWARF are ~450 MB each (lib.a > 1.4 GB); with 15+
       # integration targets plus incremental caches they exhaust the runner disk and
@@ -40,15 +81,6 @@ jobs:
             libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
             librsvg2-dev libssl-dev libdbus-1-dev patchelf
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-
       - name: Setup Rust stable (rustfmt, clippy)
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -60,24 +92,6 @@ jobs:
           workspaces: src-tauri -> target
           shared-key: linux-check-v2
           cache-on-failure: false
-
-      - name: Install frontend dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Release scripts unit tests
-        run: python3 scripts/test_release_scripts.py
-
-      - name: Frontend lint
-        run: pnpm lint
-
-      - name: Frontend typecheck
-        run: pnpm typecheck
-
-      - name: Frontend unit tests
-        run: pnpm test:run
-
-      - name: Frontend production build
-        run: pnpm build
 
       - name: cargo fmt check
         run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
@@ -91,6 +105,7 @@ jobs:
   tauri-compile:
     name: Tauri native compile (--no-bundle)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v4

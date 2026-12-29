@@ -99,7 +99,6 @@ export class MockAiService {
   private settings: AiSettings = {
     enabled: true,
     localOnlyMode: false,
-    categorizeEnabled: true,
     autoApplyEnabled: false,
     autoApplyThreshold: 0.9,
     monthlyCostCapMicros: 5_000_000,
@@ -178,10 +177,10 @@ export class MockAiService {
   }
 
   async aiUpdateSettings(patch: AiSettingsPatch): Promise<AiSettings> {
-    if (patch.enabled === false || patch.categorizeEnabled === false) {
+    if (patch.enabled === false) {
       throw new MockIpcError('validation_error', 'AI is a core feature and cannot be disabled');
     }
-    const next = { ...this.settings, ...patch, enabled: true, categorizeEnabled: true };
+    const next = { ...this.settings, ...patch, enabled: true };
     if (patch.monthlyCostCapMicros === undefined) next.monthlyCostCapMicros = this.settings.monthlyCostCapMicros;
     if (next.autoApplyThreshold < 0 || next.autoApplyThreshold > 1) {
       throw new MockIpcError('validation_error', 'autoApplyThreshold must be between 0 and 1');
@@ -438,7 +437,7 @@ export class MockAiService {
     if (!probe.reachable || !probe.supportsStructuredOutput) {
       throw new MockIpcError('ai_auth_failed', probe.detail);
     }
-    this.settings = { ...this.settings, enabled: true, categorizeEnabled: true, defaultProviderId: p.id, defaultModel: model };
+    this.settings = { ...this.settings, enabled: true, defaultProviderId: p.id, defaultModel: model };
     for (const task of ROUTING_TASKS) this.routing.set(task, { providerId: p.id, model });
     this.activation = { providerId: p.id, model, credential: cred, verifiedAt: nowIso() };
     return this.aiGetReadiness();

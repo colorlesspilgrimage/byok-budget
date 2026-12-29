@@ -29,7 +29,7 @@ interface MockSimplefinAccountInternal {
 interface MockSimplefinConnectionInternal {
   connectionId: string;
   label: string;
-  status: string;
+  status: SimplefinConnectionView['status'];
   lastSyncAt: string | null;
   lastErrorCode: string | null;
   lastErrorMessage: string | null;
