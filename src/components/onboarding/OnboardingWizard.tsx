@@ -1,17 +1,28 @@
 import { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, Copy, Sparkles } from 'lucide-react';
 import type { IpcBridge } from '../../lib/ipc';
-import { formatIpcError } from '../../lib/ipc';
 import { queryStoreFor } from '../../lib/queryStore';
 import { useResolvedIpc } from '../../lib/workspace';
-import type { AiProviderKind, Budget, ProbeResult } from '../../types';
+import type { Budget } from '../../types';
 import { PlaidCredentialsCard } from '../plaid/PlaidCredentialsCard';
 import type { TabId } from '../../lib/tabs';
 import { BudgetFormFields } from '../common/BudgetFormFields';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
-import { Input, Select } from '../ui/input';
 import { SubscriptionTosNotice } from '../ai/SubscriptionTosNotice';
+import { ProviderSetupPanel } from '../ai/ProviderSetupPanel';
+import {
+  AI_PRESETS,
+  CODEX_OAUTH_BASE_URL,
+  CODEX_OAUTH_CONTEXT_WINDOW,
+  CODEX_OAUTH_MODEL,
+  LOCAL_PLACEHOLDER_KEY,
+  getPresetById,
+  ollamaPullCommand,
+  presetsForSurface,
+  type AiPreset,
+} from '../../lib/aiProviders';
+import { useAiProviderSetup } from '../../hooks/useAiProviderSetup';
 
 export interface OnboardingCompletion {
   landingTab: TabId;
@@ -19,63 +30,6 @@ export interface OnboardingCompletion {
 }
 
 type StartingPoint = 'demo' | 'csv' | 'plaid' | 'clean';
-
-interface AiPreset {
-  key: 'ollama' | 'lmstudio' | 'openai' | 'anthropic';
-  title: string;
-  kind: AiProviderKind;
-  providerName: string;
-  baseUrl: string;
-  model: string;
-  contextWindow: number;
-  description: string;
-}
-
-const CODEX_OAUTH_BASE_URL = 'https://chatgpt.com/backend-api/codex';
-const CODEX_OAUTH_MODEL = 'gpt-6-luna';
-
-const AI_PRESETS: AiPreset[] = [
-  {
-    key: 'ollama',
-    title: 'Ollama (local, free)',
-    kind: 'openai_compatible',
-    providerName: 'Ollama',
-    baseUrl: 'http://127.0.0.1:11434/v1',
-    model: 'llama3.1:8b',
-    contextWindow: 8192,
-    description: 'Runs models entirely on your machine — no API key or cloud cost required.',
-  },
-  {
-    key: 'lmstudio',
-    title: 'LM Studio (local)',
-    kind: 'openai_compatible',
-    providerName: 'LM Studio',
-    baseUrl: 'http://127.0.0.1:1234/v1',
-    model: 'local-model',
-    contextWindow: 8192,
-    description: 'Uses the OpenAI-compatible local server from LM Studio on port 1234.',
-  },
-  {
-    key: 'openai',
-    title: 'OpenAI',
-    kind: 'openai',
-    providerName: 'OpenAI',
-    baseUrl: 'https://api.openai.com/v1',
-    model: 'gpt-4o-mini',
-    contextWindow: 128000,
-    description: 'Use an OpenAI API key, or sign in with a ChatGPT Plus/Pro subscription via browser below.',
-  },
-  {
-    key: 'anthropic',
-    title: 'Anthropic',
-    kind: 'anthropic',
-    providerName: 'Anthropic',
-    baseUrl: 'https://api.anthropic.com',
-    model: 'claude-3-5-haiku-latest',
-    contextWindow: 200000,
-    description: 'Use an Anthropic API key, or sign in with a Claude Pro/Max subscription via browser below.',
-  },
-];
 
 const STEP_TITLES = [
   'Welcome & budget',
@@ -105,23 +59,36 @@ export function OnboardingWizard({
   const [demoBudget, setDemoBudget] = useState<Budget | null>(null);
 
   const [plaidReady, setPlaidReady] = useState(false);
-  const [presetKey, setPresetKey] = useState<AiPreset['key']>('ollama');
-  const [apiKey, setApiKey] = useState('');
   const [providerId, setProviderId] = useState<string | null>(null);
   const [providerLabel, setProviderLabel] = useState<string | null>(null);
   const [aiEnabled, setAiEnabled] = useState(false);
-  const [authMode, setAuthMode] = useState<'api_key' | 'oauth'>('api_key');
   const [tosAccepted, setTosAccepted] = useState(false);
-  const [browserOauthSource, setBrowserOauthSource] = useState<'claude_code' | 'codex_cli' | null>(null);
-  const [probe, setProbe] = useState<ProbeResult | null>(null);
-  const [probeError, setProbeError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const workingBudgetRef = useRef<string | null>(null);
 
-  const preset = AI_PRESETS.find((p) => p.key === presetKey) ?? AI_PRESETS[0];
+  const setup = useAiProviderSetup({
+    ipc,
+    initialPresetId: 'ollama',
+    validation: {
+      requireBaseUrl: true,
+      requireModel: true,
+      requireTosForOauth: true,
+      tosAccepted,
+    },
+  });
+  const {
+    draft,
+    dispatch,
+    busy,
+    error,
+    probe,
+    setError,
+    setProbe,
+    setField,
+    runAction,
+  } = setup;
+
+  const preset = getPresetById(draft.presetId) ?? AI_PRESETS[0];
 
   useEffect(() => {
     let active = true;
@@ -148,19 +115,6 @@ export function OnboardingWizard({
     workingBudgetRef.current = created.id;
     setCreatedBudget(created);
     return created.id;
-  }
-
-  async function runAction<T>(fn: () => Promise<T>): Promise<T | undefined> {
-    setBusy(true);
-    setError(null);
-    try {
-      return await fn();
-    } catch (err) {
-      setError(formatIpcError(err));
-      return undefined;
-    } finally {
-      setBusy(false);
-    }
   }
 
   async function handleSkip() {
@@ -196,31 +150,44 @@ export function OnboardingWizard({
   }
 
   function effectiveOauthBaseUrl(): string {
-    return browserOauthSource === 'codex_cli' ? CODEX_OAUTH_BASE_URL : preset.baseUrl;
+    return draft.oauthSource === 'codex_cli' ? CODEX_OAUTH_BASE_URL : (preset.baseUrl ?? '');
   }
 
   function effectiveAiModel(): string {
-    return browserOauthSource === 'codex_cli' ? CODEX_OAUTH_MODEL : preset.model;
+    return draft.oauthSource === 'codex_cli'
+      ? CODEX_OAUTH_MODEL
+      : draft.model.trim() || preset.defaultModel;
+  }
+
+  function handlePresetSelected(_next: AiPreset) {
+    setProviderId(null);
+    setProviderLabel(null);
+    setProbe(null);
+    setAiEnabled(false);
+    setError(null);
   }
 
   async function createAiProvider(): Promise<string> {
-    const created = await ipc.aiUpsertProvider({
+    const oauthSource = draft.oauthSource;
+    const baseUrl = oauthSource ? effectiveOauthBaseUrl() : (preset.baseUrl ?? '');
+    const created = await setup.upsertProvider({
       id: providerId,
-      kind: preset.kind,
+      kind: preset.providerKind,
       name: preset.providerName,
-      baseUrl: browserOauthSource ? effectiveOauthBaseUrl() : preset.baseUrl,
-      contextWindow: browserOauthSource === 'codex_cli' ? 272000 : preset.contextWindow,
-      authMode: browserOauthSource ? 'oauth' : authMode,
+      baseUrl,
+      contextWindow:
+        oauthSource === 'codex_cli' ? CODEX_OAUTH_CONTEXT_WINDOW : preset.contextWindow,
+      authMode: oauthSource ? 'oauth' : draft.authMode,
     });
     const localPlaceholder =
-      !apiKey.trim() && (preset.key === 'ollama' || preset.key === 'lmstudio') ? 'local-llm' : '';
-    const keyToSave = browserOauthSource ? '' : apiKey.trim() || localPlaceholder;
+      !draft.apiKey.trim() && preset.authKind === 'local' ? LOCAL_PLACEHOLDER_KEY : '';
+    const keyToSave = oauthSource ? '' : draft.apiKey.trim() || localPlaceholder;
     if (keyToSave) {
       await ipc.aiSaveApiKey(created.id, keyToSave);
     }
     setProviderId(created.id);
-    setProviderLabel(`${preset.title} · ${browserOauthSource ? effectiveOauthBaseUrl() : preset.baseUrl}`);
-    setApiKey('');
+    setProviderLabel(`${preset.label} · ${baseUrl}`);
+    setField('apiKey', '');
     setAiEnabled(false);
     return created.id;
   }
@@ -232,7 +199,6 @@ export function OnboardingWizard({
   }
 
   async function handleProbe() {
-    setProbeError(null);
     await runAction(async () => {
       const id = await createAiProvider();
       const result = await ipc.aiProbeProvider(id, effectiveAiModel());
@@ -287,6 +253,9 @@ export function OnboardingWizard({
       : source !== 'demo' && budgets[0]
         ? budgets[0].currencyCode
         : currency;
+
+  const ollamaModel = preset.defaultModel;
+  const ollamaPull = ollamaPullCommand(ollamaModel);
 
   return (
     <div
@@ -486,50 +455,53 @@ export function OnboardingWizard({
                 </p>
               </div>
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                {AI_PRESETS.map((p) => (
-                  <button
-                    key={p.key}
-                    type="button"
-                    onClick={() => {
-                      setPresetKey(p.key);
-                      setBrowserOauthSource(null);
-                      if (p.kind === 'openai_compatible') setAuthMode('api_key');
-                      setProviderId(null);
-                      setProbe(null);
-                      setProbeError(null);
-                      setAiEnabled(false);
-                    }}
-                    aria-pressed={presetKey === p.key}
-                    className={`cursor-pointer rounded-xl border p-3 text-left ${
-                      presetKey === p.key
-                        ? 'border-accent-600 bg-accent-50 dark:border-accent-500 dark:bg-accent-950/40'
-                        : 'border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900'
-                    }`}
-                  >
-                    <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">{p.title}</div>
-                    <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">{p.baseUrl}</div>
-                    <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">{p.description}</p>
-                  </button>
-                ))}
-              </div>
+              <ProviderSetupPanel
+                draft={draft}
+                dispatch={dispatch}
+                idPrefix="onboarding"
+                presets={presetsForSurface('onboarding')}
+                presetLayout="card"
+                onPresetSelect={handlePresetSelected}
+                showAuthModeField={preset.providerKind !== 'openai_compatible'}
+                showModelField
+                showBaseUrlField
+                showApiKeyField
+                apiKeyId="onboarding-ai-key"
+                apiKeyAutoComplete="new-password"
+                apiKeyLabel={
+                  <>
+                    {draft.authMode === 'oauth' ? 'Subscription OAuth token' : 'API key'}{' '}
+                    {preset.providerKind === 'openai_compatible'
+                      ? '(optional — local placeholder used if blank)'
+                      : '(required, stored in OS keychain)'}
+                  </>
+                }
+                apiKeyPlaceholder={
+                  preset.providerKind === 'openai_compatible'
+                    ? 'Leave blank to use local placeholder token'
+                    : draft.authMode === 'oauth'
+                      ? 'Paste subscription access token'
+                      : 'sk-...'
+                }
+                showLocalHint={false}
+              />
 
-              {(preset.key === 'ollama' || preset.key === 'lmstudio') && (
+              {(preset.id === 'ollama' || preset.id === 'lmstudio') && (
                 <div className="space-y-2 rounded-xl bg-slate-100 p-4 text-xs text-slate-700 dark:bg-slate-900 dark:text-slate-300">
-                  {preset.key === 'ollama' ? (
+                  {preset.id === 'ollama' ? (
                     <>
                       <p>
                         Install Ollama on Linux: <code className="font-mono">curl -fsSL https://ollama.com/install.sh | sh</code>
                       </p>
                       <div className="flex flex-wrap items-center gap-2">
-                        <code className="rounded bg-white px-2 py-1 font-mono dark:bg-slate-950">ollama pull llama3.1:8b</code>
+                        <code className="rounded bg-white px-2 py-1 font-mono dark:bg-slate-950">{ollamaPull}</code>
                         <Button
                           type="button"
                           size="sm"
                           variant="secondary"
                           onClick={() => {
                             try {
-                              void navigator.clipboard?.writeText('ollama pull llama3.1:8b');
+                              void navigator.clipboard?.writeText(ollamaPull);
                             } catch {
                               // ignore clipboard denial
                             }
@@ -558,37 +530,6 @@ export function OnboardingWizard({
               />
 
               <div className="grid grid-cols-1 gap-4 rounded-xl border border-slate-200 bg-white p-4 sm:grid-cols-2 dark:border-slate-800 dark:bg-slate-900">
-                {preset.kind !== 'openai_compatible' && (
-                  <div className="sm:col-span-2">
-                    <label htmlFor="onboarding-auth-mode" className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
-                      Credential type
-                    </label>
-                    <Select
-                      id="onboarding-auth-mode"
-                      value={authMode}
-                      onChange={(e) => setAuthMode(e.target.value as 'api_key' | 'oauth')}
-                    >
-                      <option value="api_key">API key</option>
-                      <option value="oauth">Subscription OAuth token</option>
-                    </Select>
-                  </div>
-                )}
-                <div className="sm:col-span-2">
-                  <label htmlFor="onboarding-ai-key" className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
-                    {authMode === 'oauth' ? 'Subscription OAuth token' : 'API key'}{' '}
-                    {preset.kind === 'openai_compatible'
-                      ? '(optional — local placeholder used if blank)'
-                      : '(required, stored in OS keychain)'}
-                  </label>
-                  <Input
-                    id="onboarding-ai-key"
-                    type="password"
-                    value={apiKey}
-                    onChange={(e) => setApiKey(e.target.value)}
-                    placeholder={preset.kind === 'openai_compatible' ? 'Leave blank to use local placeholder token' : authMode === 'oauth' ? 'Paste subscription access token' : 'sk-...'}
-                    autoComplete="new-password"
-                  />
-                </div>
                 <div className="flex flex-wrap items-center gap-2 sm:col-span-2">
                   <Button type="button" size="sm" variant="secondary" onClick={() => void handleCreateProvider()} disabled={busy}>
                     Save credential
@@ -596,7 +537,7 @@ export function OnboardingWizard({
                   <Button type="button" size="sm" variant="ghost" onClick={() => void handleProbe()} disabled={busy}>
                     Test connection (Probe)
                   </Button>
-                  {preset.kind !== 'openai_compatible' && (
+                  {preset.providerKind !== 'openai_compatible' && (
                     <>
                       <Button
                         type="button"
@@ -608,27 +549,33 @@ export function OnboardingWizard({
                             if (!tosAccepted) {
                               throw new Error('Please acknowledge the subscription Terms of Service disclaimer before signing in with a subscription.');
                             }
-                            const src = preset.kind === 'anthropic' ? 'claude_code' : 'codex_cli';
+                            const src = preset.providerKind === 'anthropic' ? 'claude_code' : 'codex_cli';
                             // Upsert the base provider without touching any stored browser OAuth tokens.
-                            const baseUrl = src === 'codex_cli' ? CODEX_OAUTH_BASE_URL : preset.baseUrl;
+                            const baseUrl = src === 'codex_cli' ? CODEX_OAUTH_BASE_URL : (preset.baseUrl ?? '');
+                            const modelToUse = src === 'codex_cli' ? CODEX_OAUTH_MODEL : preset.defaultModel;
                             const created = await ipc.aiUpsertProvider({
                               id: providerId,
-                              kind: preset.kind,
+                              kind: preset.providerKind,
                               name: preset.providerName,
                               baseUrl,
-                              contextWindow: src === 'codex_cli' ? 272000 : preset.contextWindow,
+                              contextWindow:
+                                src === 'codex_cli'
+                                  ? CODEX_OAUTH_CONTEXT_WINDOW
+                                  : preset.contextWindow,
                               authMode: 'oauth',
                             });
                             await ipc.aiBrowserOauthLogin(src, created.id);
-                            setBrowserOauthSource(src);
-                            setAuthMode('oauth');
                             setProviderId(created.id);
-                            setApiKey('');
-                            setProviderLabel(`${preset.title} · browser sign-in connected`);
+                            setField('apiKey', '');
+                            setField('baseUrl', baseUrl);
+                            setField('model', modelToUse);
+                            dispatch({ type: 'setAuthMode', authMode: 'oauth' });
+                            dispatch({ type: 'setOauthSource', source: src });
+                            setProviderLabel(`${preset.label} · browser sign-in connected`);
                           })
                         }
                       >
-                        Sign in with {preset.kind === 'anthropic' ? 'Claude' : 'ChatGPT'} (browser)
+                        Sign in with {preset.providerKind === 'anthropic' ? 'Claude' : 'ChatGPT'} (browser)
                       </Button>
                       <Button
                         type="button"
@@ -641,15 +588,15 @@ export function OnboardingWizard({
                               throw new Error('Please acknowledge the subscription Terms of Service disclaimer before importing a subscription login.');
                             }
                             const id = await createAiProvider();
-                            const src = preset.kind === 'anthropic' ? 'claude_code' : 'codex_cli';
+                            const src = preset.providerKind === 'anthropic' ? 'claude_code' : 'codex_cli';
                             await ipc.aiImportLocalSubscription(src, id);
-                            setBrowserOauthSource(src);
+                            dispatch({ type: 'setOauthSource', source: src });
                             setProviderId(id);
-                            setProviderLabel(`${preset.title} · subscription token imported`);
+                            setProviderLabel(`${preset.label} · subscription token imported`);
                           })
                         }
                       >
-                        Import {preset.kind === 'anthropic' ? 'Claude Code' : 'Codex'} login
+                        Import {preset.providerKind === 'anthropic' ? 'Claude Code' : 'Codex'} login
                       </Button>
                     </>
                   )}
@@ -671,11 +618,6 @@ export function OnboardingWizard({
                     </div>
                     {probe.detail && <p className="text-slate-500 dark:text-slate-400">{probe.detail}</p>}
                   </div>
-                )}
-                {probeError && (
-                  <p role="alert" className="text-xs text-red-600 sm:col-span-2">
-                    {probeError}
-                  </p>
                 )}
               </div>
             </div>
@@ -717,7 +659,7 @@ export function OnboardingWizard({
                 <div>
                   <dt className="text-xs text-slate-500">AI features</dt>
                   <dd className="font-medium text-slate-800 dark:text-slate-200">
-                    {aiEnabled ? `Verified & active (${preset.title})` : 'Required — verify on step 4 before finishing'}
+                    {aiEnabled ? `Verified & active (${preset.label})` : 'Required — verify on step 4 before finishing'}
                   </dd>
                 </div>
               </dl>
@@ -758,7 +700,7 @@ export function OnboardingWizard({
               <Button
                 type="button"
                 onClick={() => void handleStep4Next()}
-                disabled={busy || (authMode === 'oauth' && !tosAccepted)}
+                disabled={busy || !setup.canSubmit}
               >
                 {busy ? 'Verifying…' : 'Verify & activate AI'}
               </Button>
