@@ -3,7 +3,8 @@ import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { App } from '../App';
 import { BanksPage } from '../components/plaid/BanksPage';
-import { AccountMappingModal } from '../components/plaid/AccountMappingModal';
+import { AccountMappingModal } from '../components/banks/AccountMappingModal';
+import { plaidAdapter } from '../lib/bankProviders';
 import { MockIpc } from '../lib/mockIpc';
 import { activateMockAi, openMoreTool } from './testUtils';
 import { MockIpcError } from '../lib/money';
@@ -128,10 +129,11 @@ describe('M5 mock Plaid IPC', () => {
 
     render(
       <AccountMappingModal
+        adapter={plaidAdapter}
         ipc={ipc}
         budgetId={budgetId}
         currencyCode="USD"
-        itemId={discovered.itemId}
+        connectionId={discovered.itemId}
         institutionName={discovered.institutionName}
         onClose={onClose}
         onConfirmed={onConfirmed}
@@ -407,11 +409,11 @@ describe('M5 UI smoke & navigation', () => {
     render(<App ipc={ipc} />);
 
     await user.click(await screen.findByRole('button', { name: 'Banks' }));
-    expect(await screen.findByRole('dialog', { name: 'Banks & Plaid sync' })).toBeInTheDocument();
+    expect(await screen.findByRole('dialog', { name: 'Bank connections' })).toBeInTheDocument();
     expect(await screen.findByRole('heading', { name: 'Banks & Sync' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: /Plaid credentials & connection settings/i })).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: /Close Banks & Plaid sync/i }));
+    await user.click(screen.getByRole('button', { name: /Close Bank connections/i }));
     await openMoreTool(user, 'Goals & Bills');
     expect(await screen.findByRole('dialog', { name: 'Goals & recurring bills' })).toBeInTheDocument();
     expect(await screen.findByRole('heading', { name: 'Goals & Bills' })).toBeInTheDocument();

@@ -11,28 +11,34 @@ import { Input, Select } from '../ui/input';
 import { TransactionModal } from './TransactionModal';
 import { TransferModal } from './TransferModal';
 import { UndoHistoryPanel } from './UndoHistoryPanel';
+import { invalidateDomains } from '../../lib/actions';
+import { useDomainVersion } from '../../lib/queryStore';
+import { useOptionalWorkspace, useResolvedIpc } from '../../lib/workspace';
 
 export interface TransactionsViewProps {
-  ipc: IpcBridge;
-  budgetId: string;
-  currencyCode: string;
+  ipc?: IpcBridge;
+  budgetId?: string;
+  currencyCode?: string;
   initialAccountId?: string | null;
   uncategorizedOnly?: boolean;
   onClearUncategorizedFilter?: () => void;
-  refreshKey?: number;
 }
 
 const PAGE_SIZE = 100;
 
 export function TransactionsView({
-  ipc,
-  budgetId,
-  currencyCode,
+  ipc: ipcProp,
+  budgetId: budgetIdProp,
+  currencyCode: currencyCodeProp,
   initialAccountId,
   uncategorizedOnly = false,
   onClearUncategorizedFilter,
-  refreshKey: externalRefreshKey = 0,
 }: TransactionsViewProps) {
+  const ws = useOptionalWorkspace();
+  const ipc = useResolvedIpc(ipcProp);
+  const budgetId = budgetIdProp ?? ws?.budgetId ?? '';
+  const currencyCode = currencyCodeProp ?? ws?.currencyCode ?? 'USD';
+  const version = useDomainVersion(['transactions', 'accounts', 'categories'], ipc);
   const [accounts, setAccounts] = useState<AccountWithBalance[]>([]);
   const [categoryTree, setCategoryTree] = useState<CategoryTree | null>(null);
   const [transactions, setTransactions] = useState<TransactionView[]>([]);
@@ -46,7 +52,6 @@ export function TransactionsView({
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [sourceFilter, setSourceFilter] = useState('');
   const [offset, setOffset] = useState(0);
-  const [refreshKey, setRefreshKey] = useState(0);
   const [showUndo, setShowUndo] = useState(false);
 
   const [showNewModal, setShowNewModal] = useState(false);
@@ -94,7 +99,7 @@ export function TransactionsView({
     return () => {
       active = false;
     };
-  }, [ipc, budgetId, externalRefreshKey]);
+  }, [ipc, budgetId, version]);
 
   useEffect(() => {
     let active = true;
@@ -133,11 +138,12 @@ export function TransactionsView({
     sourceFilter,
     uncategorizedOnly,
     offset,
-    refreshKey,
-    externalRefreshKey,
+    version,
   ]);
 
-  const bumpRefresh = () => setRefreshKey((k) => k + 1);
+  const bumpRefresh = () => {
+    invalidateDomains(ipc, 'transactions', 'budgetMonth', 'accounts', 'categories', 'goals');
+  };
 
   const handleClearedToggle = async (t: TransactionView, checked: boolean) => {
     try {
@@ -415,7 +421,6 @@ export function TransactionsView({
           ipc={ipc}
           budgetId={budgetId}
           onChanged={handleUndoChanged}
-          refreshKey={refreshKey}
         />
       )}
 

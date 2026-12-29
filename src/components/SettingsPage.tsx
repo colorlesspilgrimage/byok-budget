@@ -11,9 +11,10 @@ import { Button } from './ui/button';
 import { Card, CardContent, CardHeader } from './ui/card';
 import { Input } from './ui/input';
 import { PlaidCredentialsCard } from './plaid/PlaidCredentialsCard';
+import { useResolvedIpc } from '../lib/workspace';
 
 export function SettingsPage({
-  ipc,
+  ipc: ipcProp,
   health,
   healthError,
   onRefreshHealth,
@@ -22,7 +23,7 @@ export function SettingsPage({
   onReopenOnboarding,
   updatesCheckTrigger = 0,
 }: {
-  ipc: IpcBridge;
+  ipc?: IpcBridge;
   health: AppHealth | null;
   healthError: string | null;
   onRefreshHealth: () => Promise<void>;
@@ -31,6 +32,7 @@ export function SettingsPage({
   onReopenOnboarding?: () => void;
   updatesCheckTrigger?: number;
 }) {
+  const ipc = useResolvedIpc(ipcProp);
   return (
     <div className="mx-auto max-w-3xl space-y-6">
       <div>

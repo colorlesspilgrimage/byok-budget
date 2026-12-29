@@ -6,20 +6,25 @@ import type { ChangeBatch } from '../../types';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Card, CardContent, CardHeader } from '../ui/card';
+import { invalidateDomains } from '../../lib/actions';
+import { useDomainVersion } from '../../lib/queryStore';
+import { useOptionalWorkspace, useResolvedIpc } from '../../lib/workspace';
 
 export interface UndoHistoryPanelProps {
-  ipc: IpcBridge;
-  budgetId: string;
-  onChanged: () => void | Promise<void>;
-  refreshKey?: number;
+  ipc?: IpcBridge;
+  budgetId?: string;
+  onChanged?: () => void | Promise<void>;
 }
 
 export function UndoHistoryPanel({
-  ipc,
-  budgetId,
+  ipc: ipcProp,
+  budgetId: budgetIdProp,
   onChanged,
-  refreshKey,
 }: UndoHistoryPanelProps) {
+  const ws = useOptionalWorkspace();
+  const ipc = useResolvedIpc(ipcProp);
+  const budgetId = budgetIdProp ?? ws?.budgetId ?? '';
+  const version = useDomainVersion(['transactions'], ipc);
   const [batches, setBatches] = useState<ChangeBatch[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -39,14 +44,15 @@ export function UndoHistoryPanel({
 
   useEffect(() => {
     void load();
-  }, [load, refreshKey]);
+  }, [load, version]);
 
   const handleUndo = async (batchId: string | null, key: string) => {
     setBusyId(key);
     try {
       await ipc.undoChangeBatch(budgetId, batchId);
       setError(null);
-      await onChanged();
+      invalidateDomains(ipc, 'transactions', 'budgetMonth', 'accounts', 'categories', 'goals');
+      await onChanged?.();
       await load();
     } catch (err) {
       const code =

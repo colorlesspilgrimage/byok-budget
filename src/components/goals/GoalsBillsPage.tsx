@@ -8,16 +8,21 @@ import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Card, CardContent, CardHeader } from '../ui/card';
 import { Input, Select } from '../ui/input';
+import { useOptionalWorkspace, useResolvedIpc } from '../../lib/workspace';
 
 export function GoalsBillsPage({
-  ipc,
-  budgetId,
-  currencyCode,
+  ipc: ipcProp,
+  budgetId: budgetIdProp,
+  currencyCode: currencyCodeProp,
 }: {
-  ipc: IpcBridge;
-  budgetId: string;
-  currencyCode: string;
+  ipc?: IpcBridge;
+  budgetId?: string;
+  currencyCode?: string;
 }) {
+  const ws = useOptionalWorkspace();
+  const ipc = useResolvedIpc(ipcProp);
+  const budgetId = budgetIdProp ?? ws?.budgetId ?? '';
+  const currencyCode = currencyCodeProp ?? ws?.currencyCode ?? 'USD';
   const [goals, setGoals] = useState<SavingsGoalView[]>([]);
   const [bills, setBills] = useState<RecurringBill[]>([]);
   const [daysAhead, setDaysAhead] = useState<30 | 60>(30);

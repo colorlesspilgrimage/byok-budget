@@ -7,6 +7,7 @@ import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { SubscriptionTosNotice } from './SubscriptionTosNotice';
 import { Input, Select } from '../ui/input';
+import { queryStoreFor } from '../../lib/queryStore';
 
 type PresetKey = 'openai' | 'anthropic' | 'ollama';
 
@@ -170,7 +171,7 @@ export function AiActivationGate({
       });
       setReadiness(r);
       if (r.ready) {
-        window.dispatchEvent(new CustomEvent('byok:ai-readiness-changed'));
+        queryStoreFor(ipc).invalidate('ai');
         onActivated(r);
       } else {
         setError(r.reason);
@@ -217,7 +218,7 @@ export function AiActivationGate({
       const r = await ipc.aiActivateProvider({ providerId: created.id, model: modelToUse });
       setReadiness(r);
       if (r.ready) {
-        window.dispatchEvent(new CustomEvent('byok:ai-readiness-changed'));
+        queryStoreFor(ipc).invalidate('ai');
         onActivated(r);
       } else {
         setNotice(null);
@@ -265,7 +266,7 @@ export function AiActivationGate({
       const r = await ipc.aiActivateProvider({ providerId: created.id, model: modelToUse });
       setReadiness(r);
       if (r.ready) {
-        window.dispatchEvent(new CustomEvent('byok:ai-readiness-changed'));
+        queryStoreFor(ipc).invalidate('ai');
         onActivated(r);
       } else {
         setNotice(null);

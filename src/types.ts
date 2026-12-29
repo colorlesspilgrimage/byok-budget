@@ -1,3 +1,9 @@
+/**
+ * Mapped patch type for partial updates.
+ * Every key is optional: omitted = leave unchanged; `null` = clear / set null where the domain supports it.
+ */
+export type Patch<T> = Partial<{ [K in keyof T]: T[K] | null }>;
+
 export type SecretBackend = 'keyring' | 'encrypted-file';
 
 export interface AppHealth {
@@ -97,15 +103,15 @@ export interface CreateAccountInput {
   sortOrder?: number | null;
 }
 
-export interface UpdateAccountInput {
-  name?: string | null;
-  mask?: string | null;
-  isClosed?: boolean | null;
-  includeInBudget?: boolean | null;
-  sortOrder?: number | null;
-  startingBalanceMinor?: number | null;
-  startingBalanceDate?: string | null;
-}
+export type UpdateAccountInput = Patch<{
+  name: string;
+  mask: string;
+  isClosed: boolean;
+  includeInBudget: boolean;
+  sortOrder: number;
+  startingBalanceMinor: number;
+  startingBalanceDate: string;
+}>;
 
 export interface CategoryGroup {
   id: string;
@@ -146,18 +152,18 @@ export interface CreateCategoryInput {
   sortOrder?: number | null;
 }
 
-export interface CategoryGroupPatch {
-  name?: string | null;
-  sortOrder?: number | null;
-  isArchived?: boolean | null;
-}
+export type CategoryGroupPatch = Patch<{
+  name: string;
+  sortOrder: number;
+  isArchived: boolean;
+}>;
 
-export interface CategoryPatch {
-  name?: string | null;
-  groupId?: string | null;
-  sortOrder?: number | null;
-  isArchived?: boolean | null;
-}
+export type CategoryPatch = Patch<{
+  name: string;
+  groupId: string;
+  sortOrder: number;
+  isArchived: boolean;
+}>;
 
 export interface Payee {
   id: string;
@@ -227,21 +233,21 @@ export interface TransactionPage {
   totalCount: number;
 }
 
-export interface TransactionFilter {
-  accountId?: string | null;
-  categoryId?: string | null;
-  uncategorizedOnly?: boolean | null;
-  reviewStatus?: string | null;
-  source?: string | null;
-  search?: string | null;
-  month?: string | null;
-  fromDate?: string | null;
-  toDate?: string | null;
-  isCleared?: boolean | null;
-  limit?: number | null;
-  offset?: number | null;
-  includeOpening?: boolean | null;
-}
+export type TransactionFilter = Patch<{
+  accountId: string;
+  categoryId: string;
+  uncategorizedOnly: boolean;
+  reviewStatus: string;
+  source: string;
+  search: string;
+  month: string;
+  fromDate: string;
+  toDate: string;
+  isCleared: boolean;
+  limit: number;
+  offset: number;
+  includeOpening: boolean;
+}>;
 
 export interface SplitInput {
   categoryId: string | null;
@@ -264,19 +270,19 @@ export interface CreateTransactionInput {
   splits?: SplitInput[] | null;
 }
 
-export interface UpdateTransactionInput {
-  postedDate?: string | null;
-  amountMinor?: number | null;
-  payeeName?: string | null;
-  payeeId?: string | null;
-  memo?: string | null;
-  categoryId?: string | null;
-  clearCategory?: boolean | null;
-  isCleared?: boolean | null;
-  reviewStatus?: string | null;
-  splits?: SplitInput[] | null;
-  clearSplits?: boolean | null;
-}
+export type UpdateTransactionInput = Patch<{
+  postedDate: string;
+  amountMinor: number;
+  payeeName: string;
+  payeeId: string;
+  memo: string;
+  categoryId: string;
+  clearCategory: boolean;
+  isCleared: boolean;
+  reviewStatus: string;
+  splits: SplitInput[];
+  clearSplits: boolean;
+}>;
 
 export interface CreateTransferInput {
   budgetId: string;
@@ -432,21 +438,21 @@ export interface IpcErrorShape {
 // Milestone M2: CSV import, rules engine, exports/backups, and demo data.
 // ---------------------------------------------------------------------------
 
-export interface CsvMapping {
-  presetId?: string | null;
-  delimiter?: string | null;
-  hasHeader?: boolean | null;
-  headerRow?: number | null;
-  date?: string | null;
-  payee?: string | null;
-  memo?: string | null;
-  amount?: string | null;
-  debit?: string | null;
-  credit?: string | null;
-  account?: string | null;
-  dateFormat?: string | null;
-  signConvention?: string | null;
-}
+export type CsvMapping = Patch<{
+  presetId: string;
+  delimiter: string;
+  hasHeader: boolean;
+  headerRow: number;
+  date: string;
+  payee: string;
+  memo: string;
+  amount: string;
+  debit: string;
+  credit: string;
+  account: string;
+  dateFormat: string;
+  signConvention: string;
+}>;
 
 export interface CsvPreset {
   id: string;
@@ -551,12 +557,12 @@ export interface RuleConditions {
   conditions: RuleCondition[];
 }
 
-export interface RuleActions {
-  category_id?: string | null;
-  payee_name?: string | null;
-  memo?: string | null;
-  mark_cleared?: boolean | null;
-}
+export type RuleActions = Patch<{
+  category_id: string;
+  payee_name: string;
+  memo: string;
+  mark_cleared: boolean;
+}>;
 
 export interface Rule {
   id: string;
@@ -582,13 +588,13 @@ export interface CreateRuleInput {
   source?: string | null;
 }
 
-export interface UpdateRuleInput {
-  name?: string | null;
-  priority?: number | null;
-  conditions?: RuleConditions | Record<string, unknown> | null;
-  actions?: RuleActions | Record<string, unknown> | null;
-  enabled?: boolean | null;
-}
+export type UpdateRuleInput = Patch<{
+  name: string;
+  priority: number;
+  conditions: RuleConditions | Record<string, unknown>;
+  actions: RuleActions | Record<string, unknown>;
+  enabled: boolean;
+}>;
 
 export type RuleScopeKind = 'all_uncategorized' | 'all' | 'selected_ids';
 
@@ -878,12 +884,12 @@ export interface EgressPreviewResult {
   isLocal: boolean;
 }
 
-export interface CategorizeRunOptions {
-  transactionIds?: string[] | null;
-  limit?: number | null;
-  batchSize?: number | null;
-  lane?: 'interactive' | 'background' | null;
-}
+export type CategorizeRunOptions = Patch<{
+  transactionIds: string[];
+  limit: number;
+  batchSize: number;
+  lane: 'interactive' | 'background';
+}>;
 
 export interface AiJobRow {
   id: string;
@@ -1218,17 +1224,20 @@ export interface PlaidConfigView {
   configured: boolean;
 }
 
-export interface PlaidConfigPatch {
-  environment?: PlaidEnvironment | null;
-  clientId?: string | null;
-  clientName?: string | null;
-  countryCodes?: string[] | null;
-  daysRequested?: number | null;
-  autoSyncEnabled?: boolean | null;
-  syncIntervalMinutes?: number | null;
-  learnPfcMappings?: boolean | null;
-  usePlaidRecurring?: boolean | null;
-}
+export type PlaidConfigPatch = Patch<
+  Pick<
+    PlaidConfigView,
+    | 'environment'
+    | 'clientId'
+    | 'clientName'
+    | 'countryCodes'
+    | 'daysRequested'
+    | 'autoSyncEnabled'
+    | 'syncIntervalMinutes'
+    | 'learnPfcMappings'
+    | 'usePlaidRecurring'
+  >
+>;
 
 export interface PlaidSecretStatus {
   hasSecret: boolean;
@@ -1450,14 +1459,14 @@ export interface CreateSavingsGoalInput {
   targetDate?: string | null;
 }
 
-export interface UpdateSavingsGoalInput {
-  name?: string | null;
-  categoryId?: string | null;
-  targetMinor?: number | null;
-  targetDate?: string | null;
-  clearTargetDate?: boolean | null;
-  isArchived?: boolean | null;
-}
+export type UpdateSavingsGoalInput = Patch<{
+  name: string;
+  categoryId: string;
+  targetMinor: number;
+  targetDate: string;
+  clearTargetDate: boolean;
+  isArchived: boolean;
+}>;
 
 export const APP_FLAG_KEYS = [
   'onboarding_completed',
@@ -1489,12 +1498,9 @@ export interface SimplefinConfigView {
   syncIntervalMinutes: number;
 }
 
-export interface SimplefinConfigPatch {
-  historyDays?: number | null;
-  includePending?: boolean | null;
-  autoSyncEnabled?: boolean | null;
-  syncIntervalMinutes?: number | null;
-}
+export type SimplefinConfigPatch = Patch<
+  Pick<SimplefinConfigView, 'historyDays' | 'includePending' | 'autoSyncEnabled' | 'syncIntervalMinutes'>
+>;
 
 export interface SimplefinConnectResult {
   connectionId: string;

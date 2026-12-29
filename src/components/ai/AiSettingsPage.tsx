@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Pencil, PlugZap, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import type { IpcBridge } from '../../lib/ipc';
 import { formatIpcError } from '../../lib/ipc';
+import { queryStoreFor } from '../../lib/queryStore';
 import type {
   Account,
   AiProviderKind,
@@ -28,6 +29,7 @@ import {
   usdToMicros,
 } from './aiFormat';
 import { EgressPreviewModal } from './EgressPreviewModal';
+import { useOptionalWorkspace, useResolvedIpc } from '../../lib/workspace';
 
 const DEFAULT_BASE_URLS: Record<AiProviderKind, string> = {
   openai: 'https://api.openai.com/v1',
@@ -36,14 +38,17 @@ const DEFAULT_BASE_URLS: Record<AiProviderKind, string> = {
 };
 
 export function AiSettingsPage({
-  ipc,
-  budgetId,
+  ipc: ipcProp,
+  budgetId: budgetIdProp,
   accounts,
 }: {
-  ipc: IpcBridge;
-  budgetId: string | null;
+  ipc?: IpcBridge;
+  budgetId?: string | null;
   accounts?: Account[];
 }) {
+  const ws = useOptionalWorkspace();
+  const ipc = useResolvedIpc(ipcProp);
+  const budgetId = budgetIdProp ?? ws?.budgetId ?? null;
   const [settings, setSettings] = useState<AiSettings | null>(null);
   const [providers, setProviders] = useState<AiProviderView[]>([]);
   const [routing, setRouting] = useState<AiRoutingView | null>(null);
@@ -769,7 +774,7 @@ function ProviderCard({
       }
       const r = await ipc.aiActivateProvider({ providerId: provider.id, model: model.trim() || null });
       await onChanged();
-      window.dispatchEvent(new CustomEvent('byok:ai-readiness-changed'));
+      queryStoreFor(ipc).invalidate('ai');
       setProbe({
         reachable: r.ready,
         modelsFound: model.trim() ? [model.trim()] : [],

@@ -13,7 +13,13 @@ import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Card, CardContent, CardHeader } from '../ui/card';
 import { Input, Select } from '../ui/input';
-import { SimpleFinMappingModal } from './SimpleFinMappingModal';
+import { AccountMappingModal } from '../banks/AccountMappingModal';
+import { DisconnectDialog } from '../banks/DisconnectDialog';
+import { formatBankSyncSummaries } from '../../lib/bankSummary';
+import { simplefinAdapter } from '../../lib/bankProviders';
+import { notifyChanged } from '../../lib/actions';
+import { useDomainVersion } from '../../lib/queryStore';
+import { useOptionalWorkspace, useResolvedIpc } from '../../lib/workspace';
 
 const INTERVAL_OPTIONS: Array<{ value: number; label: string }> = [
   { value: 60, label: 'Every hour (60 min)' },
@@ -25,16 +31,21 @@ const INTERVAL_OPTIONS: Array<{ value: number; label: string }> = [
 const HISTORY_OPTIONS = [30, 60, 90];
 
 export function SimpleFinSection({
-  ipc,
-  budgetId,
-  currencyCode,
+  ipc: ipcProp,
+  budgetId: budgetIdProp,
+  currencyCode: currencyCodeProp,
   onDataChanged,
 }: {
-  ipc: IpcBridge;
-  budgetId: string;
-  currencyCode: string;
+  ipc?: IpcBridge;
+  budgetId?: string;
+  currencyCode?: string;
   onDataChanged?: () => void;
 }) {
+  const ws = useOptionalWorkspace();
+  const ipc = useResolvedIpc(ipcProp);
+  const budgetId = budgetIdProp ?? ws?.budgetId ?? '';
+  const currencyCode = currencyCodeProp ?? ws?.currencyCode ?? 'USD';
+  const version = useDomainVersion(['banks', 'accounts'], ipc);
   const [config, setConfig] = useState<SimplefinConfigView | null>(null);
   const [connections, setConnections] = useState<SimplefinConnectionView[]>([]);
   const [token, setToken] = useState('');
@@ -66,7 +77,7 @@ export function SimpleFinSection({
 
   useEffect(() => {
     void reload();
-  }, [reload]);
+  }, [reload, version]);
 
   async function saveConfig(patch: SimplefinConfigPatch) {
     setError(null);
@@ -109,12 +120,15 @@ export function SimpleFinSection({
   }
 
   function summarizeSync(summaries: SimplefinSyncSummary[]) {
-    const added = summaries.reduce((sum, s) => sum + s.addedCount, 0);
-    const modified = summaries.reduce((sum, s) => sum + s.modifiedCount, 0);
-    if (summaries.some((s) => s.status === 'needs_reauth')) {
-      return 'SimpleFIN sync needs re-authentication. Add a fresh setup token to reconnect the connection.';
-    }
-    return `SimpleFIN sync finished: ${added} added, ${modified} modified.`;
+    return formatBankSyncSummaries(
+      'simplefin',
+      summaries.map((s) => ({
+        id: s.connectionId,
+        addedCount: s.addedCount,
+        modifiedCount: s.modifiedCount,
+        status: s.status,
+      })),
+    ).text;
   }
 
   async function runSync(connectionId?: string) {
@@ -125,7 +139,7 @@ export function SimpleFinSection({
       const summaries = await ipc.simplefinSyncNow(connectionId ?? null);
       setNotice(summarizeSync(summaries));
       await reload();
-      onDataChanged?.();
+      await notifyChanged(ipc, ['banks', 'accounts', 'transactions', 'budgetMonth', 'categories', 'goals', 'ai'], onDataChanged);
     } catch (err) {
       setError(formatIpcError(err));
     } finally {
@@ -144,7 +158,7 @@ export function SimpleFinSection({
       setReconnectTokens((prev) => ({ ...prev, [connection.connectionId]: '' }));
       setNotice(`SimpleFIN reconnected and synced: ${summary.addedCount} added, ${summary.modifiedCount} modified.`);
       await reload();
-      onDataChanged?.();
+      await notifyChanged(ipc, ['banks', 'accounts', 'transactions', 'budgetMonth'], onDataChanged);
     } catch (err) {
       setError(formatIpcError(err));
     } finally {
@@ -175,7 +189,7 @@ export function SimpleFinSection({
       setNotice(msg);
       setDisconnectTarget(null);
       await reload();
-      onDataChanged?.();
+      await notifyChanged(ipc, ['banks', 'accounts', 'transactions', 'budgetMonth'], onDataChanged);
     } catch (err) {
       setError(formatIpcError(err));
     } finally {
@@ -468,7 +482,8 @@ export function SimpleFinSection({
       </div>
 
       {mappingTarget && (
-        <SimpleFinMappingModal
+        <AccountMappingModal
+          adapter={simplefinAdapter}
           ipc={ipc}
           budgetId={budgetId}
           currencyCode={currencyCode}
@@ -478,64 +493,36 @@ export function SimpleFinSection({
           onConfirmed={async () => {
             setNotice('SimpleFIN accounts mapped and initial sync finished.');
             await reload();
-            onDataChanged?.();
+            await notifyChanged(ipc, ['banks', 'accounts', 'transactions', 'budgetMonth'], onDataChanged);
           }}
         />
       )}
 
       {disconnectTarget && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Disconnect SimpleFIN connection"
-          className="fixed inset-0 animate-backdrop-in z-50 flex items-center justify-center bg-black/40 p-4"
-        >
-          <Card className="animate-modal-in w-full max-w-lg">
-            <CardHeader
-              title={`Disconnect ${disconnectTarget.label}?`}
-              description="The SimpleFIN setup/access token is removed from local storage. Local accounts stay in your budget either way."
-            />
-            <CardContent className="space-y-4">
-              <label className="flex items-start gap-2 text-sm">
-                <input
-                  type="radio"
-                  name="simplefin-disconnect-mode"
-                  checked={disconnectMode === 'keep_history'}
-                  onChange={() => setDisconnectMode('keep_history')}
-                />
-                <span>
-                  <strong>Keep local transaction history</strong> — all imported SimpleFIN,
-                  manual, and other-provider transactions stay intact; the bank link is removed.
-                </span>
-              </label>
-              <label className="flex items-start gap-2 text-sm">
-                <input
-                  type="radio"
-                  name="simplefin-disconnect-mode"
-                  checked={disconnectMode === 'delete_imported_history'}
-                  onChange={() => setDisconnectMode('delete_imported_history')}
-                />
-                <span>
-                  <strong>Also delete imported SimpleFIN transactions</strong> — deletes only rows
-                  with source = SimpleFIN from accounts linked through this connection. Manual and
-                  other-provider rows are kept. Recorded as an undoable batch.
-                </span>
-              </label>
-              <div className="flex justify-end gap-2">
-                <Button variant="secondary" onClick={() => setDisconnectTarget(null)}>
-                  Cancel
-                </Button>
-                <Button
-                  variant="destructive"
-                  disabled={busy}
-                  onClick={() => void confirmDisconnect()}
-                >
-                  Disconnect
-                </Button>
-              </div>
-            </CardContent>
-          </Card>
-        </div>
+        <DisconnectDialog
+          ariaLabel="Disconnect SimpleFIN connection"
+          title={`Disconnect ${disconnectTarget.label}?`}
+          description="The SimpleFIN setup/access token is removed from local storage. Local accounts stay in your budget either way."
+          radioName="simplefin-disconnect-mode"
+          mode={disconnectMode}
+          onModeChange={setDisconnectMode}
+          busy={busy}
+          onCancel={() => setDisconnectTarget(null)}
+          onConfirm={confirmDisconnect}
+          keepLabel={
+            <>
+              <strong>Keep local transaction history</strong> — all imported SimpleFIN,
+              manual, and other-provider transactions stay intact; the bank link is removed.
+            </>
+          }
+          deleteLabel={
+            <>
+              <strong>Also delete imported SimpleFIN transactions</strong> — deletes only rows
+              with source = SimpleFIN from accounts linked through this connection. Manual and
+              other-provider rows are kept. Recorded as an undoable batch.
+            </>
+          }
+        />
       )}
     </div>
   );

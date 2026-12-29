@@ -31,13 +31,15 @@ import { Card, CardContent, CardHeader } from '../ui/card';
 import { Badge } from '../ui/badge';
 import { Input, Select } from '../ui/input';
 import { BudgetPlanModal } from '../ai/BudgetPlanModal';
+import { invalidateDomains } from '../../lib/actions';
+import { useDomainVersion } from '../../lib/queryStore';
+import { useOptionalWorkspace, useResolvedIpc } from '../../lib/workspace';
 
 export interface BudgetGridProps {
-  ipc: IpcBridge;
-  budgetId: string;
-  currencyCode: string;
+  ipc?: IpcBridge;
+  budgetId?: string;
+  currencyCode?: string;
   initialMonth?: string;
-  refreshKey?: number;
   onOpenUncategorized?: () => void;
 }
 
@@ -48,13 +50,17 @@ function moneyColorClass(minor: number): string {
 }
 
 export function BudgetGrid({
-  ipc,
-  budgetId,
-  currencyCode,
+  ipc: ipcProp,
+  budgetId: budgetIdProp,
+  currencyCode: currencyCodeProp,
   initialMonth,
-  refreshKey = 0,
   onOpenUncategorized,
 }: BudgetGridProps) {
+  const ws = useOptionalWorkspace();
+  const ipc = useResolvedIpc(ipcProp);
+  const budgetId = budgetIdProp ?? ws?.budgetId ?? '';
+  const currencyCode = currencyCodeProp ?? ws?.currencyCode ?? 'USD';
+  const version = useDomainVersion(['budgetMonth', 'categories'], ipc);
   const [month, setMonth] = useState<string>(() => initialMonth ?? currentYm());
   const [summary, setSummary] = useState<BudgetMonthSummary | null>(null);
   const [policyInfo, setPolicyInfo] = useState<OverspendingPolicyInfo | null>(null);
@@ -104,7 +110,7 @@ export function BudgetGrid({
   useEffect(() => {
     setLoading(true);
     void load();
-  }, [load, refreshKey]);
+  }, [load, version]);
 
   const orderedEditableCats = useMemo(() => {
     if (!summary) return [];
@@ -117,6 +123,7 @@ export function BudgetGrid({
     try {
       const updated = await fn();
       setSummary(updated);
+      invalidateDomains(ipc, 'budgetMonth', 'transactions', 'categories');
       const p = await ipc.getOverspendingPolicy(budgetId);
       setPolicyInfo(p);
     } catch (err) {
@@ -182,6 +189,7 @@ export function BudgetGrid({
     setError(null);
     try {
       await ipc.undoChangeBatch(budgetId, null);
+      invalidateDomains(ipc, 'budgetMonth', 'transactions', 'accounts', 'categories', 'goals');
       await load();
     } catch (err) {
       setError(formatIpcError(err));
@@ -288,6 +296,7 @@ export function BudgetGrid({
                 void (async () => {
                   try {
                     await ipc.createCategoryGroup({ budgetId, name });
+                    invalidateDomains(ipc, 'categories', 'budgetMonth');
                     await load();
                   } catch (err) {
                     setError(formatIpcError(err));
@@ -476,6 +485,7 @@ export function BudgetGrid({
                       try {
                         const info = await ipc.setOverspendingPolicy(budgetId, p, month);
                         setPolicyInfo(info);
+                        invalidateDomains(ipc, 'budgetMonth');
                         await load();
                       } catch (err) {
                         setError(formatIpcError(err));
@@ -649,6 +659,7 @@ export function BudgetGrid({
                                         groupId: group.groupId,
                                         name,
                                       });
+                                      invalidateDomains(ipc, 'categories', 'budgetMonth');
                                       await load();
                                     } catch (err) {
                                       setError(formatIpcError(err));
