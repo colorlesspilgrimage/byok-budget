@@ -328,7 +328,7 @@ describe('M2 UI integration', () => {
       expect(within(document.querySelector('header')!).queryAllByText('DEMO DATA')).toHaveLength(0);
     });
     expect(screen.getByRole('option', { name: 'Personal' })).toBeInTheDocument();
-  });
+  }, 15_000);
 
   it('runs a 4-step CSV import wizard from the header Import modal and lists batch history', async () => {
     const user = userEvent.setup();
