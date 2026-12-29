@@ -526,79 +526,6 @@ pub fn read_local_subscription_token(source: &str) -> Result<String, AiError> {
     Ok(creds.access_token)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn macos_security_keychain_output_decodes_plain_and_hex_without_leaking() {
-        let json = claude_json_fixture();
-        let plain = parse_claude_keychain_credentials(&format!("{json}\n")).unwrap();
-        assert_eq!(plain.access_token, "sk-ant-oat01-kc-test");
-        assert_eq!(
-            plain.refresh_token.as_deref(),
-            Some("sk-ant-ort01-kc-refresh")
-        );
-
-        let hex = format!(
-            "0x{}",
-            json.as_bytes()
-                .iter()
-                .map(|b| format!("{b:02X}"))
-                .collect::<String>()
-        );
-        let from_hex = parse_claude_keychain_credentials(&hex).unwrap();
-        assert_eq!(from_hex, plain);
-    }
-
-    fn claude_json_fixture() -> String {
-        r#"{"claudeAiOauth":{"accessToken":"sk-ant-oat01-kc-test","refreshToken":"sk-ant-ort01-kc-refresh","expiresAt":1999999999999}}"#.to_string()
-    }
-
-    #[test]
-    fn credential_fingerprint_is_stable_and_distinct() {
-        assert_eq!(
-            credential_sha256("sk-test-123"),
-            credential_sha256("sk-test-123")
-        );
-        assert_ne!(
-            credential_sha256("sk-test-123"),
-            credential_sha256("sk-test-124")
-        );
-        assert_eq!(credential_sha256("abc").len(), 64);
-    }
-
-    #[test]
-    fn parses_claude_code_subscription_token_and_rejects_expired() {
-        let future = chrono::Utc::now().timestamp_millis() + 3_600_000;
-        let raw = format!(
-            r#"{{"claudeAiOauth":{{"accessToken":"sk-ant-oat01-abc","refreshToken":"rt","expiresAt":{future}}}}}"#
-        );
-        assert_eq!(
-            parse_cli_subscription_token("claude_code", &raw).unwrap(),
-            "sk-ant-oat01-abc"
-        );
-
-        let expired = format!(
-            r#"{{"claudeAiOauth":{{"accessToken":"old","expiresAt":{}}}}}"#,
-            chrono::Utc::now().timestamp_millis() - 1000
-        );
-        assert!(parse_cli_subscription_token("claude_code", &expired).is_err());
-        assert!(parse_cli_subscription_token("claude_code", "{}").is_err());
-        assert!(parse_cli_subscription_token("unknown", "{}").is_err());
-    }
-
-    #[test]
-    fn parses_codex_cli_subscription_token() {
-        let raw =
-            r#"{"tokens":{"id_token":"id","access_token":"eyJhbGciOi...","refresh_token":"r"}}"#;
-        assert_eq!(
-            parse_cli_subscription_token("codex_cli", raw).unwrap(),
-            "eyJhbGciOi..."
-        );
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Readiness, activation, subscription import & browser OAuth command helpers
 // ---------------------------------------------------------------------------
@@ -937,4 +864,77 @@ pub async fn import_subscription_credentials_with_overrides_inner(
         has_key: true,
         key_last4: row.key_last4,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn macos_security_keychain_output_decodes_plain_and_hex_without_leaking() {
+        let json = claude_json_fixture();
+        let plain = parse_claude_keychain_credentials(&format!("{json}\n")).unwrap();
+        assert_eq!(plain.access_token, "sk-ant-oat01-kc-test");
+        assert_eq!(
+            plain.refresh_token.as_deref(),
+            Some("sk-ant-ort01-kc-refresh")
+        );
+
+        let hex = format!(
+            "0x{}",
+            json.as_bytes()
+                .iter()
+                .map(|b| format!("{b:02X}"))
+                .collect::<String>()
+        );
+        let from_hex = parse_claude_keychain_credentials(&hex).unwrap();
+        assert_eq!(from_hex, plain);
+    }
+
+    fn claude_json_fixture() -> String {
+        r#"{"claudeAiOauth":{"accessToken":"sk-ant-oat01-kc-test","refreshToken":"sk-ant-ort01-kc-refresh","expiresAt":1999999999999}}"#.to_string()
+    }
+
+    #[test]
+    fn credential_fingerprint_is_stable_and_distinct() {
+        assert_eq!(
+            credential_sha256("sk-test-123"),
+            credential_sha256("sk-test-123")
+        );
+        assert_ne!(
+            credential_sha256("sk-test-123"),
+            credential_sha256("sk-test-124")
+        );
+        assert_eq!(credential_sha256("abc").len(), 64);
+    }
+
+    #[test]
+    fn parses_claude_code_subscription_token_and_rejects_expired() {
+        let future = chrono::Utc::now().timestamp_millis() + 3_600_000;
+        let raw = format!(
+            r#"{{"claudeAiOauth":{{"accessToken":"sk-ant-oat01-abc","refreshToken":"rt","expiresAt":{future}}}}}"#
+        );
+        assert_eq!(
+            parse_cli_subscription_token("claude_code", &raw).unwrap(),
+            "sk-ant-oat01-abc"
+        );
+
+        let expired = format!(
+            r#"{{"claudeAiOauth":{{"accessToken":"old","expiresAt":{}}}}}"#,
+            chrono::Utc::now().timestamp_millis() - 1000
+        );
+        assert!(parse_cli_subscription_token("claude_code", &expired).is_err());
+        assert!(parse_cli_subscription_token("claude_code", "{}").is_err());
+        assert!(parse_cli_subscription_token("unknown", "{}").is_err());
+    }
+
+    #[test]
+    fn parses_codex_cli_subscription_token() {
+        let raw =
+            r#"{"tokens":{"id_token":"id","access_token":"eyJhbGciOi...","refresh_token":"r"}}"#;
+        assert_eq!(
+            parse_cli_subscription_token("codex_cli", raw).unwrap(),
+            "eyJhbGciOi..."
+        );
+    }
 }

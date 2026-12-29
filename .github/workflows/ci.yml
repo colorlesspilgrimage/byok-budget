@@ -105,25 +105,12 @@ jobs:
   tauri-compile:
     name: Tauri native compile (--no-bundle)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # Skip the native build for docs-only changes (equivalent to
-      # paths-ignore: ['docs/**', '**.md'] on this job).
-      - name: Detect relevant changes
-        id: changes
-        uses: dorny/paths-filter@v3
-        with:
-          filters: |
-            code:
-              - '**'
-              - '!docs/**'
-              - '!**.md'
-              - '!**/*.md'
-
       - name: Install Tauri Linux system dependencies
-        if: steps.changes.outputs.code == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -131,31 +118,25 @@ jobs:
             librsvg2-dev libssl-dev libdbus-1-dev patchelf
 
       - name: Setup pnpm
-        if: steps.changes.outputs.code == 'true'
         uses: pnpm/action-setup@v4
 
       - name: Setup Node
-        if: steps.changes.outputs.code == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: pnpm
 
       - name: Setup Rust stable
-        if: steps.changes.outputs.code == 'true'
         uses: dtolnay/rust-toolchain@stable
 
       - name: Rust cache
-        if: steps.changes.outputs.code == 'true'
         uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
           cache-on-failure: true
 
       - name: Install frontend dependencies
-        if: steps.changes.outputs.code == 'true'
         run: pnpm install --frozen-lockfile
 
       - name: Compile native Tauri release binary (no OS bundling)
-        if: steps.changes.outputs.code == 'true'
         run: pnpm tauri build --no-bundle

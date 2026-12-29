@@ -333,117 +333,6 @@ pub fn untrusted_user_message(payload: &Value) -> String {
     )
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn row(id: &str, acct: &str, payee: &str, memo: &str) -> CandidateBatchRow {
-        CandidateBatchRow {
-            id: id.into(),
-            budget_id: "b1".into(),
-            account_id: acct.into(),
-            posted_date: "2026-01-01".into(),
-            amount_minor: -123456,
-            payee_id: None,
-            raw_payee: payee.into(),
-            normalized_payee: Some(normalize_payee(payee)),
-            memo: memo.into(),
-            category_id: None,
-            user_edited_fields_json: "[]".into(),
-            updated_at: "2026-01-01T00:00:00Z".into(),
-            account_type: "checking".into(),
-            account_closed: 0,
-        }
-    }
-
-    #[test]
-    fn redacts_pii_pseudonymizes_merchants_and_excludes_accounts() {
-        let rows = vec![
-            row(
-                "t1",
-                "acct-allowed",
-                "Joe's Coffee 4242424242424242",
-                "email me at joe@example.com or +1 (415) 555-2671",
-            ),
-            row(
-                "t2",
-                "acct-excluded",
-                "Secret Shop 123456789012",
-                "account 987654321",
-            ),
-        ];
-        let accounts = vec![
-            AccountAliasRow {
-                id: "acct-allowed".into(),
-                is_closed: 0,
-            },
-            AccountAliasRow {
-                id: "acct-excluded".into(),
-                is_closed: 0,
-            },
-            AccountAliasRow {
-                id: "acct-closed".into(),
-                is_closed: 1,
-            },
-        ];
-        let scope = PrivacyScope {
-            excluded_account_ids: vec!["acct-excluded".into()],
-            include_real_merchants: false,
-            include_memos_categorize: true,
-            include_memos_chat: false,
-            round_amounts: false,
-        };
-        let built = build_categorization_prompt(&rows, &accounts, &[], &scope, false);
-        let s = serde_json::to_string(&built.untrusted_payload).unwrap();
-        assert!(s.contains("MERCHANT_"));
-        assert!(!s.contains("Coffee"));
-        assert!(!s.contains("joe@example.com"));
-        assert!(!s.contains("555-2671"));
-        assert!(!s.contains("4242424242424242"));
-        assert!(!s.contains("acct-excluded"));
-        assert!(!s.contains("Secret Shop"));
-        assert_eq!(built.included_row_ids, vec!["t1"]);
-
-        let scope_no_memo = PrivacyScope {
-            include_memos_categorize: false,
-            ..scope
-        };
-        let b2 = build_categorization_prompt(&rows, &accounts, &[], &scope_no_memo, false);
-        assert!(!b2.untrusted_payload.to_string().contains("memo"));
-    }
-
-    #[test]
-    fn pseudonym_stable_distinct_and_closed_accounts_excluded() {
-        let p1 = merchant_pseudonym("Joe's Coffee", "");
-        let p2 = merchant_pseudonym("joes coffee", "");
-        let p3 = merchant_pseudonym("Other Store", "");
-        assert_eq!(p1, p2);
-        assert_ne!(p1, p3);
-        assert_eq!(p1.len(), 17);
-
-        let rows = vec![row("t1", "acct-closed", "Shop", "")];
-        let accounts = vec![AccountAliasRow {
-            id: "acct-closed".into(),
-            is_closed: 1,
-        }];
-        let b = build_categorization_prompt(&rows, &accounts, &[], &PrivacyScope::default(), false);
-        assert!(b.untrusted_payload["transactions"]
-            .as_array()
-            .unwrap()
-            .is_empty());
-    }
-
-    #[test]
-    fn amounts_format_exact_cents_and_rounding() {
-        assert_eq!(format_amount_for_llm(-123456, false), "-1234.56");
-        assert_eq!(format_amount_for_llm(5050, false), "50.50");
-        assert_eq!(format_amount_for_llm(15600, true), "160.00");
-        assert_eq!(format_amount_for_llm(19600, true), "200.00");
-        assert_eq!(format_amount_for_llm(14000, true), "140.00");
-        assert_eq!(format_amount_for_llm(10450, true), "100.00");
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Egress preview (command helper)
 // ---------------------------------------------------------------------------
@@ -632,4 +521,115 @@ pub async fn ai_preview_egress_inner(
         included_transaction_count: built.included_row_ids.len(),
         is_local: endpoint.is_local,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(id: &str, acct: &str, payee: &str, memo: &str) -> CandidateBatchRow {
+        CandidateBatchRow {
+            id: id.into(),
+            budget_id: "b1".into(),
+            account_id: acct.into(),
+            posted_date: "2026-01-01".into(),
+            amount_minor: -123456,
+            payee_id: None,
+            raw_payee: payee.into(),
+            normalized_payee: Some(normalize_payee(payee)),
+            memo: memo.into(),
+            category_id: None,
+            user_edited_fields_json: "[]".into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+            account_type: "checking".into(),
+            account_closed: 0,
+        }
+    }
+
+    #[test]
+    fn redacts_pii_pseudonymizes_merchants_and_excludes_accounts() {
+        let rows = vec![
+            row(
+                "t1",
+                "acct-allowed",
+                "Joe's Coffee 4242424242424242",
+                "email me at joe@example.com or +1 (415) 555-2671",
+            ),
+            row(
+                "t2",
+                "acct-excluded",
+                "Secret Shop 123456789012",
+                "account 987654321",
+            ),
+        ];
+        let accounts = vec![
+            AccountAliasRow {
+                id: "acct-allowed".into(),
+                is_closed: 0,
+            },
+            AccountAliasRow {
+                id: "acct-excluded".into(),
+                is_closed: 0,
+            },
+            AccountAliasRow {
+                id: "acct-closed".into(),
+                is_closed: 1,
+            },
+        ];
+        let scope = PrivacyScope {
+            excluded_account_ids: vec!["acct-excluded".into()],
+            include_real_merchants: false,
+            include_memos_categorize: true,
+            include_memos_chat: false,
+            round_amounts: false,
+        };
+        let built = build_categorization_prompt(&rows, &accounts, &[], &scope, false);
+        let s = serde_json::to_string(&built.untrusted_payload).unwrap();
+        assert!(s.contains("MERCHANT_"));
+        assert!(!s.contains("Coffee"));
+        assert!(!s.contains("joe@example.com"));
+        assert!(!s.contains("555-2671"));
+        assert!(!s.contains("4242424242424242"));
+        assert!(!s.contains("acct-excluded"));
+        assert!(!s.contains("Secret Shop"));
+        assert_eq!(built.included_row_ids, vec!["t1"]);
+
+        let scope_no_memo = PrivacyScope {
+            include_memos_categorize: false,
+            ..scope
+        };
+        let b2 = build_categorization_prompt(&rows, &accounts, &[], &scope_no_memo, false);
+        assert!(!b2.untrusted_payload.to_string().contains("memo"));
+    }
+
+    #[test]
+    fn pseudonym_stable_distinct_and_closed_accounts_excluded() {
+        let p1 = merchant_pseudonym("Joe's Coffee", "");
+        let p2 = merchant_pseudonym("joes coffee", "");
+        let p3 = merchant_pseudonym("Other Store", "");
+        assert_eq!(p1, p2);
+        assert_ne!(p1, p3);
+        assert_eq!(p1.len(), 17);
+
+        let rows = vec![row("t1", "acct-closed", "Shop", "")];
+        let accounts = vec![AccountAliasRow {
+            id: "acct-closed".into(),
+            is_closed: 1,
+        }];
+        let b = build_categorization_prompt(&rows, &accounts, &[], &PrivacyScope::default(), false);
+        assert!(b.untrusted_payload["transactions"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn amounts_format_exact_cents_and_rounding() {
+        assert_eq!(format_amount_for_llm(-123456, false), "-1234.56");
+        assert_eq!(format_amount_for_llm(5050, false), "50.50");
+        assert_eq!(format_amount_for_llm(15600, true), "160.00");
+        assert_eq!(format_amount_for_llm(19600, true), "200.00");
+        assert_eq!(format_amount_for_llm(14000, true), "140.00");
+        assert_eq!(format_amount_for_llm(10450, true), "100.00");
+    }
 }
