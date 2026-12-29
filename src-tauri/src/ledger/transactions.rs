@@ -238,7 +238,7 @@ pub async fn create_transaction_tx(
         .filter(|a| a.budget_id == input.budget_id)
         .ok_or_else(|| LedgerError::NotFound(format!("account {} in budget", input.account_id)))?;
     let source = input.source.as_deref().unwrap_or("manual");
-    if !matches!(source, "manual" | "csv" | "plaid") {
+    if !matches!(source, "manual" | "csv" | "plaid" | "simplefin") {
         return Err(LedgerError::validation(format!(
             "invalid source '{source}'"
         )));

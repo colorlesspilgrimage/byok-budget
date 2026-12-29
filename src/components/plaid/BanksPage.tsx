@@ -18,6 +18,7 @@ import { Card, CardContent, CardHeader } from '../ui/card';
 import { Select } from '../ui/input';
 import { AccountMappingModal } from './AccountMappingModal';
 import { PlaidCredentialsCard } from './PlaidCredentialsCard';
+import { SimpleFinSection } from '../simplefin/SimpleFinSection';
 
 export function BanksPage({
   ipc,
@@ -185,13 +186,33 @@ export function BanksPage({
   async function runSync(itemId?: string) {
     setBusy(true);
     setError(null);
+    setNotice(null);
     try {
       const summaries = await ipc.plaidSyncNow(itemId ?? null);
       const added = summaries.reduce((s, x) => s + x.addedCount, 0);
       const updated = summaries.reduce((s, x) => s + x.modifiedCount, 0);
-      setNotice(`Sync finished: ${summaries.length} item(s), ${added} added, ${updated} modified.`);
+      const failed = summaries.filter((s) => Boolean(s.errorMessage || s.errorCode));
       await reload();
       onDataChanged?.();
+      if (failed.length > 0) {
+        const succeededCount = summaries.length - failed.length;
+        const details = failed
+          .map((s) => {
+            const item = items.find((i) => i.itemId === s.itemId);
+            const label = item?.institutionName ?? s.itemId;
+            const message = s.errorMessage ?? 'Unknown sync error';
+            const code = s.errorCode && s.errorCode !== message ? ` (${s.errorCode})` : '';
+            return `${label}: ${message}${code}`;
+          })
+          .join('; ');
+        const partial =
+          succeededCount > 0
+            ? ` ${succeededCount} other item(s) synced successfully (${added} added, ${updated} modified).`
+            : '';
+        setError(`Sync failed for ${failed.length} item(s): ${details}.${partial}`);
+      } else {
+        setNotice(`Sync finished: ${summaries.length} item(s), ${added} added, ${updated} modified.`);
+      }
     } catch (err) {
       setError(formatIpcError(err));
     } finally {
@@ -294,7 +315,7 @@ export function BanksPage({
         <div>
           <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">Banks &amp; Sync</h1>
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            Connect bank accounts via Plaid Hosted Link, review mappings, and sync transactions on your own credentials.
+            Connect bank accounts via Plaid Hosted Link or SimpleFIN, review mappings, and sync transactions on your own credentials.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -422,6 +443,13 @@ export function BanksPage({
       )}
 
       <PlaidCredentialsCard ipc={ipc} onSaved={reload} />
+
+      <SimpleFinSection
+        ipc={ipc}
+        budgetId={budgetId}
+        currencyCode={currencyCode}
+        onDataChanged={onDataChanged}
+      />
 
       {config?.environment === 'sandbox' && (
         <Card>

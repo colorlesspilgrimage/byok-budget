@@ -116,7 +116,7 @@ async fn core_ai_migration_applied_and_ai_always_on() {
         .await
         .unwrap();
     let count = h.state.db.migration_count().await.unwrap();
-    assert_eq!(count, 10);
+    assert_eq!(count, 11);
     let s = ai_get_settings_inner(&h.state).await.unwrap();
     assert!(s.enabled);
     assert!(s.categorize_enabled);

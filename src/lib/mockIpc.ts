@@ -36,6 +36,9 @@ import type {
   UpsertProviderInput,
 } from '../types';
 import { MockAiService } from './mockAi';
+
+// Count migration files from Vite's module graph keys so SQL is never bundled into the browser mock.
+const MIGRATION_FILE_COUNT = Object.keys(import.meta.glob('../../src-tauri/migrations/*.sql')).length;
 import type { MockAiHost } from './mockAi';
 import type {
   Account,
@@ -78,6 +81,8 @@ import type {
   PlaidStartLinkResult, PlaidLinkSessionStatus, PlaidAccountMappingRow, PlaidMappingDecision,
   PlaidItemView, PlaidSyncSummary, PlaidDisconnectResult, RemovedTransactionView,
   ConfirmRemoveResult, PlaidSandboxItemResult, PlaidPfcMappingsOverview, PlaidRecurringPreview,
+  SimplefinConfigView, SimplefinConfigPatch, SimplefinConnectResult, SimplefinConnectionView,
+  SimplefinAccountMappingRow, SimplefinMappingDecision, SimplefinSyncSummary, SimplefinDisconnectResult,
   RecurringBill, SavingsGoalView, CreateSavingsGoalInput, UpdateSavingsGoalInput,
   AppFlagKey, AppFlags, UpdateCheckInfo, UpdateProgress,
 } from '../types';
@@ -85,6 +90,7 @@ import { APP_FLAG_KEYS } from '../types';
 import { ACCOUNT_TYPES, isCashAccountType } from '../types';
 import type { IpcBridge } from './ipc';
 import { MockPlaidService } from './mockPlaid';
+import { MockSimplefinService } from './mockSimplefin';
 import { MockGoalsService } from './mockGoals';
 import { fitBudgetPlanToPool } from './hamilton';
 import type {
@@ -221,6 +227,7 @@ function unflattenState(
 export class MockIpc implements IpcBridge, MockAiHost {
   private readonly ai: MockAiService;
   private readonly plaidSvc: MockPlaidService;
+  private readonly simplefinSvc: MockSimplefinService;
   private readonly goalsSvc: MockGoalsService;
   /** Last https URL opened via openExternalHttpsUrl (mock never launches a real browser). */
   public lastOpenedExternalUrl: string | null = null;
@@ -272,6 +279,14 @@ export class MockIpc implements IpcBridge, MockAiHost {
         const b = this.getBudget(bid);
         return computeMonthSummary(s, b, ym).categories.find((c) => c.categoryId === cid)?.availableMinor ?? 0;
       },
+    });
+    this.simplefinSvc = new MockSimplefinService({
+      getState: (bid) => this.getState(bid),
+      getBudget: (bid) => this.getBudget(bid),
+      listBudgetsRaw: () => this.budgets,
+      nextUid: (prefix) => uid(prefix),
+      runMutation: (bid, desc, fn, source, out) => this.runMutation(bid, desc, fn, source, out),
+      createAccount: (input) => this.createAccount(input),
     });
   }
 
@@ -455,7 +470,7 @@ export class MockIpc implements IpcBridge, MockAiHost {
       dbPath: '/mock/app-data/byok-budget/budget.db',
       dbReady: true,
       secretBackend: 'keyring',
-      migrationCount: 6,
+      migrationCount: MIGRATION_FILE_COUNT,
       secretVaultLocked: this.vaultLocked,
     };
   }
@@ -3228,6 +3243,39 @@ export class MockIpc implements IpcBridge, MockAiHost {
   }
   plaidLearnPfcMapping(transactionId: string): Promise<boolean> { return this.plaidSvc.plaidLearnPfcMapping(transactionId); }
   plaidGetRecurringPreview(itemId: string): Promise<PlaidRecurringPreview> { return this.plaidSvc.plaidGetRecurringPreview(itemId); }
+
+  simplefinGetConfig(): Promise<SimplefinConfigView> { return this.simplefinSvc.simplefinGetConfig(); }
+  simplefinSaveConfig(patch: SimplefinConfigPatch): Promise<SimplefinConfigView> { return this.simplefinSvc.simplefinSaveConfig(patch); }
+  simplefinConnectToken(token: string, budgetId?: string | null): Promise<SimplefinConnectResult> {
+    return this.simplefinSvc.simplefinConnectToken(token, budgetId);
+  }
+  simplefinReconnectToken(connectionId: string, token: string): Promise<SimplefinSyncSummary> {
+    return this.simplefinSvc.simplefinReconnectToken(connectionId, token);
+  }
+  simplefinListConnections(): Promise<SimplefinConnectionView[]> { return this.simplefinSvc.simplefinListConnections(); }
+  simplefinListAccountMapping(connectionId: string, budgetId?: string | null): Promise<SimplefinAccountMappingRow[]> {
+    return this.simplefinSvc.simplefinListAccountMapping(connectionId, budgetId);
+  }
+  simplefinConfirmAccountMapping(
+    connectionId: string,
+    decisions: SimplefinMappingDecision[],
+    budgetId?: string | null,
+  ): Promise<SimplefinSyncSummary> {
+    return this.simplefinSvc.simplefinConfirmAccountMapping(connectionId, decisions, budgetId);
+  }
+  simplefinSyncNow(connectionId?: string | null): Promise<SimplefinSyncSummary[]> {
+    return this.simplefinSvc.simplefinSyncNow(connectionId);
+  }
+  simplefinDisconnectConnection(connectionId: string, mode: string): Promise<SimplefinDisconnectResult> {
+    return this.simplefinSvc.simplefinDisconnectConnection(connectionId, mode);
+  }
+  simplefinOpenBridge(): Promise<void> {
+    return Promise.resolve();
+  }
+  /** Mock-only test helper: mark a SimpleFIN connection as needing re-authentication. */
+  simulateSimplefinReauth(connectionId: string): void {
+    this.simplefinSvc.simulateSimplefinReauth(connectionId);
+  }
   getRecurringBills(budgetId: string, daysAhead?: number | null): Promise<RecurringBill[]> {
     return Promise.resolve(this.goalsSvc.detectRecurringBills(budgetId, daysAhead ?? 30));
   }

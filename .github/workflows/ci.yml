@@ -17,9 +17,21 @@ jobs:
   check:
     name: Frontend & Rust checks (Linux)
     runs-on: ubuntu-latest
+    env:
+      # Debug test binaries with full DWARF are ~450 MB each (lib.a > 1.4 GB); with 15+
+      # integration targets plus incremental caches they exhaust the runner disk and
+      # make ld die with SIGBUS during mmap. Line-table debuginfo keeps panic locations.
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "1"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Free runner disk space
+        run: |
+          df -h
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          df -h
 
       - name: Install Tauri Linux system dependencies
         run: |
@@ -46,7 +58,8 @@ jobs:
         uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
-          cache-on-failure: true
+          shared-key: linux-check-v2
+          cache-on-failure: false
 
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile

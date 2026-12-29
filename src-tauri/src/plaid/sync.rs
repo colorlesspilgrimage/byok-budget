@@ -76,6 +76,8 @@ impl PlaidService {
             return Ok(PlaidSyncSummary {
                 item_id: item_id.to_string(),
                 already_in_progress: true,
+                error_code: None,
+                error_message: None,
                 ..Default::default()
             });
         }
@@ -155,6 +157,8 @@ impl PlaidService {
                 item_id: item_id.to_string(),
                 transactions_update_status: "NEEDS_REAUTH".into(),
                 duration_ms: started.elapsed().as_millis() as i64,
+                error_code: None,
+                error_message: None,
                 ..Default::default()
             });
         }
@@ -187,6 +191,8 @@ impl PlaidService {
                             item_id: item_id.to_string(),
                             transactions_update_status: "NEEDS_REAUTH".into(),
                             duration_ms: started.elapsed().as_millis() as i64,
+                            error_code: None,
+                            error_message: None,
                             ..Default::default()
                         });
                     }
@@ -309,6 +315,8 @@ impl PlaidService {
             transactions_update_status: last_update_status,
             duration_ms: started.elapsed().as_millis() as i64,
             already_in_progress: false,
+            error_code: None,
+            error_message: None,
         };
         if let Ok(mut m) = self.runtime.last_summaries.lock() {
             m.insert(item_id.to_string(), summary.clone());

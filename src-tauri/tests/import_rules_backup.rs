@@ -1562,7 +1562,7 @@ async fn migration_0007_indexes_cache_drop_and_coalesced_csv_undo() -> anyhow::R
     let h = Harness::new("subtract-from-next-month-to-budget")
         .await
         .unwrap();
-    assert_eq!(h.state.db.migration_count().await?, 10);
+    assert_eq!(h.state.db.migration_count().await?, 11);
     for tbl in ["budget_month_category_cache", "budget_month_summary_cache"] {
         let n: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",

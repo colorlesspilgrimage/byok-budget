@@ -1230,7 +1230,6 @@ export interface PlaidConfigPatch {
   autoSyncEnabled?: boolean | null;
   syncIntervalMinutes?: number | null;
   learnPfcMappings?: boolean | null;
-  autoAiOnSync?: boolean | null;
   usePlaidRecurring?: boolean | null;
 }
 
@@ -1321,6 +1320,8 @@ export interface PlaidSyncSummary {
   transactionsUpdateStatus: string;
   durationMs: number;
   alreadyInProgress: boolean;
+  errorCode?: string | null;
+  errorMessage?: string | null;
 }
 
 export interface PlaidItemView {
@@ -1482,4 +1483,95 @@ export interface UpdateCheckInfo {
 export interface UpdateProgress {
   downloaded: number;
   contentLength: number | null;
+}
+
+export interface SimplefinConfigView {
+  historyDays: number;
+  includePending: boolean;
+  autoSyncEnabled: boolean;
+  syncIntervalMinutes: number;
+}
+
+export interface SimplefinConfigPatch {
+  historyDays?: number | null;
+  includePending?: boolean | null;
+  autoSyncEnabled?: boolean | null;
+  syncIntervalMinutes?: number | null;
+}
+
+export interface SimplefinConnectResult {
+  connectionId: string;
+  institutionName: string;
+  accountCount: number;
+}
+
+export interface SimplefinAccountView {
+  simplefinAccountId: string;
+  name: string | null;
+  institutionName: string | null;
+  currency: string | null;
+  balanceMinor: number | null;
+  availableBalanceMinor: number | null;
+  trackingMode: string;
+  linkedLocalAccountId: string | null;
+  localBalanceMinor: number | null;
+}
+
+export interface SimplefinConnectionView {
+  connectionId: string;
+  label: string;
+  status: 'active' | 'needs_reauth' | 'error' | string;
+  lastSyncAt: string | null;
+  lastErrorCode: string | null;
+  lastErrorMessage: string | null;
+  consecutiveErrors: number;
+  linkedAccountCount: number;
+  accounts: SimplefinAccountView[];
+  lastSyncSummary: SimplefinSyncSummary | null;
+}
+
+export interface SimplefinAccountMappingRow {
+  simplefinAccountId: string;
+  name: string | null;
+  institutionName: string | null;
+  currency: string | null;
+  balanceMinor: number | null;
+  availableBalanceMinor: number | null;
+  trackingMode: string;
+  linkedLocalAccountId: string | null;
+  localBalanceMinor: number | null;
+  suggestedAction: 'link_existing' | 'create_new' | 'ignore' | string;
+  suggestedLocalAccountId: string | null;
+  suggestedAccountType: AccountType | string;
+  suggestedTrackingMode: string;
+  duplicateWarning: boolean;
+}
+
+export interface SimplefinMappingDecision {
+  simplefinAccountId: string;
+  action: 'link_existing' | 'create_new' | 'ignore' | string;
+  localAccountId?: string | null;
+  accountType?: AccountType | string | null;
+  trackingMode?: string | null;
+}
+
+export interface SimplefinSyncSummary {
+  connectionId: string;
+  addedCount: number;
+  modifiedCount: number;
+  mergedPendingCount: number;
+  skippedAccountCount: number;
+  skippedCurrencyCount: number;
+  possibleManualDuplicates: number;
+  status: string;
+  durationMs: number;
+  alreadyInProgress: boolean;
+}
+
+export interface SimplefinDisconnectResult {
+  connectionId: string;
+  mode: string;
+  deletedTransactionCount: number;
+  undoBatchId: string | null;
+  note: string | null;
 }

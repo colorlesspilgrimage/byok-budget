@@ -340,14 +340,6 @@ export function PlaidCredentialsCard({
               <label className="flex items-center gap-2">
                 <input
                   type="checkbox"
-                  checked={config.autoAiOnSync}
-                  onChange={(e) => void saveAdvanced({ autoAiOnSync: e.target.checked }, 'Auto AI on sync')}
-                />
-                AI categorization runs automatically on new Plaid rows (core AI)
-              </label>
-              <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
                   checked={config.usePlaidRecurring}
                   onChange={(e) => void saveAdvanced({ usePlaidRecurring: e.target.checked }, 'Plaid recurring enrichment')}
                 />

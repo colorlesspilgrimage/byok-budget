@@ -8,5 +8,6 @@ pub mod import;
 pub mod ledger;
 pub mod plaid;
 pub mod rules;
+pub mod simplefin;
 pub mod undo;
 pub mod updater;
