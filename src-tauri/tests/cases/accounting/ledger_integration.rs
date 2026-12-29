@@ -1,12 +1,10 @@
-mod common;
-
 use std::collections::HashSet;
 
+use crate::common::{assert_master_identity, cat, Harness};
 use byok_budget_lib::budget::allocations::AllocationAmountInput;
 use byok_budget_lib::commands::ledger::*;
 use byok_budget_lib::commands::undo::*;
 use byok_budget_lib::ledger::models::*;
-use common::{assert_master_identity, cat, Harness};
 use sqlx::Row;
 
 #[tokio::test]
@@ -976,8 +974,11 @@ async fn uncategorized_protection_and_filter_consistency() -> anyhow::Result<()>
 
     // Uncategorized envelope activity = unsplit t1 (-5000) + split leg (-3000) = -8000 (pending/tombstone excluded).
     let m = h.month("2026-01").await;
-    common::assert_master_identity(&m);
-    assert_eq!(common::cat(&m, "Uncategorized").activity_minor, -8000);
+    crate::common::assert_master_identity(&m);
+    assert_eq!(
+        crate::common::cat(&m, "Uncategorized").activity_minor,
+        -8000
+    );
     assert_eq!(m.uncategorized_activity_minor, -8000);
     Ok(())
 }

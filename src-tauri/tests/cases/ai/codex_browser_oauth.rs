@@ -1,7 +1,5 @@
 //! Integration tests for Codex Responses OAuth inference and in-app browser PKCE sign-in.
 
-mod common;
-
 use base64::Engine;
 use byok_budget_lib::ai::activation::parse_cli_subscription_credentials;
 use byok_budget_lib::ai::oauth_browser::extract_loopback_callback;
@@ -53,7 +51,7 @@ fn sse_body(events: &[Value]) -> String {
     s
 }
 
-async fn upsert_openai_oauth(h: &common::Harness, base_url: &str) -> String {
+async fn upsert_openai_oauth(h: &crate::common::Harness, base_url: &str) -> String {
     let v = ai_upsert_provider_inner(
         &h.state,
         UpsertProviderInput {
@@ -73,7 +71,7 @@ async fn upsert_openai_oauth(h: &common::Harness, base_url: &str) -> String {
 
 #[tokio::test]
 async fn codex_oauth_import_sets_base_url_account_id_and_default_model() {
-    let h = common::Harness::new("subtract-from-next-month-to-budget")
+    let h = crate::common::Harness::new("subtract-from-next-month-to-budget")
         .await
         .unwrap();
     let pid = upsert_openai_oauth(&h, "https://api.openai.com/v1").await;
@@ -114,7 +112,7 @@ async fn codex_oauth_import_sets_base_url_account_id_and_default_model() {
 async fn codex_responses_gateway_streams_structured_tools_and_routes_oauth() {
     let server = MockServer::start().await;
     let base = format!("{}/backend-api/codex", server.uri());
-    let h = common::Harness::new("subtract-from-next-month-to-budget")
+    let h = crate::common::Harness::new("subtract-from-next-month-to-budget")
         .await
         .unwrap();
 
@@ -289,7 +287,7 @@ async fn codex_responses_gateway_streams_structured_tools_and_routes_oauth() {
 async fn codex_responses_structured_falls_back_to_function_tool_on_400() {
     let server = MockServer::start().await;
     let base = format!("{}/backend-api/codex", server.uri());
-    let h = common::Harness::new("subtract-from-next-month-to-budget")
+    let h = crate::common::Harness::new("subtract-from-next-month-to-budget")
         .await
         .unwrap();
     let pid = upsert_openai_oauth(&h, &base).await;
@@ -390,7 +388,7 @@ impl wiremock::Match for PkceVerifierMatch {
 #[tokio::test]
 async fn browser_oauth_login_codex_exchanges_code_and_stores_secrets_without_leaking() {
     let server = MockServer::start().await;
-    let h = common::Harness::new("subtract-from-next-month-to-budget")
+    let h = crate::common::Harness::new("subtract-from-next-month-to-budget")
         .await
         .unwrap();
     let pid = upsert_openai_oauth(&h, "https://api.openai.com/v1").await;
@@ -484,7 +482,7 @@ async fn browser_oauth_login_codex_exchanges_code_and_stores_secrets_without_lea
 #[tokio::test]
 async fn browser_oauth_login_claude_json_exchange_and_state_mismatch_rejected() {
     let server = MockServer::start().await;
-    let h = common::Harness::new("subtract-from-next-month-to-budget")
+    let h = crate::common::Harness::new("subtract-from-next-month-to-budget")
         .await
         .unwrap();
     let p = ai_upsert_provider_inner(

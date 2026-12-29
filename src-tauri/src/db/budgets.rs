@@ -26,8 +26,7 @@ pub enum BudgetError {
     Sqlx(#[from] sqlx::Error),
 }
 
-const BUDGET_COLS: &str =
-    "id, name, currency_code, created_at, settings_json, revision, epoch_month";
+const BUDGET_COLS: &str = crate::db::schema::BUDGETS_COLS;
 
 pub async fn list_budgets(pool: &SqlitePool) -> Result<Vec<Budget>, BudgetError> {
     let rows = sqlx::query_as::<_, Budget>(&format!(

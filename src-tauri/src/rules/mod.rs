@@ -60,7 +60,7 @@ pub struct Rule {
     pub updated_at: String,
 }
 
-pub const RULE_COLS: &str = "id, budget_id, priority, name, conditions_json, actions_json, enabled, source, hit_count, created_at, updated_at";
+pub use crate::db::schema::RULES_COLS as RULE_COLS;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]

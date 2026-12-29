@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{sqlite::SqliteRow, FromRow, SqlitePool};
 
+use crate::db::schema;
 use crate::ledger::{new_id, now_iso, LedgerError};
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
@@ -49,176 +50,54 @@ pub enum TableName {
 }
 
 impl TableName {
-    pub fn as_str(self) -> &'static str {
+    /// All tables tracked by undo/backup metadata.
+    pub const ALL: &[TableName] = &[
+        TableName::Budgets,
+        TableName::Accounts,
+        TableName::CategoryGroups,
+        TableName::Categories,
+        TableName::Payees,
+        TableName::Transactions,
+        TableName::TransactionSplits,
+        TableName::BudgetMonths,
+        TableName::BudgetAllocations,
+        TableName::Rules,
+        TableName::MerchantMemory,
+        TableName::PlaidAccounts,
+    ];
+
+    pub(crate) fn def(self) -> &'static schema::TableDef {
         match self {
-            Self::Budgets => "budgets",
-            Self::Accounts => "accounts",
-            Self::CategoryGroups => "category_groups",
-            Self::Categories => "categories",
-            Self::Payees => "payees",
-            Self::Transactions => "transactions",
-            Self::TransactionSplits => "transaction_splits",
-            Self::BudgetMonths => "budget_months",
-            Self::BudgetAllocations => "budget_allocations",
-            Self::Rules => "rules",
-            Self::MerchantMemory => "merchant_memory",
-            Self::PlaidAccounts => "plaid_accounts",
+            Self::Budgets => &schema::BUDGETS,
+            Self::Accounts => &schema::ACCOUNTS,
+            Self::CategoryGroups => &schema::CATEGORY_GROUPS,
+            Self::Categories => &schema::CATEGORIES,
+            Self::Payees => &schema::PAYEES,
+            Self::Transactions => &schema::TRANSACTIONS,
+            Self::TransactionSplits => &schema::TRANSACTION_SPLITS,
+            Self::BudgetMonths => &schema::BUDGET_MONTHS,
+            Self::BudgetAllocations => &schema::BUDGET_ALLOCATIONS,
+            Self::Rules => &schema::RULES,
+            Self::MerchantMemory => &schema::MERCHANT_MEMORY,
+            Self::PlaidAccounts => &schema::PLAID_ACCOUNTS,
         }
     }
 
+    pub fn as_str(self) -> &'static str {
+        self.def().table
+    }
+
     pub fn pk_cols(self) -> &'static [&'static str] {
-        match self {
-            Self::BudgetAllocations => &["budget_month_id", "category_id"],
-            Self::PlaidAccounts => &["plaid_account_id"],
-            _ => &["id"],
-        }
+        self.def().pks
     }
 
     /// Foreign-key insertion order depth: parents have smaller depth than children.
     fn fk_depth(self) -> usize {
-        match self {
-            Self::Budgets | Self::Accounts | Self::CategoryGroups => 0,
-            Self::Payees
-            | Self::Categories
-            | Self::BudgetMonths
-            | Self::Rules
-            | Self::PlaidAccounts => 1,
-            Self::Transactions | Self::BudgetAllocations | Self::MerchantMemory => 2,
-            Self::TransactionSplits => 3,
-        }
+        self.def().fk_depth as usize
     }
 
     pub fn all_cols(self) -> &'static [&'static str] {
-        match self {
-            Self::Budgets => &[
-                "id",
-                "name",
-                "currency_code",
-                "created_at",
-                "settings_json",
-                "revision",
-                "epoch_month",
-            ],
-            Self::Accounts => &[
-                "id",
-                "budget_id",
-                "type",
-                "name",
-                "mask",
-                "currency_code",
-                "starting_balance_minor",
-                "starting_balance_date",
-                "is_closed",
-                "include_in_budget",
-                "plaid_account_id",
-                "plaid_item_id",
-                "plaid_balance_current_minor",
-                "plaid_balance_updated_at",
-                "sort_order",
-                "created_at",
-                "updated_at",
-            ],
-            Self::CategoryGroups => &["id", "budget_id", "name", "sort_order", "is_archived"],
-            Self::Categories => &[
-                "id",
-                "budget_id",
-                "group_id",
-                "name",
-                "is_income",
-                "is_credit_card_payment",
-                "account_id",
-                "sort_order",
-                "is_archived",
-            ],
-            Self::Payees => &[
-                "id",
-                "budget_id",
-                "display_name",
-                "normalized_name",
-                "default_category_id",
-            ],
-            Self::Transactions => &[
-                "id",
-                "budget_id",
-                "account_id",
-                "posted_date",
-                "amount_minor",
-                "payee_id",
-                "raw_payee",
-                "normalized_payee",
-                "memo",
-                "is_cleared",
-                "is_reconciled",
-                "pending",
-                "source",
-                "is_opening_balance",
-                "external_id",
-                "pending_transaction_id",
-                "import_hash",
-                "import_batch_id",
-                "transfer_pair_id",
-                "category_id",
-                "plaid_pfc_primary",
-                "plaid_pfc_detailed",
-                "user_edited_fields_json",
-                "source_deleted_at",
-                "review_status",
-                "suggested_category_id",
-                "suggested_payee",
-                "ai_confidence",
-                "ai_dismissed",
-                "ai_suggested_at",
-                "created_at",
-                "updated_at",
-            ],
-            Self::TransactionSplits => &[
-                "id",
-                "transaction_id",
-                "category_id",
-                "amount_minor",
-                "memo",
-                "sort_order",
-            ],
-            Self::BudgetMonths => &["id", "budget_id", "month", "income_held_minor", "notes"],
-            Self::BudgetAllocations => &["budget_month_id", "category_id", "budgeted_minor"],
-            Self::Rules => &[
-                "id",
-                "budget_id",
-                "priority",
-                "name",
-                "conditions_json",
-                "actions_json",
-                "enabled",
-                "source",
-                "hit_count",
-                "created_at",
-                "updated_at",
-            ],
-            Self::MerchantMemory => &[
-                "id",
-                "budget_id",
-                "normalized_payee",
-                "category_id",
-                "confirmed_count",
-                "last_used_at",
-                "created_at",
-            ],
-            Self::PlaidAccounts => &[
-                "plaid_account_id",
-                "item_id",
-                "name",
-                "official_name",
-                "mask",
-                "type",
-                "subtype",
-                "current_balance_minor",
-                "available_balance_minor",
-                "iso_currency_code",
-                "linked_local_account_id",
-                "tracking_mode",
-                "updated_at",
-            ],
-        }
+        self.def().cols
     }
 }
 
