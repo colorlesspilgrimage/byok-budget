@@ -363,6 +363,56 @@ async fn undo_restores_exact_caches_and_detects_conflicts() -> anyhow::Result<()
 }
 
 #[tokio::test]
+async fn account_creation_undo_conflicts_when_unrecorded_transaction_exists() -> anyhow::Result<()>
+{
+    let h = Harness::new("subtract-from-next-month-to-budget").await?;
+    let acct = h.acct("checking", "Guard Acct", 0, "2027-01-01").await;
+    let txn = h
+        .txn(
+            &acct.id,
+            "2027-01-02",
+            -1500,
+            Some("Groceries"),
+            "Coffee Shop",
+        )
+        .await;
+
+    let batches = list_change_batches_inner(&h.state, &h.budget.id, 20).await?;
+    let create_acct_batch = batches
+        .iter()
+        .find(|b| b.description == "Create account Guard Acct")
+        .expect("account creation batch");
+    let err = undo_change_batch_inner(&h.state, &h.budget.id, Some(&create_acct_batch.id))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.code, "undo_conflict",
+        "expected undo_conflict, got {err:?}"
+    );
+
+    // Failed undo must leave both the account and the transaction intact (no silent cascade delete).
+    let accounts = list_accounts_inner(&h.state, &h.budget.id).await?;
+    assert!(accounts.iter().any(|a| a.account.id == acct.id));
+    let txns = list_transactions_inner(
+        &h.state,
+        &h.budget.id,
+        &TransactionFilter {
+            account_id: Some(acct.id.clone()),
+            ..Default::default()
+        },
+    )
+    .await?;
+    assert!(txns.items.iter().any(|x| x.txn.id == txn.id));
+
+    // Undoing newest first still works: undo txn creation, then account creation.
+    undo_change_batch_inner(&h.state, &h.budget.id, None).await?;
+    undo_change_batch_inner(&h.state, &h.budget.id, Some(&create_acct_batch.id)).await?;
+    let accounts = list_accounts_inner(&h.state, &h.budget.id).await?;
+    assert!(accounts.iter().all(|a| a.account.id != acct.id));
+    Ok(())
+}
+
+#[tokio::test]
 async fn splits_user_edited_fields_and_split_undo() -> anyhow::Result<()> {
     let h = Harness::new("subtract-from-next-month-to-budget").await?;
     let chk = h.acct("checking", "Checking", 100000, "2027-01-01").await;

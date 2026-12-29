@@ -1230,7 +1230,6 @@ export interface PlaidConfigPatch {
   autoSyncEnabled?: boolean | null;
   syncIntervalMinutes?: number | null;
   learnPfcMappings?: boolean | null;
-  autoAiOnSync?: boolean | null;
   usePlaidRecurring?: boolean | null;
 }
 
@@ -1321,6 +1320,8 @@ export interface PlaidSyncSummary {
   transactionsUpdateStatus: string;
   durationMs: number;
   alreadyInProgress: boolean;
+  errorCode?: string | null;
+  errorMessage?: string | null;
 }
 
 export interface PlaidItemView {

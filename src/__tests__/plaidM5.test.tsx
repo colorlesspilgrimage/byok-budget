@@ -1,7 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { App } from '../App';
+import { BanksPage } from '../components/plaid/BanksPage';
+import { AccountMappingModal } from '../components/plaid/AccountMappingModal';
 import { MockIpc } from '../lib/mockIpc';
 import { activateMockAi, openMoreTool } from './testUtils';
 import { MockIpcError } from '../lib/money';
@@ -61,6 +63,90 @@ describe('M5 mock Plaid IPC', () => {
     expect(ipc.lastOpenedExternalUrl).toBe('https://dashboard.plaid.com');
     await expect(ipc.openExternalHttpsUrl('https://evil.example.com')).rejects.toThrow(/plaid\.com/);
     await expect(ipc.openExternalHttpsUrl('http://secure.plaid.com')).rejects.toThrow(/plaid\.com/);
+  });
+
+  it('surfaces failed sync summaries as errors instead of a misleading success notice', async () => {
+    const ipc = new MockIpc();
+    const { itemId, budgetId } = await linkAndMapMockItem(ipc);
+    vi.spyOn(ipc, 'plaidSyncNow').mockResolvedValue([
+      {
+        itemId,
+        addedCount: 0,
+        modifiedCount: 0,
+        removedCount: 0,
+        mergedPendingCount: 0,
+        tombstonedCount: 0,
+        skippedAccountCount: 0,
+        skippedCurrencyCount: 0,
+        possibleManualDuplicates: 0,
+        transactionsUpdateStatus: 'ACTIVE',
+        durationMs: 5,
+        alreadyInProgress: false,
+        errorCode: 'INSTITUTION_UNAVAILABLE',
+        errorMessage: 'Institution temporarily unavailable',
+      },
+    ]);
+
+    render(<BanksPage ipc={ipc} budgetId={budgetId} currencyCode="USD" />);
+    const user = userEvent.setup();
+    const syncAll = await screen.findByRole('button', { name: /Sync all now/i });
+    await user.click(syncAll);
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('INSTITUTION_UNAVAILABLE');
+    expect(alert.textContent).toContain('Institution temporarily unavailable');
+    expect(screen.queryByText(/Sync finished:/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Sync finished/i)).not.toBeInTheDocument();
+  });
+
+  it('AccountMappingModal surfaces an initial sync failure summary instead of closing silently', async () => {
+    const ipc = new MockIpc();
+    await configureMockPlaid(ipc);
+    const start = await ipc.plaidStartLink();
+    await ipc.plaidGetLinkSession(start.sessionId);
+    const completed = await ipc.plaidGetLinkSession(start.sessionId);
+    const discovered = completed.items[0];
+    const budgetId = (await ipc.listBudgets())[0].id;
+    vi.spyOn(ipc, 'plaidConfirmAccountMapping').mockResolvedValue({
+      itemId: discovered.itemId,
+      addedCount: 0,
+      modifiedCount: 0,
+      removedCount: 0,
+      mergedPendingCount: 0,
+      tombstonedCount: 0,
+      skippedAccountCount: 0,
+      skippedCurrencyCount: 0,
+      possibleManualDuplicates: 0,
+      transactionsUpdateStatus: 'ACTIVE',
+      durationMs: 5,
+      alreadyInProgress: false,
+      errorCode: 'INSTITUTION_UNAVAILABLE',
+      errorMessage: 'Institution temporarily unavailable',
+    });
+    const onClose = vi.fn();
+    const onConfirmed = vi.fn();
+
+    render(
+      <AccountMappingModal
+        ipc={ipc}
+        budgetId={budgetId}
+        currencyCode="USD"
+        itemId={discovered.itemId}
+        institutionName={discovered.institutionName}
+        onClose={onClose}
+        onConfirmed={onConfirmed}
+      />,
+    );
+    const user = userEvent.setup();
+    const confirm = await screen.findByRole('button', { name: /Confirm mapping/i });
+    await user.click(confirm);
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('initial sync failed');
+    expect(alert.textContent).toContain('Institution temporarily unavailable');
+    expect(alert.textContent).toContain('INSTITUTION_UNAVAILABLE');
+    expect(onConfirmed).toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it('remembers client_id per environment when switching sandbox/production', async () => {
@@ -303,6 +389,14 @@ describe('M5 savings goals and recurring bills', () => {
     expect(netflix!.cadence).toBe('monthly');
     expect(netflix!.typicalAmountMinor).toBe(1599);
   });
+
+  it('keeps autoAiOnSync forced on for every config patch', async () => {
+    const ipc = new MockIpc();
+    await configureMockPlaid(ipc);
+    expect((await ipc.plaidGetConfig()).autoAiOnSync).toBe(true);
+    await ipc.plaidSaveConfig({ autoSyncEnabled: false, learnPfcMappings: false, usePlaidRecurring: true });
+    expect((await ipc.plaidGetConfig()).autoAiOnSync).toBe(true);
+  });
 });
 
 describe('M5 UI smoke & navigation', () => {
@@ -325,6 +419,8 @@ describe('M5 UI smoke & navigation', () => {
 
     await user.click(screen.getByRole('button', { name: 'Settings' }));
     expect(await screen.findByLabelText(/Plaid secret \(sandbox\)/i)).toBeInTheDocument();
+    // Core AI is always on: there must be no user-facing toggle for auto AI on sync.
+    expect(screen.queryByLabelText(/AI categorization runs automatically on new Plaid rows/i)).toBeNull();
   });
 
   it('saves secret in Settings clearing input, and connects/maps bank through Banks UI', async () => {

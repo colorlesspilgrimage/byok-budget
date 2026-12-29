@@ -2068,6 +2068,262 @@ async fn disconnect_modes_sandbox_tools_and_undo_deleted_history() {
 }
 
 #[tokio::test]
+async fn failed_sync_reports_error_summary_throttles_due_pass_and_manual_retry_runs_immediately() {
+    let ctx = make_ctx().await;
+    configure_sandbox(&ctx).await;
+    let accounts = vec![plaid_acct(
+        "pa_err",
+        "7777",
+        "depository",
+        "checking",
+        100.0,
+    )];
+    let item_id = complete_hosted_link_item(&ctx, "item-sync-fail", accounts.clone()).await;
+
+    reset_sync_phase(
+        &ctx,
+        &item_id,
+        accounts,
+        vec![(
+            503,
+            json!({
+                "error_type": "INSTITUTION_ERROR",
+                "error_code": "INSTITUTION_UNAVAILABLE",
+                "error_message": "Institution temporarily unavailable",
+                "request_id": "req_fail_1"
+            }),
+        )],
+    )
+    .await;
+
+    let summaries = plaid_sync_now_inner(&ctx.state, None).await.unwrap();
+    assert_eq!(summaries.len(), 1);
+    let s = &summaries[0];
+    assert_eq!(s.item_id, item_id);
+    assert_eq!(s.added_count, 0);
+    assert_eq!(s.error_code.as_deref(), Some("INSTITUTION_UNAVAILABLE"));
+    let msg = s.error_message.as_deref().expect("error message populated");
+    assert!(
+        msg.contains("Institution temporarily unavailable"),
+        "unexpected message: {msg}"
+    );
+    assert!(!msg.contains("access-sandbox-"), "leaked token: {msg}");
+    assert!(
+        !msg.contains("secret-super-sensitive"),
+        "leaked secret: {msg}"
+    );
+
+    // Failure records last_sync_at so the scheduler throttles immediate retries.
+    let (last_sync_at, last_error_code): (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT last_sync_at, last_error_code FROM plaid_items WHERE item_id = ?1")
+            .bind(&item_id)
+            .fetch_one(ctx.state.db.pool())
+            .await
+            .unwrap();
+    assert!(last_sync_at.is_some());
+    assert_eq!(last_error_code.as_deref(), Some("INSTITUTION_UNAVAILABLE"));
+
+    plaid_save_config_inner(
+        &ctx.state,
+        PlaidConfigPatch {
+            auto_sync_enabled: Some(true),
+            sync_interval_minutes: Some(15),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    let hits_before = sync_bodies(&ctx).await.len();
+    let due = ctx.state.plaid_service().run_due_sync_pass().await.unwrap();
+    assert!(
+        due.is_empty(),
+        "failed item should be throttled by due pass: {due:?}"
+    );
+    assert_eq!(
+        sync_bodies(&ctx).await.len(),
+        hits_before,
+        "immediate due pass must not hammer a just-failed item"
+    );
+
+    // Manual sync still retries immediately regardless of last_sync_at.
+    let manual = plaid_sync_now_inner(&ctx.state, Some(&item_id)).await;
+    assert!(
+        manual.is_err(),
+        "manual single-item sync propagates the sync error: {manual:?}"
+    );
+    assert_eq!(manual.unwrap_err().code, "plaid_api_error");
+    assert!(
+        sync_bodies(&ctx).await.len() > hits_before,
+        "manual sync_now(Some(item_id)) must retry immediately"
+    );
+
+    // auto_sync_enabled off still skips the due pass entirely.
+    plaid_save_config_inner(
+        &ctx.state,
+        PlaidConfigPatch {
+            auto_sync_enabled: Some(false),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let hits_off = sync_bodies(&ctx).await.len();
+    let due_off = ctx.state.plaid_service().run_due_sync_pass().await.unwrap();
+    assert!(due_off.is_empty());
+    assert_eq!(sync_bodies(&ctx).await.len(), hits_off);
+}
+
+#[tokio::test]
+async fn mixed_batch_sync_reports_failure_and_still_syncs_remaining_items() {
+    let ctx = make_ctx().await;
+    configure_sandbox(&ctx).await;
+    let fail_accounts = vec![plaid_acct(
+        "pa_mixed_fail",
+        "5551",
+        "depository",
+        "checking",
+        100.0,
+    )];
+    let ok_accounts = vec![plaid_acct(
+        "pa_mixed_ok",
+        "5552",
+        "depository",
+        "checking",
+        200.0,
+    )];
+
+    let fail_id = complete_hosted_link_item(&ctx, "item-fail-first", fail_accounts).await;
+    ctx.server.reset().await;
+    let ok_id = complete_hosted_link_item(&ctx, "item-ok-second", ok_accounts).await;
+
+    // Ensure deterministic batch order: failing item first.
+    sqlx::query("UPDATE plaid_items SET created_at = ?2 WHERE item_id = ?1")
+        .bind(&fail_id)
+        .bind("2020-01-01T00:00:00Z")
+        .execute(ctx.state.db.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE plaid_items SET created_at = ?2 WHERE item_id = ?1")
+        .bind(&ok_id)
+        .bind("2020-01-02T00:00:00Z")
+        .execute(ctx.state.db.pool())
+        .await
+        .unwrap();
+
+    ctx.server.reset().await;
+    mount_item_health(&ctx, item_get_body("ignored", None, Some(300))).await;
+    mount_accounts(
+        &ctx,
+        vec![plaid_acct(
+            "pa_mixed",
+            "5550",
+            "depository",
+            "checking",
+            100.0,
+        )],
+    )
+    .await;
+    Mock::given(method("POST"))
+        .and(path("/transactions/sync"))
+        .respond_with(ScriptedResponder::new(vec![
+            (
+                503,
+                json!({
+                    "error_type": "INSTITUTION_ERROR",
+                    "error_code": "INSTITUTION_UNAVAILABLE",
+                    "error_message": "Institution temporarily unavailable",
+                    "request_id": "req_mixed_fail"
+                }),
+            ),
+            (
+                200,
+                json!({
+                    "added": [],
+                    "modified": [],
+                    "removed": [],
+                    "next_cursor": "cursor-mixed-ok",
+                    "has_more": false,
+                    "transactions_update_status": "UPDATED"
+                }),
+            ),
+        ]))
+        .mount(&ctx.server)
+        .await;
+
+    let summaries = plaid_sync_now_inner(&ctx.state, None).await.unwrap();
+    assert_eq!(
+        summaries.len(),
+        2,
+        "batch must return a summary for every item: {summaries:?}"
+    );
+    assert_eq!(summaries[0].item_id, fail_id);
+    assert_eq!(summaries[0].added_count, 0);
+    assert_eq!(
+        summaries[0].error_code.as_deref(),
+        Some("INSTITUTION_UNAVAILABLE")
+    );
+    assert!(summaries[0].error_message.is_some());
+    assert_eq!(summaries[1].item_id, ok_id);
+    assert_eq!(summaries[1].error_code, None);
+    assert_eq!(summaries[1].error_message, None);
+}
+
+#[tokio::test]
+async fn confirm_account_mapping_reports_initial_sync_failure_in_summary() {
+    let ctx = make_ctx().await;
+    configure_sandbox(&ctx).await;
+    let accounts = vec![plaid_acct(
+        "pa_map_fail",
+        "4444",
+        "depository",
+        "checking",
+        50.0,
+    )];
+    let item_id = complete_hosted_link_item(&ctx, "item-map-fail", accounts.clone()).await;
+    let mappings = plaid_list_account_mapping_inner(&ctx.state, &item_id, Some(&ctx.budget.id))
+        .await
+        .unwrap();
+    let decisions: Vec<PlaidMappingDecision> = mappings
+        .into_iter()
+        .map(|m| PlaidMappingDecision {
+            plaid_account_id: m.plaid_account_id,
+            action: "create_new".into(),
+            local_account_id: None,
+            account_type: Some(m.suggested_account_type),
+            tracking_mode: Some(m.suggested_tracking_mode),
+        })
+        .collect();
+    reset_sync_phase(
+        &ctx,
+        &item_id,
+        accounts,
+        vec![(
+            503,
+            json!({
+                "error_type": "INSTITUTION_ERROR",
+                "error_code": "INSTITUTION_UNAVAILABLE",
+                "error_message": "Institution temporarily unavailable",
+                "request_id": "req_map_fail"
+            }),
+        )],
+    )
+    .await;
+
+    let summary =
+        plaid_confirm_account_mapping_inner(&ctx.state, &item_id, decisions, Some(&ctx.budget.id))
+            .await
+            .unwrap();
+    assert_eq!(summary.item_id, item_id);
+    assert_eq!(summary.added_count, 0);
+    assert_eq!(
+        summary.error_code.as_deref(),
+        Some("INSTITUTION_UNAVAILABLE")
+    );
+    assert!(summary.error_message.is_some());
+}
+
+#[tokio::test]
 async fn goals_crud_and_recurring_bills_reuse_detector() {
     let ctx = make_ctx().await;
     // Seed a monthly recurring bill on an account.
