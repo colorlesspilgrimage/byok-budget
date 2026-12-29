@@ -1,6 +1,10 @@
-import { screen } from '@testing-library/react';
+import { configure, screen } from '@testing-library/react';
 import type { userEvent } from '@testing-library/user-event';
 import type { MockIpc } from '../lib/mockIpc';
+
+// Lazily loaded page/overlay chunks resolve asynchronously; allow slower CI
+// machines enough time for Suspense-driven content to appear.
+configure({ asyncUtilTimeout: 5000 });
 
 type User = ReturnType<typeof userEvent.setup>;
 

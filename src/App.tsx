@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Sparkles, Wallet } from 'lucide-react';
 import type { IpcBridge } from './lib/ipc';
 import { formatIpcError } from './lib/ipc';
@@ -24,11 +24,7 @@ import { ModalShell } from './components/common/ModalShell';
 import { AppHeader } from './components/shell/AppHeader';
 import { NewBudgetForm } from './components/common/NewBudgetForm';
 import { buildPageBodies } from './components/shell/pageBodies';
-import { TransactionModal } from './components/ledger/TransactionModal';
-import { BudgetPlanModal } from './components/ai/BudgetPlanModal';
-import { CommandPalette } from './components/common/CommandPalette';
-import { HelpShortcutsModal } from './components/common/HelpShortcutsModal';
-import { OnboardingWizard, type OnboardingCompletion } from './components/onboarding/OnboardingWizard';
+import type { OnboardingCompletion } from './components/onboarding/OnboardingWizard';
 import { AiActivationGate } from './components/ai/AiActivationGate';
 import { FeedView } from './components/feed/FeedView';
 import { AgentPanel } from './components/feed/AgentPanel';
@@ -41,6 +37,22 @@ import { formatBankSyncSummaries } from './lib/bankSummary';
 import { queryStoreFor, useQuery } from './lib/queryStore';
 import { invalidateDomains } from './lib/actions';
 import { WorkspaceProvider, type Workspace } from './lib/workspace';
+
+const TransactionModal = lazy(() =>
+  import('./components/ledger/TransactionModal').then((m) => ({ default: m.TransactionModal })),
+);
+const BudgetPlanModal = lazy(() =>
+  import('./components/ai/BudgetPlanModal').then((m) => ({ default: m.BudgetPlanModal })),
+);
+const CommandPalette = lazy(() =>
+  import('./components/common/CommandPalette').then((m) => ({ default: m.CommandPalette })),
+);
+const HelpShortcutsModal = lazy(() =>
+  import('./components/common/HelpShortcutsModal').then((m) => ({ default: m.HelpShortcutsModal })),
+);
+const OnboardingWizard = lazy(() =>
+  import('./components/onboarding/OnboardingWizard').then((m) => ({ default: m.OnboardingWizard })),
+);
 
 export const STARTUP_UPDATE_CHECK_DELAY_MS = 5000;
 
@@ -567,43 +579,55 @@ export function App({ ipc }: { ipc: IpcBridge }) {
           </ModalShell>
         )}
 
-        <CommandPalette
-          open={overlay?.kind === 'palette'}
-          onClose={() => setOverlay((cur) => (cur?.kind === 'palette' ? null : cur))}
-          handlers={actionHandlers}
-        />
-        <HelpShortcutsModal
-          open={overlay?.kind === 'help'}
-          onClose={() => setOverlay((cur) => (cur?.kind === 'help' ? null : cur))}
-        />
+        {overlay?.kind === 'palette' && (
+          <Suspense fallback={null}>
+            <CommandPalette
+              open
+              onClose={() => setOverlay((cur) => (cur?.kind === 'palette' ? null : cur))}
+              handlers={actionHandlers}
+            />
+          </Suspense>
+        )}
+        {overlay?.kind === 'help' && (
+          <Suspense fallback={null}>
+            <HelpShortcutsModal
+              open
+              onClose={() => setOverlay((cur) => (cur?.kind === 'help' ? null : cur))}
+            />
+          </Suspense>
+        )}
 
         {overlay?.kind === 'plan' && activeBudgetId && (
-          <BudgetPlanModal
-            ipc={ipc}
-            budgetId={activeBudgetId}
-            open
-            onClose={() => setOverlay(null)}
-            onApplied={() => {
-              setOverlay(null);
-              invalidateDomains(ipc, 'transactions', 'budgetMonth', 'accounts', 'goals');
-            }}
-          />
+          <Suspense fallback={null}>
+            <BudgetPlanModal
+              ipc={ipc}
+              budgetId={activeBudgetId}
+              open
+              onClose={() => setOverlay(null)}
+              onApplied={() => {
+                setOverlay(null);
+                invalidateDomains(ipc, 'transactions', 'budgetMonth', 'accounts', 'goals');
+              }}
+            />
+          </Suspense>
         )}
 
         {overlay?.kind === 'transaction' && (
           txnModalAccounts && txnModalAccounts.length > 0 && activeBudgetId ? (
-            <TransactionModal
-              ipc={ipc}
-              budgetId={activeBudgetId}
-              accounts={txnModalAccounts}
-              currencyCode={currencyCode}
-              existing={overlay.txn}
-              onClose={() => setOverlay(null)}
-              onSaved={async () => {
-                setOverlay(null);
-                invalidateDomains(ipc, 'transactions', 'budgetMonth', 'accounts', 'categories', 'goals');
-              }}
-            />
+            <Suspense fallback={null}>
+              <TransactionModal
+                ipc={ipc}
+                budgetId={activeBudgetId}
+                accounts={txnModalAccounts}
+                currencyCode={currencyCode}
+                existing={overlay.txn}
+                onClose={() => setOverlay(null)}
+                onSaved={async () => {
+                  setOverlay(null);
+                  invalidateDomains(ipc, 'transactions', 'budgetMonth', 'accounts', 'categories', 'goals');
+                }}
+              />
+            </Suspense>
           ) : (
             <ModalShell
               title="New transaction"
@@ -665,7 +689,9 @@ export function App({ ipc }: { ipc: IpcBridge }) {
         )}
 
         {onboardingOpen && (
-          <OnboardingWizard budgets={budgets} onCompleted={handleOnboardingCompleted} />
+          <Suspense fallback={null}>
+            <OnboardingWizard budgets={budgets} onCompleted={handleOnboardingCompleted} />
+          </Suspense>
         )}
 
         {aiGateNeeded && readiness && (
