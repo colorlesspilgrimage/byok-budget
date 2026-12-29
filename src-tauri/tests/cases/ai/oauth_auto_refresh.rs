@@ -1,7 +1,5 @@
 //! Integration tests for OAuth subscription auto-refresh and lockout interaction.
 
-mod common;
-
 use base64::Engine;
 use byok_budget_lib::ai::activation::{
     compute_ai_readiness, parse_cli_subscription_credentials,
@@ -36,7 +34,7 @@ fn claude_creds(access: &str, refresh: Option<&str>, expires_at_ms: i64) -> Stri
 }
 
 async fn upsert_anthropic_oauth(
-    h: &common::Harness,
+    h: &crate::common::Harness,
     base_url: &str,
 ) -> byok_budget_lib::ai::store::AiProviderView {
     ai_upsert_provider_inner(
@@ -98,7 +96,7 @@ async fn mount_claude_token_endpoint(
 
 #[tokio::test]
 async fn expired_claude_import_refreshes_rotates_rt_and_keeps_activation_unlocked() {
-    let h = common::Harness::new("subtract-from-next-month-to-budget")
+    let h = crate::common::Harness::new("subtract-from-next-month-to-budget")
         .await
         .unwrap();
     let server = MockServer::start().await;
@@ -200,7 +198,7 @@ async fn expired_claude_import_refreshes_rotates_rt_and_keeps_activation_unlocke
 
 #[tokio::test]
 async fn external_key_overwrite_and_manual_save_still_lock_out() {
-    let h = common::Harness::new("subtract-from-next-month-to-budget")
+    let h = crate::common::Harness::new("subtract-from-next-month-to-budget")
         .await
         .unwrap();
     let server = MockServer::start().await;
@@ -257,7 +255,7 @@ async fn external_key_overwrite_and_manual_save_still_lock_out() {
 
 #[tokio::test]
 async fn invalid_grant_sets_terminal_error_locks_readiness_and_recovers_on_reimport() {
-    let h = common::Harness::new("subtract-from-next-month-to-budget")
+    let h = crate::common::Harness::new("subtract-from-next-month-to-budget")
         .await
         .unwrap();
     let server = MockServer::start().await;
@@ -341,7 +339,7 @@ async fn invalid_grant_sets_terminal_error_locks_readiness_and_recovers_on_reimp
 
 #[tokio::test]
 async fn transient_refresh_failures_do_not_lock_out_or_drop_tokens() {
-    let h = common::Harness::new("subtract-from-next-month-to-budget")
+    let h = crate::common::Harness::new("subtract-from-next-month-to-budget")
         .await
         .unwrap();
     let server = MockServer::start().await;
@@ -477,7 +475,7 @@ async fn codex_credentials_parse_jwt_exp_and_refresh_uses_official_json_contract
 
 #[tokio::test]
 async fn clear_and_delete_provider_remove_refresh_tokens_and_metadata() {
-    let h = common::Harness::new("subtract-from-next-month-to-budget")
+    let h = crate::common::Harness::new("subtract-from-next-month-to-budget")
         .await
         .unwrap();
     let server = MockServer::start().await;

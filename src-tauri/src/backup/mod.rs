@@ -8,115 +8,11 @@ use serde_json::{Map, Value};
 use sqlx::SqlitePool;
 
 use crate::db::budgets::Budget;
+use crate::db::schema;
 use crate::importer::compute_import_hash;
 use crate::ledger::{new_id, now_iso, LedgerError};
 
 pub const FULL_JSON_FORMAT_VERSION: u32 = 1;
-
-const ACCT_COLS_ARR: &[&str] = &[
-    "id",
-    "budget_id",
-    "type",
-    "name",
-    "mask",
-    "currency_code",
-    "starting_balance_minor",
-    "starting_balance_date",
-    "is_closed",
-    "include_in_budget",
-    "plaid_account_id",
-    "plaid_item_id",
-    "plaid_balance_current_minor",
-    "plaid_balance_updated_at",
-    "sort_order",
-    "created_at",
-    "updated_at",
-];
-const GROUP_COLS_ARR: &[&str] = &["id", "budget_id", "name", "sort_order", "is_archived"];
-const CAT_COLS_ARR: &[&str] = &[
-    "id",
-    "budget_id",
-    "group_id",
-    "name",
-    "is_income",
-    "is_credit_card_payment",
-    "account_id",
-    "sort_order",
-    "is_archived",
-];
-const PAYEE_COLS_ARR: &[&str] = &[
-    "id",
-    "budget_id",
-    "display_name",
-    "normalized_name",
-    "default_category_id",
-];
-const TXN_COLS_ARR: &[&str] = &[
-    "id",
-    "budget_id",
-    "account_id",
-    "posted_date",
-    "amount_minor",
-    "payee_id",
-    "raw_payee",
-    "normalized_payee",
-    "memo",
-    "is_cleared",
-    "is_reconciled",
-    "pending",
-    "source",
-    "is_opening_balance",
-    "external_id",
-    "pending_transaction_id",
-    "import_hash",
-    "import_batch_id",
-    "transfer_pair_id",
-    "category_id",
-    "plaid_pfc_primary",
-    "plaid_pfc_detailed",
-    "user_edited_fields_json",
-    "source_deleted_at",
-    "review_status",
-    "suggested_category_id",
-    "suggested_payee",
-    "ai_confidence",
-    "ai_dismissed",
-    "ai_suggested_at",
-    "created_at",
-    "updated_at",
-];
-const SPLIT_COLS_ARR: &[&str] = &[
-    "id",
-    "transaction_id",
-    "category_id",
-    "amount_minor",
-    "memo",
-    "sort_order",
-];
-const BM_COLS_ARR: &[&str] = &["id", "budget_id", "month", "income_held_minor", "notes"];
-const ALLOC_COLS_ARR: &[&str] = &["budget_month_id", "category_id", "budgeted_minor"];
-const RULES_COLS_ARR: &[&str] = &[
-    "id",
-    "budget_id",
-    "priority",
-    "name",
-    "conditions_json",
-    "actions_json",
-    "enabled",
-    "source",
-    "hit_count",
-    "created_at",
-    "updated_at",
-];
-const MEM_COLS_ARR: &[&str] = &[
-    "id",
-    "budget_id",
-    "normalized_payee",
-    "category_id",
-    "confirmed_count",
-    "last_used_at",
-    "created_at",
-];
 
 fn row_to_json_map(row: &sqlx::sqlite::SqliteRow, cols: &[&str]) -> Result<Value, LedgerError> {
     crate::db::sqlite_row_to_json(row, cols).map_err(LedgerError::from)
@@ -470,23 +366,48 @@ pub async fn export_full_json_value(
         "epoch_month": budget.epoch_month,
     });
 
-    let accounts = query_json_rows(pool, "accounts", ACCT_COLS_ARR, budget_id).await?;
-    let groups = query_json_rows(pool, "category_groups", GROUP_COLS_ARR, budget_id).await?;
-    let categories = query_json_rows(pool, "categories", CAT_COLS_ARR, budget_id).await?;
-    let payees = query_json_rows(pool, "payees", PAYEE_COLS_ARR, budget_id).await?;
-    let mut transactions = query_json_rows(pool, "transactions", TXN_COLS_ARR, budget_id).await?;
+    let accounts = query_json_rows(
+        pool,
+        schema::ACCOUNTS.table,
+        schema::ACCOUNTS.cols,
+        budget_id,
+    )
+    .await?;
+    let groups = query_json_rows(
+        pool,
+        schema::CATEGORY_GROUPS.table,
+        schema::CATEGORY_GROUPS.cols,
+        budget_id,
+    )
+    .await?;
+    let categories = query_json_rows(
+        pool,
+        schema::CATEGORIES.table,
+        schema::CATEGORIES.cols,
+        budget_id,
+    )
+    .await?;
+    let payees =
+        query_json_rows(pool, schema::PAYEES.table, schema::PAYEES.cols, budget_id).await?;
+    let mut transactions = query_json_rows(
+        pool,
+        schema::TRANSACTIONS.table,
+        schema::TRANSACTIONS.cols,
+        budget_id,
+    )
+    .await?;
 
     // Attach splits inside each transaction object.
     let split_rows = sqlx::query(&format!(
         "SELECT s.{} FROM transaction_splits s JOIN transactions t ON t.id = s.transaction_id WHERE t.budget_id = ?1 ORDER BY s.sort_order ASC",
-        SPLIT_COLS_ARR.join(", s.")
+        schema::TRANSACTION_SPLITS.cols.join(", s.")
     ))
     .bind(budget_id)
     .fetch_all(pool)
     .await?;
     let mut splits_by_txn: HashMap<String, Vec<Value>> = HashMap::new();
     for r in &split_rows {
-        let v = row_to_json_map(r, SPLIT_COLS_ARR)?;
+        let v = row_to_json_map(r, schema::TRANSACTION_SPLITS.cols)?;
         if let Some(tid) = v.get("transaction_id").and_then(Value::as_str) {
             splits_by_txn.entry(tid.to_string()).or_default().push(v);
         }
@@ -503,7 +424,13 @@ pub async fn export_full_json_value(
         }
     }
 
-    let budget_months = query_json_rows(pool, "budget_months", BM_COLS_ARR, budget_id).await?;
+    let budget_months = query_json_rows(
+        pool,
+        schema::BUDGET_MONTHS.table,
+        schema::BUDGET_MONTHS.cols,
+        budget_id,
+    )
+    .await?;
     let alloc_rows = sqlx::query(
         "SELECT ba.budget_month_id, ba.category_id, ba.budgeted_minor FROM budget_allocations ba \
          JOIN budget_months bm ON bm.id = ba.budget_month_id WHERE bm.budget_id = ?1 ORDER BY bm.month ASC",
@@ -513,11 +440,17 @@ pub async fn export_full_json_value(
     .await?;
     let mut allocs = Vec::with_capacity(alloc_rows.len());
     for r in &alloc_rows {
-        allocs.push(row_to_json_map(r, ALLOC_COLS_ARR)?);
+        allocs.push(row_to_json_map(r, schema::BUDGET_ALLOCATIONS.cols)?);
     }
 
-    let rules = query_json_rows(pool, "rules", RULES_COLS_ARR, budget_id).await?;
-    let memory = query_json_rows(pool, "merchant_memory", MEM_COLS_ARR, budget_id).await?;
+    let rules = query_json_rows(pool, schema::RULES.table, schema::RULES.cols, budget_id).await?;
+    let memory = query_json_rows(
+        pool,
+        schema::MERCHANT_MEMORY.table,
+        schema::MERCHANT_MEMORY.cols,
+        budget_id,
+    )
+    .await?;
 
     Ok(json!({
         "format_version": FULL_JSON_FORMAT_VERSION,
@@ -796,7 +729,7 @@ pub async fn import_full_json_tx(
             "created_at": a.get("created_at").and_then(Value::as_str).unwrap_or(&now),
             "updated_at": a.get("updated_at").and_then(Value::as_str).unwrap_or(&now),
         });
-        insert_remapped_row(tx, "accounts", ACCT_COLS_ARR, &row).await?;
+        insert_remapped_row(tx, schema::ACCOUNTS.table, schema::ACCOUNTS.cols, &row).await?;
     }
 
     // Category groups.
@@ -811,7 +744,13 @@ pub async fn import_full_json_tx(
             "sort_order": i64_field(&g, "sort_order", 0),
             "is_archived": i64_field(&g, "is_archived", 0),
         });
-        insert_remapped_row(tx, "category_groups", GROUP_COLS_ARR, &row).await?;
+        insert_remapped_row(
+            tx,
+            schema::CATEGORY_GROUPS.table,
+            schema::CATEGORY_GROUPS.cols,
+            &row,
+        )
+        .await?;
     }
 
     // Categories (insert non-CC first, then CC categories so account FK satisfied either way).
@@ -841,7 +780,8 @@ pub async fn import_full_json_tx(
                 "sort_order": i64_field(c, "sort_order", 0),
                 "is_archived": i64_field(c, "is_archived", 0),
             });
-            insert_remapped_row(tx, "categories", CAT_COLS_ARR, &row).await?;
+            insert_remapped_row(tx, schema::CATEGORIES.table, schema::CATEGORIES.cols, &row)
+                .await?;
         }
     }
 
@@ -861,7 +801,7 @@ pub async fn import_full_json_tx(
             "normalized_name": str_field(&p, "normalized_name")?,
             "default_category_id": def_cat,
         });
-        insert_remapped_row(tx, "payees", PAYEE_COLS_ARR, &row).await?;
+        insert_remapped_row(tx, schema::PAYEES.table, schema::PAYEES.cols, &row).await?;
     }
 
     // Budget months & allocations.
@@ -876,7 +816,13 @@ pub async fn import_full_json_tx(
             "income_held_minor": bm.get("income_held_minor").cloned().unwrap_or(Value::Null),
             "notes": bm.get("notes").and_then(Value::as_str).unwrap_or(""),
         });
-        insert_remapped_row(tx, "budget_months", BM_COLS_ARR, &row).await?;
+        insert_remapped_row(
+            tx,
+            schema::BUDGET_MONTHS.table,
+            schema::BUDGET_MONTHS.cols,
+            &row,
+        )
+        .await?;
     }
     for ba in arr("budget_allocations") {
         let old_mid = str_field(&ba, "budget_month_id")?;
@@ -891,7 +837,13 @@ pub async fn import_full_json_tx(
             "budget_month_id": nm, "category_id": nc,
             "budgeted_minor": i64_field(&ba, "budgeted_minor", 0),
         });
-        insert_remapped_row(tx, "budget_allocations", ALLOC_COLS_ARR, &row).await?;
+        insert_remapped_row(
+            tx,
+            schema::BUDGET_ALLOCATIONS.table,
+            schema::BUDGET_ALLOCATIONS.cols,
+            &row,
+        )
+        .await?;
     }
 
     // Transactions + splits. Remap pair ids, account ids, categories, payees.
@@ -966,7 +918,13 @@ pub async fn import_full_json_tx(
             "created_at": t.get("created_at").and_then(Value::as_str).unwrap_or(&now),
             "updated_at": t.get("updated_at").and_then(Value::as_str).unwrap_or(&now),
         });
-        insert_remapped_row(tx, "transactions", TXN_COLS_ARR, &row).await?;
+        insert_remapped_row(
+            tx,
+            schema::TRANSACTIONS.table,
+            schema::TRANSACTIONS.cols,
+            &row,
+        )
+        .await?;
     }
 
     for (t, new_tid) in &imported_txns {
@@ -984,7 +942,13 @@ pub async fn import_full_json_tx(
                     "memo": s.get("memo").and_then(Value::as_str).unwrap_or(""),
                     "sort_order": i64_field(s, "sort_order", 0),
                 });
-                insert_remapped_row(tx, "transaction_splits", SPLIT_COLS_ARR, &row).await?;
+                insert_remapped_row(
+                    tx,
+                    schema::TRANSACTION_SPLITS.table,
+                    schema::TRANSACTION_SPLITS.cols,
+                    &row,
+                )
+                .await?;
             }
         }
     }
@@ -1051,7 +1015,7 @@ pub async fn import_full_json_tx(
             "created_at": r.get("created_at").and_then(Value::as_str).unwrap_or(&now),
             "updated_at": r.get("updated_at").and_then(Value::as_str).unwrap_or(&now),
         });
-        insert_remapped_row(tx, "rules", RULES_COLS_ARR, &row).await?;
+        insert_remapped_row(tx, schema::RULES.table, schema::RULES.cols, &row).await?;
     }
 
     // Merchant memory.
@@ -1068,7 +1032,13 @@ pub async fn import_full_json_tx(
             "last_used_at": m.get("last_used_at").and_then(Value::as_str).unwrap_or(&now),
             "created_at": m.get("created_at").and_then(Value::as_str).unwrap_or(&now),
         });
-        insert_remapped_row(tx, "merchant_memory", MEM_COLS_ARR, &row).await?;
+        insert_remapped_row(
+            tx,
+            schema::MERCHANT_MEMORY.table,
+            schema::MERCHANT_MEMORY.cols,
+            &row,
+        )
+        .await?;
     }
 
     let _ = old_budget_id;

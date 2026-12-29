@@ -2,13 +2,12 @@
 //! structured drafts, privacy-scoped proposal/chat tools, proposal apply/reject/rebase/expiry/undo,
 //! agent loop safety (allowlist, proposal cap, max rounds, cost caps, cancellation), and history.
 
-mod common;
-
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::common::assert_master_identity;
 use byok_budget_lib::ai::budget_plan::{
     build_budget_history_stats, fit_budget_plan_proposal_inner, fit_budget_plan_to_pool,
     generate_budget_plan_inner, AllocationItemInput, BudgetPlanDraft,
@@ -43,7 +42,6 @@ use byok_budget_lib::commands::ledger::{
 use byok_budget_lib::commands::undo::undo_change_batch_inner;
 use byok_budget_lib::ledger::models::UpdateTransactionInput;
 use byok_budget_lib::ledger::models::{CreateCategoryInput, CreateGroupInput};
-use common::assert_master_identity;
 use proptest::prelude::*;
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
@@ -186,7 +184,7 @@ impl InferenceGateway for ScriptedGateway {
     }
 }
 
-async fn setup_provider(h: &common::Harness, local: bool) -> String {
+async fn setup_provider(h: &crate::common::Harness, local: bool) -> String {
     let base_url = if local {
         "http://127.0.0.1:11434/v1".to_string()
     } else {
@@ -221,7 +219,7 @@ async fn setup_provider(h: &common::Harness, local: bool) -> String {
     p.id
 }
 
-async fn ensure_cat(h: &common::Harness, name: &str) -> String {
+async fn ensure_cat(h: &crate::common::Harness, name: &str) -> String {
     let tree = list_category_tree_inner(&h.state, &h.budget.id)
         .await
         .unwrap();
@@ -259,7 +257,7 @@ async fn ensure_cat(h: &common::Harness, name: &str) -> String {
     .id
 }
 
-async fn seed_cats(h: &common::Harness) {
+async fn seed_cats(h: &crate::common::Harness) {
     for n in ["Dining", "Rent", "Groceries", "Restaurants"] {
         ensure_cat(h, n).await;
     }
@@ -289,7 +287,7 @@ fn text_out(text: &str) -> ChatCompletionOut {
     }
 }
 
-async fn revision(h: &common::Harness) -> i64 {
+async fn revision(h: &crate::common::Harness) -> i64 {
     sqlx::query_scalar("SELECT revision FROM budgets WHERE id = ?1")
         .bind(&h.budget.id)
         .fetch_one(h.state.db.pool())
@@ -298,7 +296,7 @@ async fn revision(h: &common::Harness) -> i64 {
 }
 
 fn tool_ctx<'a>(
-    h: &'a common::Harness,
+    h: &'a crate::common::Harness,
     scope: &'a PrivacyScope,
     account_aliases: HashMap<String, String>,
     excluded: std::collections::HashSet<String>,
@@ -320,7 +318,7 @@ fn tool_ctx<'a>(
 
 #[tokio::test]
 async fn migration_0005_schema_and_cascades_and_chat_memos_scope() {
-    let h = common::Harness::new("subtract-from-next-month-to-budget")
+    let h = crate::common::Harness::new("subtract-from-next-month-to-budget")
         .await
         .unwrap();
     seed_cats(&h).await;
@@ -496,7 +494,7 @@ proptest! {
 
 #[tokio::test]
 async fn budget_history_stats_exclude_transfers_opening_pending_and_tombstones() {
-    let h = common::Harness::new("subtract-from-next-month-to-budget")
+    let h = crate::common::Harness::new("subtract-from-next-month-to-budget")
         .await
         .unwrap();
     seed_cats(&h).await;
@@ -592,7 +590,7 @@ async fn budget_history_stats_exclude_transfers_opening_pending_and_tombstones()
 
 #[tokio::test]
 async fn budget_plan_master_switch_cap_prompt_sanitization_and_pending_only() {
-    let h = common::Harness::new("subtract-from-next-month-to-budget")
+    let h = crate::common::Harness::new("subtract-from-next-month-to-budget")
         .await
         .unwrap();
     seed_cats(&h).await;
@@ -843,7 +841,7 @@ async fn budget_plan_master_switch_cap_prompt_sanitization_and_pending_only() {
 
 #[tokio::test]
 async fn proposal_stale_zero_writes_reject_expiry_and_rebase() {
-    let h = common::Harness::new("subtract-from-next-month-to-budget")
+    let h = crate::common::Harness::new("subtract-from-next-month-to-budget")
         .await
         .unwrap();
     seed_cats(&h).await;
@@ -1091,7 +1089,7 @@ fn cat_bud(m: &byok_budget_lib::budget::engine::BudgetMonthSummary, name: &str) 
         .budgeted_minor
 }
 
-async fn txn_cat_id(h: &common::Harness, id: &str) -> Option<String> {
+async fn txn_cat_id(h: &crate::common::Harness, id: &str) -> Option<String> {
     sqlx::query_scalar("SELECT category_id FROM transactions WHERE id = ?1")
         .bind(id)
         .fetch_one(h.state.db.pool())
@@ -1105,7 +1103,7 @@ async fn txn_cat_id(h: &common::Harness, id: &str) -> Option<String> {
 
 #[tokio::test]
 async fn recurring_bills_detector_heuristics_and_exclusions() {
-    let h = common::Harness::new("subtract-from-next-month-to-budget")
+    let h = crate::common::Harness::new("subtract-from-next-month-to-budget")
         .await
         .unwrap();
     seed_cats(&h).await;
@@ -1172,7 +1170,7 @@ async fn recurring_bills_detector_heuristics_and_exclusions() {
 
 #[tokio::test]
 async fn tools_privacy_scoping_limits_and_simulation_no_writes() {
-    let h = common::Harness::new("subtract-from-next-month-to-budget")
+    let h = crate::common::Harness::new("subtract-from-next-month-to-budget")
         .await
         .unwrap();
     seed_cats(&h).await;
@@ -1349,7 +1347,7 @@ async fn tools_privacy_scoping_limits_and_simulation_no_writes() {
 
 #[tokio::test]
 async fn chat_loop_readonly_and_proposal_flows_privacy_and_live_card_refresh() {
-    let h = common::Harness::new("subtract-from-next-month-to-budget")
+    let h = crate::common::Harness::new("subtract-from-next-month-to-budget")
         .await
         .unwrap();
     seed_cats(&h).await;
@@ -1568,7 +1566,7 @@ async fn chat_loop_readonly_and_proposal_flows_privacy_and_live_card_refresh() {
 
 #[tokio::test]
 async fn chat_loop_proposal_limit_and_max_tool_rounds_and_per_round_cost_cap() {
-    let h = common::Harness::new("subtract-from-next-month-to-budget")
+    let h = crate::common::Harness::new("subtract-from-next-month-to-budget")
         .await
         .unwrap();
     seed_cats(&h).await;
@@ -1738,7 +1736,7 @@ async fn chat_loop_proposal_limit_and_max_tool_rounds_and_per_round_cost_cap() {
 
 #[tokio::test]
 async fn chat_cancellation_is_prompt_and_persists_user_and_partial_assistant_text() {
-    let h = common::Harness::new("subtract-from-next-month-to-budget")
+    let h = crate::common::Harness::new("subtract-from-next-month-to-budget")
         .await
         .unwrap();
     seed_cats(&h).await;
@@ -1811,7 +1809,7 @@ async fn chat_cancellation_is_prompt_and_persists_user_and_partial_assistant_tex
 
 #[tokio::test]
 async fn interactive_permit_shares_provider_semaphore_and_chat_checks_master_switch() {
-    let h = common::Harness::new("subtract-from-next-month-to-budget")
+    let h = crate::common::Harness::new("subtract-from-next-month-to-budget")
         .await
         .unwrap();
     seed_cats(&h).await;
@@ -1922,7 +1920,7 @@ fn stress_hamilton_25k_proptest_cases() {
 #[tokio::test]
 #[ignore = "10k transactions stress; run with --release -- --ignored"]
 async fn stress_10k_transactions_tools_and_recurring() {
-    let h = common::Harness::new("subtract-from-next-month-to-budget")
+    let h = crate::common::Harness::new("subtract-from-next-month-to-budget")
         .await
         .unwrap();
     seed_cats(&h).await;
@@ -2016,7 +2014,7 @@ async fn stress_10k_transactions_tools_and_recurring() {
 
 #[tokio::test]
 async fn category_spending_tool_includes_splits_excludes_off_budget_and_nets_refunds() {
-    let h = common::Harness::new("subtract-from-next-month-to-budget")
+    let h = crate::common::Harness::new("subtract-from-next-month-to-budget")
         .await
         .unwrap();
     let acct = h
@@ -2129,7 +2127,7 @@ async fn category_spending_tool_includes_splits_excludes_off_budget_and_nets_ref
 
 #[tokio::test]
 async fn chat_user_message_over_32000_chars_rejected_before_provider_call() {
-    let h = common::Harness::new("subtract-from-next-month-to-budget")
+    let h = crate::common::Harness::new("subtract-from-next-month-to-budget")
         .await
         .unwrap();
     let ctx = AiGatewayContext {

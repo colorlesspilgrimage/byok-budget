@@ -25,7 +25,7 @@ pub struct Account {
     pub updated_at: String,
 }
 
-pub const ACCOUNT_COLS: &str = "id, budget_id, type, name, mask, currency_code, starting_balance_minor, starting_balance_date, is_closed, include_in_budget, plaid_account_id, plaid_item_id, plaid_balance_current_minor, plaid_balance_updated_at, sort_order, created_at, updated_at";
+pub use crate::db::schema::ACCOUNTS_COLS as ACCOUNT_COLS;
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
 #[serde(rename_all = "camelCase")]

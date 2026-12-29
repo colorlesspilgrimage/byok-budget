@@ -1,7 +1,6 @@
-mod common;
-
 use std::path::{Path, PathBuf};
 
+use crate::common::Harness;
 use byok_budget_lib::backup::encrypted::{
     create_encrypted_backup, inspect_encrypted_backup, restore_encrypted_backup, BACKUP_MAGIC,
 };
@@ -37,7 +36,6 @@ use byok_budget_lib::ledger::models::{
 };
 use byok_budget_lib::rules::service::RuleScopeInput;
 use byok_budget_lib::rules::CreateRuleInput;
-use common::Harness;
 use serde_json::{json, Value};
 use std::os::unix::fs::PermissionsExt;
 
@@ -1555,9 +1553,9 @@ async fn csv_exports_neutralize_formula_cells_and_encrypted_cap_is_512_mib() {
 
 #[tokio::test]
 async fn migration_0007_indexes_cache_drop_and_coalesced_csv_undo() -> anyhow::Result<()> {
+    use crate::common::cat;
     use byok_budget_lib::commands::undo::undo_change_batch_inner;
     use byok_budget_lib::importer::{CommitCsvImportInput, CsvMapping};
-    use common::cat;
 
     let h = Harness::new("subtract-from-next-month-to-budget")
         .await

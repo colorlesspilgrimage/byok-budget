@@ -12,7 +12,7 @@ use crate::ledger::{
     is_cash_account_type, new_id, now_iso, validate_iso_date, validate_ym, LedgerError,
 };
 
-pub const TXN_COLS_UNPREFIXED: &str = "id, budget_id, account_id, posted_date, amount_minor, payee_id, raw_payee, normalized_payee, memo, is_cleared, is_reconciled, pending, source, is_opening_balance, external_id, pending_transaction_id, import_hash, import_batch_id, transfer_pair_id, category_id, plaid_pfc_primary, plaid_pfc_detailed, user_edited_fields_json, source_deleted_at, review_status, suggested_category_id, suggested_payee, ai_confidence, ai_dismissed, ai_suggested_at, created_at, updated_at";
+pub use crate::db::schema::TRANSACTIONS_COLS as TXN_COLS_UNPREFIXED;
 
 pub async fn get_transaction_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
