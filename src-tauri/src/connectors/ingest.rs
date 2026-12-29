@@ -354,10 +354,11 @@ pub fn plan_bank_txn_update(
     if !next_is_mapped && existing.is_reconciled == 0 && existing.split_count == 0 {
         review_status = "needs_review".to_string();
     }
-    if policy.reconciled_forces_ok_review && existing.is_reconciled == 1 {
-        if review_status != "needs_review" {
-            review_status = "ok".to_string();
-        }
+    if policy.reconciled_forces_ok_review
+        && existing.is_reconciled == 1
+        && review_status != "needs_review"
+    {
+        review_status = "ok".to_string();
     }
 
     let refresh_payee = !edited_has("payee_id");
