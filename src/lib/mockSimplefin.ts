@@ -14,86 +14,25 @@ import type {
 } from '../types';
 import type { MockBudgetState } from './mockEngine';
 import { MockIpcError, todayIsoDate } from './money';
+import {
+  findBudgetForMapping,
+  localBalanceMinor,
+  nowIso,
+  transactionRowSeed,
+} from './mockSeeds/common';
+import type { MockConnectorHostBase } from './mockSeeds/common';
+import {
+  MOCK_SIMPLEFIN_INSTITUTION,
+  parseSimplefinSetupToken,
+  simplefinConnectionSeed,
+  simplefinSyncSamples,
+} from './mockSeeds/simplefinSeeds';
+import type {
+  MockSimplefinAccountInternal,
+  MockSimplefinConnectionInternal,
+} from './mockSeeds/simplefinSeeds';
 
-interface MockSimplefinAccountInternal {
-  simplefinAccountId: string;
-  name: string;
-  institutionName: string;
-  currency: string;
-  balanceMinor: number;
-  availableBalanceMinor: number | null;
-  trackingMode: string;
-  linkedLocalAccountId: string | null;
-}
-
-interface MockSimplefinConnectionInternal {
-  connectionId: string;
-  label: string;
-  status: SimplefinConnectionView['status'];
-  lastSyncAt: string | null;
-  lastErrorCode: string | null;
-  lastErrorMessage: string | null;
-  consecutiveErrors: number;
-  accounts: MockSimplefinAccountInternal[];
-  lastSyncSummary: SimplefinSyncSummary | null;
-  /** Last4 of the setup token only — never the token or access URL. */
-  tokenLast4: string | null;
-}
-
-export interface MockSimplefinHost {
-  getState(budgetId: string): MockBudgetState;
-  getBudget(budgetId: string): Budget;
-  listBudgetsRaw(): Budget[];
-  nextUid(prefix: string): string;
-  runMutation<T>(
-    budgetId: string,
-    description: string,
-    fn: (s: MockBudgetState, b: Budget) => T,
-    source?: string,
-    out?: { changeBatchId: string | null },
-  ): T;
-  createAccount(input: {
-    budgetId: string;
-    type: AccountType;
-    name: string;
-    mask?: string | null;
-    startingBalanceMinor?: number | null;
-    startingBalanceDate?: string | null;
-    includeInBudget?: boolean | null;
-  }): Promise<Account>;
-}
-
-function nowIso(): string {
-  return new Date().toISOString();
-}
-
-const MOCK_INSTITUTION = 'Mock SimpleFIN Credit Union';
-const MOCK_LABEL = 'SimpleFIN Bridge (Mock)';
-
-function mockAccounts(): MockSimplefinAccountInternal[] {
-  return [
-    {
-      simplefinAccountId: 'sfin-acc-check',
-      name: 'Checking',
-      institutionName: MOCK_INSTITUTION,
-      currency: 'USD',
-      balanceMinor: 250_000,
-      availableBalanceMinor: 250_000,
-      trackingMode: 'budget',
-      linkedLocalAccountId: null,
-    },
-    {
-      simplefinAccountId: 'sfin-acc-sav',
-      name: 'Savings',
-      institutionName: MOCK_INSTITUTION,
-      currency: 'USD',
-      balanceMinor: 150_000,
-      availableBalanceMinor: 150_000,
-      trackingMode: 'budget',
-      linkedLocalAccountId: null,
-    },
-  ];
-}
+export type MockSimplefinHost = MockConnectorHostBase;
 
 function suggestedAccountTypeFor(name: string | null): AccountType {
   const lower = (name ?? '').toLowerCase();
@@ -119,22 +58,7 @@ export class MockSimplefinService {
   }
 
   private validateToken(token: string): string {
-    const trimmed = token.trim();
-    if (!trimmed) throw new MockIpcError('validation_error', 'SimpleFIN setup token must not be empty');
-    if (trimmed.length < 4) throw new MockIpcError('validation_error', 'SimpleFIN setup token is too short');
-    if (trimmed.includes('reauth-fail')) {
-      throw new MockIpcError('validation_error', 'SimpleFIN Bridge rejected the setup token');
-    }
-    // Tokens are base64 claim URLs in the real protocol; accept any plausible string.
-    try {
-      const decoded = atob(trimmed);
-      if (decoded) {
-        // Deliberately discard decoded contents — never retain credentials in mock state.
-      }
-    } catch {
-      // Not base64 — fine, mock accepts arbitrary plausible tokens.
-    }
-    return trimmed;
+    return parseSimplefinSetupToken(token);
   }
 
   async simplefinGetConfig(): Promise<SimplefinConfigView> {
@@ -166,40 +90,27 @@ export class MockSimplefinService {
   async simplefinConnectToken(token: string, _budgetId?: string | null): Promise<SimplefinConnectResult> {
     const trimmed = this.validateToken(token);
     const connectionId = this.host.nextUid('sfin-conn');
-    const needsReauth = trimmed.includes('needs-reauth');
-    const conn: MockSimplefinConnectionInternal = {
+    const conn = simplefinConnectionSeed({
       connectionId,
-      label: MOCK_LABEL,
-      status: needsReauth ? 'needs_reauth' : 'active',
-      lastSyncAt: null,
-      lastErrorCode: needsReauth ? 'con.auth' : null,
-      lastErrorMessage: needsReauth ? 'Authentication required' : null,
-      consecutiveErrors: needsReauth ? 1 : 0,
-      accounts: mockAccounts(),
-      lastSyncSummary: null,
       tokenLast4: trimmed.slice(-4),
-    };
+      needsReauth: trimmed.includes('needs-reauth'),
+    });
     this.connections.set(connectionId, conn);
     return {
       connectionId,
-      institutionName: MOCK_INSTITUTION,
+      institutionName: MOCK_SIMPLEFIN_INSTITUTION,
       accountCount: conn.accounts.length,
     };
   }
 
   private findBudgetForMapping(budgetId?: string | null): Budget {
-    const b = budgetId ? this.host.getBudget(budgetId) : this.host.listBudgetsRaw()[0];
-    if (!b) throw new MockIpcError('validation_error', 'create a budget before linking bank accounts');
-    return b;
+    return findBudgetForMapping(this.host, budgetId);
   }
 
   private localBalanceFor(state: MockBudgetState, localAccountId: string | null): number | null {
     if (!localAccountId) return null;
     const acct = state.accounts.find((a) => a.id === localAccountId);
-    if (!acct) return null;
-    return state.txns
-      .filter((t) => t.accountId === acct.id && t.sourceDeletedAt === null && t.pending === 0)
-      .reduce((sum, t) => sum + t.amountMinor, 0);
+    return acct ? localBalanceMinor(state, acct.id) : null;
   }
 
   private localBalanceAcrossBudgets(localAccountId: string | null): number | null {
@@ -394,14 +305,7 @@ export class MockSimplefinService {
         continue;
       }
 
-      const samples: Array<{ key: string; payee: string; amountMinor: number; categoryName: string | null }> = [
-        { key: '1', payee: 'Grocery Market', amountMinor: -4250, categoryName: 'Groceries' },
-        { key: '2', payee: 'Coffee Shop', amountMinor: -575, categoryName: 'Dining Out' },
-        { key: '3', payee: 'Hardware Store', amountMinor: -1899, categoryName: null },
-      ];
-      if (this.config.includePending) {
-        samples.push({ key: 'p1', payee: 'Pending Card Authorization', amountMinor: -1200, categoryName: null });
-      }
+      const samples = simplefinSyncSamples(this.config.includePending);
 
       this.host.runMutation(
         budget.id,
@@ -430,35 +334,22 @@ export class MockSimplefinService {
                 )?.id ?? uncatId);
             const mappedUser = !isPending && categoryId !== null && categoryId !== uncatId;
             const now = nowIso();
-            s.txns.push({
+            s.txns.push(transactionRowSeed({
               id: this.host.nextUid('txn'),
               budgetId: budget.id,
               accountId: local.id,
               postedDate: date,
               amountMinor: sample.amountMinor,
-              payeeId: null,
               rawPayee: sample.payee,
-              normalizedPayee: sample.payee.toLowerCase(),
-              memo: '',
-              isCleared: isPending ? 0 : 1,
-              isReconciled: 0,
-              pending: isPending ? 1 : 0,
               source: 'simplefin',
-              isOpeningBalance: 0,
+              isCleared: isPending ? 0 : 1,
+              pending: isPending ? 1 : 0,
               externalId,
-              pendingTransactionId: null,
-              importHash: null,
-              importBatchId: null,
-              transferPairId: null,
               categoryId,
-              plaidPfcPrimary: null,
-              plaidPfcDetailed: null,
-              userEditedFieldsJson: '{}',
-              sourceDeletedAt: null,
               reviewStatus: mappedUser ? 'ok' : 'needs_review',
               createdAt: now,
               updatedAt: now,
-            });
+            }));
             summary.addedCount += 1;
           }
         },

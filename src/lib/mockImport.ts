@@ -3,7 +3,6 @@ import type {
   CommitCsvImportInput,
   CommitCsvImportResult,
   CsvMapping,
-  CsvPreset,
   CsvPreview,
   CsvRowPreview,
   ImportBatch,
@@ -14,124 +13,10 @@ import type {
 import type { MockBudgetState } from './mockEngine';
 import { MockIpcError, normalizePayeeName, parseMoneyToMinor } from './money';
 import { mockDigestHex, resolveImportCategory } from './mockRules';
+import { transactionRowSeed } from './mockSeeds/common';
+import { MOCK_CSV_PRESETS } from './mockSeeds/importFixtures';
 
-export const MOCK_CSV_PRESETS: CsvPreset[] = [
-  {
-    id: 'chase_checking',
-    name: 'Chase Checking',
-    description: 'Date, Description, Amount (negative = withdrawal)',
-    mapping: {
-      presetId: 'chase_checking',
-      date: 'Transaction Date',
-      payee: 'Description',
-      amount: 'Amount',
-      memo: 'Memo',
-      dateFormat: 'MM/DD/YYYY',
-      signConvention: 'positive_is_inflow',
-    },
-  },
-  {
-    id: 'chase_cc',
-    name: 'Chase Credit Card',
-    description: 'Transaction Date, Description, Amount (positive = purchase)',
-    mapping: {
-      presetId: 'chase_cc',
-      date: 'Transaction Date',
-      payee: 'Description',
-      amount: 'Amount',
-      memo: 'Memo',
-      dateFormat: 'MM/DD/YYYY',
-      signConvention: 'positive_is_outflow',
-    },
-  },
-  {
-    id: 'amex',
-    name: 'American Express',
-    description: 'Date, Description, Amount (positive = charge)',
-    mapping: {
-      presetId: 'amex',
-      date: 'Date',
-      payee: 'Description',
-      amount: 'Amount',
-      dateFormat: 'MM/DD/YYYY',
-      signConvention: 'positive_is_outflow',
-    },
-  },
-  {
-    id: 'bofa',
-    name: 'Bank of America',
-    description: 'Date, Description, Amount (negative = debit)',
-    mapping: {
-      presetId: 'bofa',
-      date: 'Date',
-      payee: 'Description',
-      amount: 'Amount',
-      dateFormat: 'MM/DD/YYYY',
-      signConvention: 'positive_is_inflow',
-    },
-  },
-  {
-    id: 'capital_one',
-    name: 'Capital One',
-    description: 'Transaction Date, Description, Debit and Credit columns',
-    mapping: {
-      presetId: 'capital_one',
-      date: 'Transaction Date',
-      payee: 'Description',
-      debit: 'Debit',
-      credit: 'Credit',
-      dateFormat: 'MM/DD/YYYY',
-      signConvention: 'positive_is_inflow',
-    },
-  },
-  {
-    id: 'wells_fargo',
-    name: 'Wells Fargo',
-    description: 'Date, Description, Amount (negative = withdrawal)',
-    mapping: {
-      presetId: 'wells_fargo',
-      date: 'Date',
-      payee: 'Description',
-      amount: 'Amount',
-      dateFormat: 'auto',
-      signConvention: 'positive_is_inflow',
-    },
-  },
-  {
-    id: 'discover',
-    name: 'Discover',
-    description: 'Trans. Date, Description, Amount (positive = purchase)',
-    mapping: {
-      presetId: 'discover',
-      date: 'Trans. Date',
-      payee: 'Description',
-      amount: 'Amount',
-      dateFormat: 'MM/DD/YYYY',
-      signConvention: 'positive_is_outflow',
-    },
-  },
-  {
-    id: 'ynab',
-    name: 'YNAB / SimpleFIN',
-    description: 'Date, Payee, Outflow, Inflow (also maps Debit/Credit)',
-    mapping: {
-      presetId: 'ynab',
-      date: 'Date',
-      payee: 'Payee',
-      memo: 'Memo',
-      debit: 'Outflow',
-      credit: 'Inflow',
-      dateFormat: 'auto',
-      signConvention: 'positive_is_inflow',
-    },
-  },
-  {
-    id: 'generic',
-    name: 'Generic CSV',
-    description: 'Auto-detect headers, delimiter, date format, and signs',
-    mapping: { presetId: 'generic', dateFormat: 'auto', signConvention: 'positive_is_inflow' },
-  },
-];
+export { MOCK_CSV_PRESETS };
 
 export function effectiveMapping(input: CsvMapping): CsvMapping {
   const preset = input.presetId
@@ -614,7 +499,7 @@ export function commitCsvIntoState(
       categoryId = s.categories.find((c) => c.name === 'Uncategorized' && c.isIncome === 0)?.id ?? null;
     }
 
-    s.txns.push({
+    s.txns.push(transactionRowSeed({
       id: uid('txn'),
       budgetId: account.budgetId,
       accountId: account.id,
@@ -624,25 +509,15 @@ export function commitCsvIntoState(
       rawPayee: payeeRow?.displayName ?? row.payee,
       normalizedPayee: payeeRow?.normalizedName ?? (normPayee || null),
       memo: row.memo,
-      isCleared: 0,
-      isReconciled: 0,
-      pending: 0,
       source: 'csv',
-      isOpeningBalance: 0,
-      externalId: null,
-      pendingTransactionId: null,
       importHash: computeMockImportHash(account.id, row.date, row.amountMinor, normPayee),
       importBatchId: batchId,
-      transferPairId: null,
       categoryId,
-      plaidPfcPrimary: null,
-      plaidPfcDetailed: null,
       userEditedFieldsJson: '[]',
-      sourceDeletedAt: null,
       reviewStatus: categorizedByRuleOrMemory || account.includeInBudget === 0 ? 'ok' : 'needs_review',
       createdAt: now,
       updatedAt: now,
-    });
+    }));
     importedCount += 1;
   }
 
