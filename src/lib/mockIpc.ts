@@ -1243,7 +1243,14 @@ export class MockIpc implements IpcBridge, MockAiHost {
           t.categoryId = null;
         } else if (input.clearSplits) {
           s.splits = s.splits.filter((sp) => sp.transactionId !== t.id);
-          t.categoryId = this.findUncategorized(s).id;
+          if (input.clearCategory) {
+            t.categoryId = acct.includeInBudget === 1 ? this.findUncategorized(s).id : null;
+          } else if (input.categoryId !== undefined && input.categoryId !== null) {
+            const val = this.validateCategorization(s, acct, t.amountMinor, input.categoryId, null);
+            t.categoryId = val.categoryId;
+          } else {
+            t.categoryId = this.findUncategorized(s).id;
+          }
         } else if (input.clearCategory) {
           s.splits = s.splits.filter((sp) => sp.transactionId !== t.id);
           t.categoryId = acct.includeInBudget === 1 ? this.findUncategorized(s).id : null;

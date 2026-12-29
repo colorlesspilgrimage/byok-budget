@@ -1,3 +1,8 @@
+---
+status: historical
+verified: 2026-12-29
+---
+
 # Feature Research: BYOK AI Budgeting
 
 *Research date: December 27, 2026. Sources are listed at the end; vendor capabilities and pricing change quickly and should be re-verified before implementation.*

@@ -1,3 +1,8 @@
+---
+status: living
+verified: 2026-12-29
+---
+
 # SimpleFIN bank sync
 
 SimpleFIN is an optional, read-only bank sync path built into byok-budget alongside [Plaid](PLAID_DESKTOP.md). It speaks the open [SimpleFIN Bridge](https://beta-bridge.simplefin.org/) protocol directly from the Rust core and stores its credential only in the OS secret store.

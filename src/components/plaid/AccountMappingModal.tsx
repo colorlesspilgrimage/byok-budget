@@ -3,17 +3,45 @@ import { Link2 } from 'lucide-react';
 import type { IpcBridge } from '../../lib/ipc';
 import { formatIpcError } from '../../lib/ipc';
 import { formatMoneyMinor } from '../../lib/money';
-import type { AccountWithBalance, PlaidAccountMappingRow, PlaidMappingDecision } from '../../types';
+import type {
+  AccountType,
+  AccountWithBalance,
+  PlaidAccountMappingRow,
+  PlaidMappingDecision,
+  PlaidTrackingMode,
+} from '../../types';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Card, CardContent, CardHeader } from '../ui/card';
 import { Select } from '../ui/input';
 
 interface RowDraft {
-  action: string;
+  action: PlaidMappingDecision['action'];
   localAccountId: string;
-  accountType: string;
-  trackingMode: string;
+  accountType: AccountType;
+  trackingMode: PlaidTrackingMode;
+}
+
+function parseMappingAction(value: string): PlaidMappingDecision['action'] {
+  return value === 'create_new' || value === 'ignore' ? value : 'link_existing';
+}
+
+function parseAccountType(value: string): AccountType {
+  switch (value) {
+    case 'checking':
+    case 'savings':
+    case 'cash':
+    case 'credit_card':
+    case 'loan':
+    case 'other_asset':
+      return value;
+    default:
+      return 'checking';
+  }
+}
+
+function parseTrackingMode(value: string): PlaidTrackingMode {
+  return value === 'off_budget' || value === 'ignored' ? value : 'budget';
 }
 
 export function AccountMappingModal({
@@ -57,7 +85,9 @@ export function AccountMappingModal({
             action: m.linkedLocalAccountId ? 'link_existing' : m.suggestedAction,
             localAccountId: m.linkedLocalAccountId ?? m.suggestedLocalAccountId ?? accts[0]?.id ?? '',
             accountType: m.suggestedAccountType,
-            trackingMode: m.linkedLocalAccountId ? m.trackingMode : m.suggestedTrackingMode,
+            trackingMode: m.linkedLocalAccountId
+              ? parseTrackingMode(m.trackingMode)
+              : m.suggestedTrackingMode,
           };
         }
         setDrafts(nextDrafts);
@@ -153,7 +183,7 @@ export function AccountMappingModal({
                             className="mt-1 w-full"
                             aria-label={`Mapping action ${r.mask ?? r.plaidAccountId}`}
                             value={d.action}
-                            onChange={(e) => updateDraft(r.plaidAccountId, { action: e.target.value })}
+                            onChange={(e) => updateDraft(r.plaidAccountId, { action: parseMappingAction(e.target.value) })}
                           >
                             <option value="create_new">Create new local account</option>
                             <option value="link_existing">Link to existing account</option>
@@ -184,7 +214,7 @@ export function AccountMappingModal({
                               aria-label={`Account type ${r.mask ?? r.plaidAccountId}`}
                               value={d.accountType}
                               disabled={d.action === 'ignore'}
-                              onChange={(e) => updateDraft(r.plaidAccountId, { accountType: e.target.value })}
+                              onChange={(e) => updateDraft(r.plaidAccountId, { accountType: parseAccountType(e.target.value) })}
                             >
                               <option value="checking">Checking</option>
                               <option value="savings">Savings</option>
@@ -202,7 +232,7 @@ export function AccountMappingModal({
                             aria-label={`Tracking mode ${r.mask ?? r.plaidAccountId}`}
                             value={d.trackingMode}
                             disabled={d.action === 'ignore'}
-                            onChange={(e) => updateDraft(r.plaidAccountId, { trackingMode: e.target.value })}
+                            onChange={(e) => updateDraft(r.plaidAccountId, { trackingMode: parseTrackingMode(e.target.value) })}
                           >
                             <option value="budget">On-budget (envelope tracked)</option>
                             <option value="off_budget">Off-budget tracking</option>

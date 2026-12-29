@@ -4,13 +4,13 @@ use std::sync::{Arc, Mutex};
 use chrono::Utc;
 use sqlx::{Row, SqlitePool};
 
+use crate::connectors::http::{BrowserOpener, RecordingBrowserOpener, SystemBrowserOpener};
 use crate::db::undo::Recorder;
 use crate::db::Db;
 use crate::jobs::JobRunner;
 use crate::ledger::accounts::{create_account_tx, get_account_tx, ACCOUNT_TYPES};
 use crate::ledger::models::CreateAccountInput;
 use crate::ledger::{decimal_cents_rounded, new_id, now_iso};
-use crate::plaid::{BrowserOpener, RecordingBrowserOpener, SystemBrowserOpener};
 use crate::secrets::SecretStore;
 
 use super::client::HttpSimplefinApi;
@@ -317,7 +317,7 @@ impl SimplefinService {
                 auth_err.msg.clone()
             };
             return Err(SimplefinError::NeedsReauth(
-                crate::plaid::error::sanitize_display_message(&msg, &[access_url.as_str()]),
+                crate::connectors::http::sanitize_display_message(&msg, &[access_url.as_str()]),
             ));
         }
         let institution_name = institution_name_for_set(&set, &host);

@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { App } from '../App';
 import { activateMockAi, openMoreTool } from './testUtils';
-import { MockIpc } from '../lib/ipc';
+import { MockIpc } from '../lib/mockIpc';
 import { isDemoBudget } from '../types';
 import { TransactionModal } from '../components/ledger/TransactionModal';
 

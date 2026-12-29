@@ -9,13 +9,14 @@ pub mod types;
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::connectors::http::{
+    BrowserOpener, RecordingBrowserOpener, RetryPolicy, SystemBrowserOpener,
+};
 pub use client::{
-    PlaidApi, PlaidClient, PlaidClientFactory, PlaidCredentials, RetryPolicy, StorePlaidCredentials,
+    PlaidApi, PlaidClient, PlaidClientFactory, PlaidCredentials, StorePlaidCredentials,
 };
 pub use error::{PlaidApiError, PlaidError};
-pub use service::{
-    BrowserOpener, PlaidRuntime, PlaidService, RecordingBrowserOpener, SystemBrowserOpener,
-};
+pub use service::{PlaidRuntime, PlaidService};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

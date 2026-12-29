@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
-import { MockIpc } from '../lib/ipc';
+import { MockIpc } from '../lib/mockIpc';
 import { OnboardingWizard } from '../components/onboarding/OnboardingWizard';
 import { activateMockAi, openMoreTool } from './testUtils';
 

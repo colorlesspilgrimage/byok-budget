@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MockIpc } from '../lib/ipc';
+import { MockIpc } from '../lib/mockIpc';
 import type { BudgetMonthSummary, CategoryMonthSummary } from '../types';
 
 async function setupCats(ipc: MockIpc, bid: string) {

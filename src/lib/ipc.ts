@@ -123,10 +123,6 @@ import type {
   UpdateCheckInfo,
   UpdateProgress,
 } from '../types';
-import { MockIpc } from './mockIpc';
-
-export { MockIpc };
-
 export interface IpcBridge {
   getAppHealth(): Promise<AppHealth>;
   listBudgets(): Promise<Budget[]>;
@@ -1079,10 +1075,22 @@ export function formatIpcError(err: unknown): string {
 }
 
 let singleton: IpcBridge | null = null;
+let pending: Promise<IpcBridge> | null = null;
 
-export function getDefaultIpc(): IpcBridge {
-  if (!singleton) {
-    singleton = isTauriRuntime() ? new TauriIpc() : new MockIpc();
+export async function getDefaultIpc(): Promise<IpcBridge> {
+  if (singleton) {
+    return singleton;
   }
-  return singleton;
+  if (!pending) {
+    pending = (async () => {
+      if (isTauriRuntime()) {
+        singleton = new TauriIpc();
+      } else {
+        const { MockIpc } = await import('./mockIpc');
+        singleton = new MockIpc();
+      }
+      return singleton;
+    })();
+  }
+  return pending;
 }

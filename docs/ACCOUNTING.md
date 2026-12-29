@@ -1,3 +1,8 @@
+---
+status: living
+verified: 2026-12-29
+---
+
 # Accounting & Envelope Specification (`byok-budget`)
 
 *Status: locked specification for M1 implementation (written in M0). All amounts are integer minor units (`i64` cents). Every equation in this document was cross-checked numerically by a reference model.*

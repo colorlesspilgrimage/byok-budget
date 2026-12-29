@@ -6,12 +6,13 @@ use rust_decimal::Decimal;
 use serde_json::Number;
 use sqlx::Row;
 
+use crate::connectors::http::sanitize_display_message;
 use crate::ledger::payees::upsert_payee_tx;
 use crate::ledger::{is_cash_account_type, new_id, now_iso};
 use crate::rules::service::ImportCategorizer;
 use crate::rules::RuleSubject;
 
-use super::error::{sanitize_display_message, PlaidError};
+use super::error::PlaidError;
 use super::service::PlaidService;
 use super::types::{PlaidSyncSummary, PlaidTransaction, TransactionsSyncResponse};
 

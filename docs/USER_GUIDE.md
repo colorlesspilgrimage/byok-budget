@@ -1,3 +1,8 @@
+---
+status: living
+verified: 2026-12-29
+---
+
 # byok-budget User Guide (v1.0)
 
 **byok-budget** is a local-first desktop envelope budgeting app managed by an **always-on AI budget agent** using your own API key, AI subscription OAuth token, or local model (**BYOK** — OpenAI, Anthropic, Ollama, LM Studio, or any OpenAI-compatible endpoint). AI is a **required core feature**; **Plaid** bank sync (using your own Plaid developer credentials) is optional. It is licensed under the [MIT license](../LICENSE), uses bundle identifier `com.byokbudget.app`, and its product/binary name is `byok-budget`.
@@ -474,7 +479,7 @@ Re-verify plan terms in your own Plaid Dashboard — Plaid terms can change. Ref
   - **Chase:** OAuth users choose a consent duration (6 months, 1 year, or "always" only if enabled); linking a **new** Item with different account selections can invalidate existing Chase Items. Always use Update Mode for existing Items.
   - **Charles Schwab:** **one active OAuth Item per user per app** — a new link invalidates the old one.
   - **Capital One / PNC:** 1-year consent refresh; Capital One may redact transaction descriptions and omit pending transactions on some setups (deterministic rules and manual review matter more than raw descriptions there).
-- **Recommendation:** start in **Sandbox** first. On **Banks & Sync**, the **Plaid Sandbox tools** card (badge `ins_109508`) provides **`Create sandbox test item`** — creating a **Sandbox test bank** (First Platypus Bank, `ins_109508`) without any bank login — and the Hosted Link browser flow also lets you pick `First Platypus Bank` (or `First Platypus Bank OAuth` `ins_132238` when available). On connected Sandbox Items, **`Sandbox simulate re-auth`** simulates `ITEM_LOGIN_REQUIRED` so you can practice Update Mode re-authentication without touching a real bank. (Plaid live HTTP flows are covered by automated fixture tests; run a real Sandbox browser round-trip on your own Plaid team before linking Production banks — see `docs/PLAID_SPIKE.md` §5.)
+- **Recommendation:** start in **Sandbox** first. On **Banks & Sync**, the **Plaid Sandbox tools** card (badge `ins_109508`) provides **`Create sandbox test item`** — creating a **Sandbox test bank** (First Platypus Bank, `ins_109508`) without any bank login — and the Hosted Link browser flow also lets you pick `First Platypus Bank` (or `First Platypus Bank OAuth` `ins_132238` when available). On connected Sandbox Items, **`Sandbox simulate re-auth`** simulates `ITEM_LOGIN_REQUIRED` so you can practice Update Mode re-authentication without touching a real bank. (Plaid live HTTP flows are covered by automated fixture tests; run a real Sandbox browser round-trip on your own Plaid team before linking Production banks — see `docs/archive/PLAID_SPIKE.md` §5.)
 
 ### Connecting a bank with Hosted Link (system browser)
 
@@ -829,4 +834,4 @@ What byok-budget protects against:
 
 ---
 
-*For accounting proofs and golden test vectors see `docs/ACCOUNTING.md`. For Plaid protocol details see `docs/PLAID_DESKTOP.md` and `docs/PLAID_SPIKE.md`. For maintainers building and signing releases, see `docs/RELEASE.md`.*
+*For accounting proofs and golden test vectors see `docs/ACCOUNTING.md`. For Plaid protocol details see `docs/PLAID_DESKTOP.md` and `docs/archive/PLAID_SPIKE.md`. For maintainers building and signing releases, see `docs/RELEASE.md`.*

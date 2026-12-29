@@ -4,6 +4,7 @@ import type { IpcBridge } from '../../lib/ipc';
 import { formatIpcError } from '../../lib/ipc';
 import { formatMoneyMinor } from '../../lib/money';
 import type {
+  AccountType,
   AccountWithBalance,
   SimplefinAccountMappingRow,
   SimplefinMappingDecision,
@@ -14,10 +15,28 @@ import { Card, CardContent, CardHeader } from '../ui/card';
 import { Select } from '../ui/input';
 
 interface RowDraft {
-  action: string;
+  action: SimplefinMappingDecision['action'];
   localAccountId: string;
-  accountType: string;
+  accountType: AccountType;
   trackingMode: string;
+}
+
+function parseMappingAction(value: string): SimplefinMappingDecision['action'] {
+  return value === 'create_new' || value === 'ignore' ? value : 'link_existing';
+}
+
+function parseAccountType(value: string): AccountType {
+  switch (value) {
+    case 'checking':
+    case 'savings':
+    case 'cash':
+    case 'credit_card':
+    case 'loan':
+    case 'other_asset':
+      return value;
+    default:
+      return 'checking';
+  }
 }
 
 export function SimpleFinMappingModal({
@@ -62,7 +81,7 @@ export function SimpleFinMappingModal({
             action: m.linkedLocalAccountId ? 'link_existing' : m.suggestedAction,
             localAccountId:
               m.linkedLocalAccountId ?? m.suggestedLocalAccountId ?? openAccounts[0]?.id ?? '',
-            accountType: String(m.suggestedAccountType),
+            accountType: m.suggestedAccountType,
             trackingMode: m.linkedLocalAccountId ? m.trackingMode : m.suggestedTrackingMode,
           };
         }
@@ -174,7 +193,7 @@ export function SimpleFinMappingModal({
                             aria-label={`Mapping action ${r.simplefinAccountId}`}
                             value={d.action}
                             onChange={(e) =>
-                              updateDraft(r.simplefinAccountId, { action: e.target.value })
+                              updateDraft(r.simplefinAccountId, { action: parseMappingAction(e.target.value) })
                             }
                           >
                             <option value="create_new">Create new local account</option>
@@ -210,7 +229,7 @@ export function SimpleFinMappingModal({
                               value={d.accountType}
                               disabled={d.action === 'ignore'}
                               onChange={(e) =>
-                                updateDraft(r.simplefinAccountId, { accountType: e.target.value })
+                                updateDraft(r.simplefinAccountId, { accountType: parseAccountType(e.target.value) })
                               }
                             >
                               <option value="checking">Checking</option>

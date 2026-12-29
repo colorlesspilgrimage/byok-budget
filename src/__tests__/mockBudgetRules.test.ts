@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MockIpc } from '../lib/ipc';
+import { MockIpc } from '../lib/mockIpc';
 
 describe('MockIpc floor, hold inheritance, prospective policy, and undo', () => {
   async function seedBudget() {

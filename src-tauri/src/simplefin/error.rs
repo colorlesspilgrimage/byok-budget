@@ -1,7 +1,7 @@
 use serde::Serialize;
 use thiserror::Error;
 
-use crate::plaid::error::sanitize_display_message;
+use crate::connectors::http::sanitize_display_message;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SimplefinApiError {

@@ -2,6 +2,7 @@ pub mod ai;
 pub mod backup;
 pub mod budget;
 pub mod commands;
+pub mod connectors;
 pub mod db;
 pub mod demo;
 pub mod desktop;

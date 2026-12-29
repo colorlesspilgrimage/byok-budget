@@ -66,13 +66,14 @@ export function parseRuleConditions(raw: unknown): RuleConditions {
       throw new MockIpcError('validation_error', `unknown field '${key}' in rule conditions`);
     }
   }
-  const cond: RuleConditions = {
-    match: String(rec.match ?? 'all'),
-    conditions: Array.isArray(rec.conditions) ? (rec.conditions as RuleCondition[]) : [],
-  };
-  if (cond.match !== 'all' && cond.match !== 'any') {
+  const matchRaw: unknown = rec.match ?? 'all';
+  if (matchRaw !== 'all' && matchRaw !== 'any') {
     throw new MockIpcError('validation_error', "conditions.match must be 'all' or 'any'");
   }
+  const cond: RuleConditions = {
+    match: matchRaw,
+    conditions: Array.isArray(rec.conditions) ? (rec.conditions as RuleCondition[]) : [],
+  };
   if (!Array.isArray(cond.conditions) || cond.conditions.length < 1 || cond.conditions.length > 25) {
     throw new MockIpcError('validation_error', 'conditions must contain between 1 and 25 items');
   }

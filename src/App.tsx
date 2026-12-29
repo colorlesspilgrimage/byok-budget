@@ -17,7 +17,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import type { IpcBridge } from './lib/ipc';
-import { formatIpcError, getDefaultIpc } from './lib/ipc';
+import { formatIpcError } from './lib/ipc';
 import {
   createDedupedActionTrigger,
   setupGlobalShortcutListener,
@@ -83,7 +83,7 @@ type ModalKind =
 
 const CURRENCIES = ['USD', 'EUR', 'GBP', 'CAD', 'AUD', 'JPY'];
 
-export function App({ ipc = getDefaultIpc() }: { ipc?: IpcBridge }) {
+export function App({ ipc }: { ipc: IpcBridge }) {
   const { dark, toggleDark } = useAppearance();
   const [budgets, setBudgets] = useState<Budget[]>([]);
   const [activeBudgetId, setActiveBudgetId] = useState<string>('');
