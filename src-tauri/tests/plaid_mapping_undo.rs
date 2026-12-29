@@ -91,6 +91,7 @@ async fn seed_item(ctx: &Ctx, item_id: &str) {
         .unwrap();
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn seed_plaid_account(
     ctx: &Ctx,
     item_id: &str,
