@@ -17,6 +17,9 @@ import { Button } from './ui/button';
 import { Card, CardContent, CardHeader } from './ui/card';
 import { Input } from './ui/input';
 import { confidenceBadgeVariant, isLocalBaseUrl } from './ai/aiFormat';
+import { notifyChanged } from '../lib/actions';
+import { useDomainVersion } from '../lib/queryStore';
+import { useOptionalWorkspace, useResolvedIpc } from '../lib/workspace';
 
 interface JobResultSummary {
   processedCount?: number;
@@ -39,14 +42,18 @@ function parseJobResult(job: AiJobRow): JobResultSummary | null {
 }
 
 export function AiReviewPage({
-  ipc,
-  budgetId,
+  ipc: ipcProp,
+  budgetId: budgetIdProp,
   onDataChanged,
 }: {
-  ipc: IpcBridge;
-  budgetId: string | null;
+  ipc?: IpcBridge;
+  budgetId?: string | null;
   onDataChanged?: () => void;
 }) {
+  const ws = useOptionalWorkspace();
+  const ipc = useResolvedIpc(ipcProp);
+  const budgetId = budgetIdProp ?? ws?.budgetId ?? null;
+  const version = useDomainVersion(['ai', 'transactions', 'categories'], ipc);
   const [settings, setSettings] = useState<AiSettings | null>(null);
   const [routing, setRouting] = useState<AiRoutingView | null>(null);
   const [providers, setProviders] = useState<AiProviderView[]>([]);
@@ -101,7 +108,7 @@ export function AiReviewPage({
 
   useEffect(() => {
     void loadAll();
-  }, [loadAll]);
+  }, [loadAll, version]);
 
   const activeJobs = useMemo(
     () => jobs.filter((j) => j.status === 'queued' || j.status === 'running'),
@@ -197,7 +204,7 @@ export function AiReviewPage({
         return next;
       });
       await loadAll();
-      onDataChanged?.();
+      await notifyChanged(ipc, ['transactions', 'budgetMonth', 'ai', 'categories', 'goals'], onDataChanged);
     } catch (err) {
       setError(formatIpcError(err));
     } finally {
@@ -251,7 +258,7 @@ export function AiReviewPage({
       setNotice(`Undid: ${target.description}`);
       setSelected(new Set());
       await loadAll();
-      onDataChanged?.();
+      await notifyChanged(ipc, ['transactions', 'budgetMonth', 'ai', 'categories', 'goals'], onDataChanged);
     } catch (err) {
       setError(formatIpcError(err));
     } finally {

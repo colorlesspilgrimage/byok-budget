@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { App } from '../App';
 import { MockIpc } from '../lib/mockIpc';
 import { todayIsoDate } from '../lib/money';
+import { queryStoreFor } from '../lib/queryStore';
 import { activateMockAi, openMoreTool } from './testUtils';
 
 describe('Core AI architecture', () => {
@@ -40,7 +41,7 @@ describe('Core AI architecture', () => {
     // Removing the credential invalidates readiness and re-locks the workspace.
     const readiness = await ipc.aiGetReadiness();
     await ipc.aiClearApiKey(readiness.providerId!);
-    window.dispatchEvent(new CustomEvent('byok:ai-readiness-changed'));
+    queryStoreFor(ipc).invalidate('ai');
     expect(await screen.findByTestId('ai-activation-gate')).toBeInTheDocument();
     expect(screen.queryByTestId('agent-panel')).toBeNull();
   });

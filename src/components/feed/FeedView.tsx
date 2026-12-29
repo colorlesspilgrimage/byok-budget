@@ -22,30 +22,36 @@ import type {
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Input, Select } from '../ui/input';
+import { notifyChanged } from '../../lib/actions';
+import { useDomainVersion } from '../../lib/queryStore';
+import { useOptionalWorkspace, useResolvedIpc } from '../../lib/workspace';
 
 type FeedFilter = 'all' | 'uncategorized' | 'suggested';
 
 export function FeedView({
-  ipc,
-  budgetId,
-  currencyCode,
-  refreshKey,
+  ipc: ipcProp,
+  budgetId: budgetIdProp,
+  currencyCode: currencyCodeProp,
   onDataChanged,
   onOpenTransaction,
   onOpenBudgetGrid,
   onOpenGoalsModal,
   onAskAgent,
 }: {
-  ipc: IpcBridge;
-  budgetId: string;
-  currencyCode: string;
-  refreshKey: number;
-  onDataChanged: () => void;
+  ipc?: IpcBridge;
+  budgetId?: string;
+  currencyCode?: string;
+  onDataChanged?: () => void;
   onOpenTransaction: (txn: TransactionView) => void;
   onOpenBudgetGrid: () => void;
   onOpenGoalsModal: () => void;
   onAskAgent: (prompt: string) => void;
 }) {
+  const ws = useOptionalWorkspace();
+  const ipc = useResolvedIpc(ipcProp);
+  const budgetId = budgetIdProp ?? ws?.budgetId ?? '';
+  const currencyCode = currencyCodeProp ?? ws?.currencyCode ?? 'USD';
+  const version = useDomainVersion(['transactions', 'categories', 'goals', 'budgetMonth', 'ai'], ipc);
   const currentYm = todayIsoDate().slice(0, 7);
   const [filter, setFilter] = useState<FeedFilter>('all');
   const [searchInput, setSearchInput] = useState('');
@@ -122,16 +128,7 @@ export function FeedView({
   useEffect(() => {
     void loadContext();
     void loadFeed();
-  }, [loadContext, loadFeed, refreshKey]);
-
-  // Keep AI suggestions and goals fresh as background jobs (post-sync/import/manual) complete.
-  useEffect(() => {
-    const interval = setInterval(() => {
-      void loadContext();
-      void loadFeed();
-    }, 12000);
-    return () => clearInterval(interval);
-  }, [loadContext, loadFeed]);
+  }, [loadContext, loadFeed, version]);
 
   const visibleItems = useMemo(() => {
     if (filter !== 'suggested') return items;
@@ -165,9 +162,7 @@ export function FeedView({
         categoryId: categoryId || null,
         clearCategory: !categoryId,
       });
-      await loadFeed();
-      void loadContext();
-      onDataChanged();
+      await notifyChanged(ipc, ['transactions', 'budgetMonth', 'categories', 'ai'], onDataChanged);
     } catch (err) {
       setError(formatIpcError(err));
     } finally {
@@ -180,9 +175,7 @@ export function FeedView({
     setError(null);
     try {
       await ipc.aiAcceptSuggestions({ budgetId, transactionIds: [txnId] });
-      await loadFeed();
-      void loadContext();
-      onDataChanged();
+      await notifyChanged(ipc, ['transactions', 'budgetMonth', 'categories', 'ai', 'goals'], onDataChanged);
     } catch (err) {
       setError(formatIpcError(err));
     } finally {
@@ -195,8 +188,7 @@ export function FeedView({
     setError(null);
     try {
       await ipc.aiRejectSuggestions(budgetId, [txnId]);
-      await loadFeed();
-      onDataChanged();
+      await notifyChanged(ipc, ['transactions', 'ai'], onDataChanged);
     } catch (err) {
       setError(formatIpcError(err));
     } finally {
@@ -222,7 +214,7 @@ export function FeedView({
             clearInterval(poll);
             setAiBusy(false);
             setNotice(null);
-            onDataChanged();
+            void notifyChanged(ipc, ['transactions', 'budgetMonth', 'categories', 'ai', 'goals'], onDataChanged);
           }
         } catch {
           clearInterval(poll);
@@ -254,8 +246,7 @@ export function FeedView({
       setGoalTarget('');
       setGoalDate('');
       setGoalFormOpen(false);
-      await loadContext();
-      onDataChanged();
+      await notifyChanged(ipc, ['goals', 'budgetMonth'], onDataChanged);
     } catch (err) {
       setError(formatIpcError(err));
     }

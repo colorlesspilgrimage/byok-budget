@@ -1,3 +1,6 @@
+/** Supported budget display currencies (shared by onboarding and the new-budget form). */
+export const CURRENCIES = ['USD', 'EUR', 'GBP', 'CAD', 'AUD', 'JPY'] as const;
+
 /**
  * Parse a user-entered decimal string (e.g. "-1,234.56", "(25.10)", "40") into integer minor units.
  * Exact string arithmetic — never floating point. Returns null if invalid.

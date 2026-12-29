@@ -5,18 +5,23 @@ import { currentYm, formatMoneyMinor, monthLabel, shiftMonth } from '../../lib/m
 import { Button } from '../ui/button';
 import { Card, CardContent, CardHeader } from '../ui/card';
 import { Input, Select } from '../ui/input';
+import { useOptionalWorkspace, useResolvedIpc } from '../../lib/workspace';
 
 const WINDOW_OPTIONS = [3, 6, 12] as const;
 
 export function ReportsView({
-  ipc,
-  budgetId,
-  currencyCode,
+  ipc: ipcProp,
+  budgetId: budgetIdProp,
+  currencyCode: currencyCodeProp,
 }: {
-  ipc: IpcBridge;
-  budgetId: string;
-  currencyCode: string;
+  ipc?: IpcBridge;
+  budgetId?: string;
+  currencyCode?: string;
 }) {
+  const ws = useOptionalWorkspace();
+  const ipc = useResolvedIpc(ipcProp);
+  const budgetId = budgetIdProp ?? ws?.budgetId ?? '';
+  const currencyCode = currencyCodeProp ?? ws?.currencyCode ?? 'USD';
   const [endMonth, setEndMonth] = useState<string>(() => currentYm());
   const [months, setMonths] = useState<number>(6);
   const [spendingMonth, setSpendingMonth] = useState<string>(() => currentYm());
