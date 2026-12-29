@@ -314,18 +314,6 @@ pub async fn compute_proactive_insights(
     Ok(out)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn month_shift_handles_year_boundaries() {
-        assert_eq!(shift_month_minus3("2026-02"), "2025-11");
-        assert_eq!(shift_month_minus3("2026-01"), "2025-10");
-        assert_eq!(shift_month_minus3("2026-06"), "2026-03");
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Command helper
 // ---------------------------------------------------------------------------
@@ -336,4 +324,16 @@ pub async fn ai_proactive_insights_inner(
     month: Option<&str>,
 ) -> Result<Vec<ProactiveInsight>, CommandError> {
     Ok(compute_proactive_insights(state.db.pool(), budget_id, month).await?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn month_shift_handles_year_boundaries() {
+        assert_eq!(shift_month_minus3("2026-02"), "2025-11");
+        assert_eq!(shift_month_minus3("2026-01"), "2025-10");
+        assert_eq!(shift_month_minus3("2026-06"), "2026-03");
+    }
 }
