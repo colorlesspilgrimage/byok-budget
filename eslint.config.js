@@ -17,6 +17,11 @@ export default tseslint.config(
     },
     rules: {
       ...reactHooks.configs.recommended.rules,
+      // React Compiler lint rules added in eslint-plugin-react-hooks v7; existing code relies on
+      // setState-in-effect/ref patterns. Re-enable during a dedicated React Compiler migration.
+      'react-hooks/set-state-in-effect': 'off',
+      'react-hooks/refs': 'off',
+      'react-hooks/purity': 'off',
       '@typescript-eslint/no-unused-vars': [
         'error',
         { argsIgnorePattern: '^_', varsIgnorePattern: '^_' },
