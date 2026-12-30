@@ -1,6 +1,6 @@
 [package]
 name = "byok-budget"
-version = "1.0.0"
+version = "1.1.0"
 description = "Local-first desktop envelope budgeting app with BYOK AI and Plaid sync"
 authors = ["byok-budget contributors"]
 edition = "2021"

@@ -5,9 +5,9 @@ All notable changes to byok-budget are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.1.0] - 2026-12-30
 
-### Changed — internal refactoring and CI
+### Changed — internal refactoring, dependencies, and CI
 
 - Consolidated connector HTTP, sync, and ingestion code shared by Plaid and
   SimpleFIN (extracted connector HTTP infrastructure, shared bank ingestion
@@ -24,6 +24,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (front matter and relative-link validation) plus its tests.
 - Split/extended CI checks and skipped the slow PR `tauri-compile` job on pull
   requests (runs on main merges and manual dispatches only).
+- Upgraded Rust dependencies (schemars 1.2, rand 0.10, aes-gcm 0.11, sha2 0.11,
+  argon2 0.6, base64 0.23), npm dev dependencies (Vitest 5, jsdom 31,
+  eslint-plugin-react-hooks 7, globals 17, @types/node 26), and GitHub Actions
+  (checkout v7, setup-node v7, pnpm/action-setup v6, upload-artifact v7,
+  download-artifact v8).
 
 ## [1.0.0] - 2026-12-27
 
@@ -67,5 +72,6 @@ bring-your-own-key credentials.
   signature verification against a pinned public key, explicit download/restart
   click, opt-in startup update check, and `SHA256SUMS.txt` on every release.
 
-[Unreleased]: https://github.com/colorlesspilgrimage/byok-budget/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/colorlesspilgrimage/byok-budget/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/colorlesspilgrimage/byok-budget/releases/tag/v1.1.0
 [1.0.0]: https://github.com/colorlesspilgrimage/byok-budget/releases/tag/v1.0.0

@@ -1,7 +1,7 @@
 {
   "name": "byok-budget",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Local-first desktop envelope budgeting app with Plaid sync and BYOK AI inference.",
   "license": "MIT",
   "type": "module",
