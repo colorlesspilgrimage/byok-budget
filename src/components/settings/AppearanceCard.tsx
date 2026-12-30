@@ -93,7 +93,7 @@ export function AppearanceCard() {
                     }}
                     aria-hidden="true"
                   >
-                    {selected && <Check className="h-3 w-3 text-white" strokeWidth={3} />}
+                    {selected && <Check className="h-3 w-3 text-[var(--rail-ink)]" strokeWidth={3} />}
                   </span>
                   <span className="truncate">{preset.label}</span>
                 </button>

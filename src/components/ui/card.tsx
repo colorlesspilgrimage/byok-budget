@@ -5,7 +5,7 @@ export function Card({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
   return (
     <div
       className={clsx(
-        'rounded-xl border border-slate-200 bg-white shadow-sm transition-colors duration-200 dark:border-slate-800 dark:bg-slate-900',
+        'rounded-xl border border-slate-200 bg-white shadow-[0_1px_0_rgba(27,30,25,0.04)] transition-colors duration-200 dark:border-slate-800 dark:bg-slate-900',
         className,
       )}
       {...props}
@@ -25,7 +25,9 @@ export function CardHeader({
   return (
     <div className="flex items-start justify-between gap-4 border-b border-slate-100 px-5 py-4 dark:border-slate-800">
       <div>
-        <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">{title}</h2>
+        <h2 className="font-display text-lg leading-snug font-medium text-slate-900 dark:text-slate-100">
+          {title}
+        </h2>
         {description && (
           <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">{description}</p>
         )}

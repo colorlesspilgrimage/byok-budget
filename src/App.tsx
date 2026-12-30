@@ -22,6 +22,7 @@ import type { TabId } from './lib/tabs';
 import { useAppearance } from './lib/appearance';
 import { ModalShell } from './components/common/ModalShell';
 import { AppHeader } from './components/shell/AppHeader';
+import { AppTopBar } from './components/shell/AppTopBar';
 import { NewBudgetForm } from './components/common/NewBudgetForm';
 import { buildPageBodies } from './components/shell/pageBodies';
 import type { OnboardingCompletion } from './components/onboarding/OnboardingWizard';
@@ -432,11 +433,12 @@ export function App({ ipc }: { ipc: IpcBridge }) {
   });
 
   const activeModalDef = route ? pageModalFor(route) : undefined;
+  const topBarTitle = route ? (pageModalFor(route)?.title ?? 'Activity') : 'Activity';
 
   return (
     <WorkspaceProvider value={ws}>
-      <div className="flex h-screen w-screen flex-col overflow-hidden bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
-        {/* Compact single-page header */}
+      <div className="flex h-screen w-screen overflow-hidden bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+        {/* Persistent sidebar navigation */}
         <AppHeader
           dark={dark}
           onToggleDark={toggleDark}
@@ -458,18 +460,11 @@ export function App({ ipc }: { ipc: IpcBridge }) {
             );
           }}
           navigate={navigate}
+          activeRoute={route}
           toolsMenuOpen={toolsMenuOpen}
           onToggleToolsMenu={() => setToolsMenuOpen((o) => !o)}
           onCloseToolsMenu={() => setToolsMenuOpen(false)}
           onOpenLedger={openLedger}
-          updatePill={updatePill}
-          onUpdatePillClick={() => {
-            navigate('settings');
-            setUpdatesCheckTrigger((n) => n + 1);
-          }}
-          onDismissUpdate={() => setUpdatePill(null)}
-          onOpenPalette={() => setOverlay({ kind: 'palette' })}
-          onOpenNewTransaction={() => setOverlay({ kind: 'transaction', txn: null })}
           onOpenNewBudget={() => {
             setToolsMenuOpen(false);
             setOverlay({ kind: 'new-budget' });
@@ -477,8 +472,22 @@ export function App({ ipc }: { ipc: IpcBridge }) {
           onOpenHelp={() => setOverlay({ kind: 'help' })}
         />
 
-        {/* Single-page body: transaction feed + persistent agent panel */}
-        <main className="min-h-0 flex-1 overflow-hidden">
+        <div className="flex min-w-0 flex-1 flex-col">
+          <AppTopBar
+            title={topBarTitle}
+            subtitle={route ? 'Workspace' : (activeBudget?.name ?? 'Workspace')}
+            updatePill={updatePill}
+            onUpdatePillClick={() => {
+              navigate('settings');
+              setUpdatesCheckTrigger((n) => n + 1);
+            }}
+            onDismissUpdate={() => setUpdatePill(null)}
+            onOpenPalette={() => setOverlay({ kind: 'palette' })}
+            onOpenNewTransaction={() => setOverlay({ kind: 'transaction', txn: null })}
+          />
+
+          {/* Single-page body: transaction feed + persistent agent panel */}
+          <main className="min-h-0 flex-1 overflow-hidden">
           {budgetError && (
             <div role="alert" className="m-3 rounded-lg bg-red-50 p-3 text-sm text-red-700 dark:bg-red-950 dark:text-red-300">
               {budgetError}
@@ -545,6 +554,7 @@ export function App({ ipc }: { ipc: IpcBridge }) {
             </div>
           )}
         </main>
+        </div>
 
         {/* Contextual page modals rendered from the PAGES registry */}
         {route && activeModalDef && (!pageRequiresBudget(route) || activeBudgetId) && (

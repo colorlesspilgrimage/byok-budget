@@ -298,13 +298,15 @@ export function AiActivationGate({
       className="fixed inset-0 z-[70] flex items-center justify-center overflow-y-auto bg-slate-950/60 p-4 backdrop-blur-sm dark:bg-slate-950/85"
     >
       <div className="animate-modal-in my-auto w-full max-w-2xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
-        <div className="bg-gradient-to-br from-accent-600 to-accent-800 px-6 py-5 text-white">
-          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-accent-100">
+        <div className="bg-[var(--rail)] px-6 py-6 text-[var(--rail-ink)]">
+          <div className="flex items-center gap-2 text-xs font-semibold tracking-wider text-[var(--rail-muted)] uppercase">
             <Sparkles className="h-4 w-4" aria-hidden="true" />
             AI is core to byok-budget
           </div>
-          <h1 className="mt-2 text-2xl font-bold">Activate your AI budget manager</h1>
-          <p className="mt-1 text-sm text-accent-50/95">
+          <h1 className="font-display mt-2 text-3xl leading-tight font-medium">
+            Activate your AI budget manager
+          </h1>
+          <p className="mt-1.5 text-sm text-[var(--rail-muted)]">
             Your workspace is managed by an always-on agent. Connect an API key or an AI subscription token and
             verify the connection once to open your budget.
           </p>

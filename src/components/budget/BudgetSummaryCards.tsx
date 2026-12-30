@@ -168,6 +168,7 @@ export function BudgetSummaryCards({
             <Button
               size="sm"
               variant="secondary"
+              className="shrink-0 whitespace-nowrap"
               disabled={busy || holdMinor < 0}
               onClick={() => void runAction(() => ipc.setHold(budgetId, month, holdMinor))}
             >

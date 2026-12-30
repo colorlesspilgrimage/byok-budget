@@ -441,7 +441,13 @@ export function ChatPage({
         </aside>
         )}
 
-        <section className={isPanel ? 'flex min-h-0 flex-1 flex-col rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900' : 'flex flex-col rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900'}>
+        <section
+          className={
+            isPanel
+              ? 'flex min-h-0 flex-1 flex-col rounded-xl border border-slate-200 bg-white shadow-[0_1px_0_rgba(27,30,25,0.04)] dark:border-slate-800 dark:bg-slate-900'
+              : 'flex flex-col rounded-xl border border-slate-200 bg-white shadow-[0_1px_0_rgba(27,30,25,0.04)] dark:border-slate-800 dark:bg-slate-900'
+          }
+        >
           <div className={isPanel ? 'flex-1 space-y-3 overflow-y-auto p-3' : 'flex-1 space-y-4 overflow-y-auto p-4'}>
             {messages.length === 0 && !isStreaming && (
               <p className="py-8 text-center text-sm text-slate-400">
@@ -461,8 +467,8 @@ export function ChatPage({
                   <div
                     className={`max-w-[85%] space-y-3 rounded-2xl px-4 py-3 text-sm ${
                       isUser
-                        ? 'bg-accent-700 text-white dark:bg-accent-600'
-                        : 'bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-slate-100'
+                        ? 'bg-[var(--rail)] text-[var(--rail-ink)]'
+                        : 'border border-slate-200 bg-slate-100 text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100'
                     }`}
                   >
                     {m.content && <div className="whitespace-pre-wrap">{m.content}</div>}

@@ -89,15 +89,15 @@ export function AgentPanel({
   }
 
   const headerSlot = budgetId ? (
-    <div className="space-y-2">
+    <div className="space-y-2.5">
       {/* Quick prompt chips */}
-      <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+      <div className="grid grid-cols-2 gap-1.5">
         {QUICK_PROMPTS.map((q) => (
           <button
             key={q}
             type="button"
             onClick={() => sendPrompt(q)}
-            className="shrink-0 cursor-pointer rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 transition-colors hover:border-accent-400 hover:text-accent-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-accent-600"
+            className="cursor-pointer rounded-lg border border-slate-200 bg-white/75 px-2.5 py-1.5 text-left text-[11px] leading-snug font-medium text-slate-600 transition-colors hover:border-accent-400 hover:text-accent-800 dark:border-slate-700 dark:bg-slate-900/70 dark:text-slate-300 dark:hover:border-accent-600"
           >
             {q}
           </button>
@@ -105,7 +105,7 @@ export function AgentPanel({
       </div>
 
       {/* Proactive insights */}
-      <div className="rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+      <div className="rounded-xl border border-slate-200 bg-white/85 dark:border-slate-800 dark:bg-slate-900/85">
         <div className="flex items-center justify-between px-3 py-1.5">
           <button
             type="button"
@@ -181,15 +181,17 @@ export function AgentPanel({
     <aside
       aria-label="AI budget agent"
       data-testid="agent-panel"
-      className="flex h-full min-h-0 flex-col border-l border-slate-200 bg-slate-50/90 dark:border-slate-800 dark:bg-slate-950"
+      className="flex h-full min-h-0 flex-col border-l border-slate-200 bg-[var(--desk)] dark:border-slate-800"
     >
-      <div className="flex items-center justify-between border-b border-slate-200 bg-white px-4 py-3 dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex items-center gap-2">
-          <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-accent-500 to-accent-700 text-white shadow-xs">
+      <div className="flex items-center justify-between border-b border-slate-200 bg-white/70 px-4 py-3 backdrop-blur-sm dark:border-slate-800 dark:bg-slate-900/70">
+        <div className="flex items-center gap-2.5">
+          <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--rail)] text-[var(--rail-ink)] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]">
             <Sparkles className="h-4 w-4" aria-hidden="true" />
           </span>
           <div>
-            <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">Budget Agent</h2>
+            <h2 className="font-display text-lg leading-tight font-medium text-slate-900 dark:text-slate-100">
+              Budget Agent
+            </h2>
             <p className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
               <span className="inline-block h-1.5 w-1.5 rounded-full bg-emerald-500" />
               {readiness?.providerName ? `${readiness.providerName} · ${readiness.model ?? 'active'}` : 'AI always on'}
