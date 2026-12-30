@@ -643,7 +643,10 @@ async fn plan_rule_application_tx(
 
     let hash_bytes = serde_json::to_vec(&previews)
         .map_err(|e| LedgerError::validation(format!("serialize rule preview: {e}")))?;
-    let dry_run_hash = format!("{:x}", Sha256::digest(hash_bytes));
+    let dry_run_hash: String = Sha256::digest(hash_bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     Ok(EvaluatedPlan {
         previews,
         dry_run_hash,

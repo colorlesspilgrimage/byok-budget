@@ -5,7 +5,6 @@
 //! the authorization code is exchanged directly in Rust — tokens never enter the webview or JS IPC.
 
 use base64::Engine;
-use rand::RngCore;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -38,8 +37,8 @@ pub struct BrowserOauthPlan {
 pub fn make_pkce() -> (String, String, String) {
     let mut verifier_bytes = [0u8; 32];
     let mut state_bytes = [0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut verifier_bytes);
-    rand::rngs::OsRng.fill_bytes(&mut state_bytes);
+    rand::fill(&mut verifier_bytes);
+    rand::fill(&mut state_bytes);
     let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
     let verifier = b64.encode(verifier_bytes);
     let challenge = b64.encode(Sha256::digest(verifier.as_bytes()));

@@ -642,7 +642,10 @@ pub fn compute_import_hash(
     normalized_payee: &str,
 ) -> String {
     let payload = format!("{account_id}|{date_iso}|{amount_minor}|{normalized_payee}");
-    format!("{:x}", Sha256::digest(payload.as_bytes()))
+    Sha256::digest(payload.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// Normalized Levenshtein similarity ratio in [0.0, 1.0] (bounded to 160 chars per string).
