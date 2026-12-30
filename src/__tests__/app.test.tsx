@@ -54,8 +54,8 @@ describe('App budget selector and shell', () => {
     render(<App ipc={ipc} />);
     await screen.findByLabelText('Active budget');
 
-    // Single-page feed is the default main surface; there is no sidebar navigation landmark.
-    expect(screen.queryByRole('navigation', { name: 'Primary' })).toBeNull();
+    // Persistent sidebar navigation is the primary shell landmark.
+    expect(screen.getByRole('navigation', { name: 'Primary' })).toBeInTheDocument();
     expect(await screen.findByRole('region', { name: 'Savings goals' })).toBeInTheDocument();
     expect(screen.getByTestId('agent-panel')).toBeInTheDocument();
 

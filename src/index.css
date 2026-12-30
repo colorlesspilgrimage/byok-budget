@@ -1,6 +1,47 @@
 @import "tailwindcss";
 
-@custom-variant dark (&:where(.dark, .dark *));
+/* :is() (not :where()) so dark: utilities outrank base utilities of equal specificity */
+@custom-variant dark (&:is(.dark, .dark *));
+
+/* Self-hosted type: Instrument Sans (UI) + Newsreader (figures & display headings).
+   Both SIL Open Font License — see public/fonts/OFL-*.txt */
+@font-face {
+  font-family: "Instrument Sans";
+  font-weight: 400 700;
+  font-style: normal;
+  font-display: swap;
+  src: url("/fonts/instrument-sans.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Newsreader";
+  font-weight: 400 600;
+  font-style: normal;
+  font-display: swap;
+  src: url("/fonts/newsreader.woff2") format("woff2");
+}
+
+/* "Household ledger" palette: warm paper ground, pine ink, hairline borders.
+   Overrides Tailwind's default neutrals so every slate/white utility inherits the world. */
+@theme {
+  --font-sans:
+    "Instrument Sans", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
+    sans-serif;
+  --font-display: "Newsreader", ui-serif, Georgia, "Times New Roman", serif;
+
+  --color-white: #fbf8f1;
+  --color-slate-50: #f6f1e6;
+  --color-slate-100: #efe8d9;
+  --color-slate-200: #e2d9c5;
+  --color-slate-300: #cfc3a9;
+  --color-slate-400: #8b7e68;
+  --color-slate-500: #665c4a;
+  --color-slate-600: #5f5644;
+  --color-slate-700: #463f31;
+  --color-slate-800: #2a2921;
+  --color-slate-900: #1b1e19;
+  --color-slate-950: #11140f;
+}
 
 /* Runtime-configurable accent palette (overridden on <html> by appearance.ts) */
 @theme inline {
@@ -29,10 +70,27 @@
   --accent-800: #115e59;
   --accent-900: #134e4a;
   --accent-950: #042f2e;
+  /* Committed shell colours (sidebar rail, agent desk) */
+  --rail: #12332a;
+  --rail-raised: #1b4438;
+  --rail-ink: #f2ecdf;
+  --rail-muted: #a9bcb1;
+  --desk: #ece5d6;
   color-scheme: light;
 }
 
 .dark {
+  /* "white" surfaces flip to warm ink in dark mode so bg-white utilities stay dark-aware;
+     components that need cream text use rail tokens instead of text-white. */
+  --color-white: #141c18;
+  /* Muted ink brightens in dark mode to hold AA contrast on ink surfaces */
+  --color-slate-400: #a3977f;
+  --color-slate-500: #b5a88f;
+  --rail: #0b1a15;
+  --rail-raised: #143027;
+  --rail-ink: #ece6d9;
+  --rail-muted: #8fa79b;
+  --desk: #151b17;
   color-scheme: dark;
 }
 
@@ -49,9 +107,28 @@ body,
 
 body {
   margin: 0;
-  font-family:
-    Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
-    sans-serif;
+  font-family: var(--font-sans);
+  font-feature-settings: "cv05" 1, "ss01" 1;
+}
+
+/* Editorial figures: serif, aligned, never wobbling as numbers change */
+.font-display {
+  font-variant-numeric: tabular-nums lining-nums;
+  letter-spacing: -0.01em;
+}
+
+::selection {
+  background: var(--accent-200);
+  color: #1b1e19;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-slate-300) transparent;
+}
+
+.dark * {
+  scrollbar-color: var(--color-slate-700) transparent;
 }
 
 /* Smooth premium transitions (entrance-only, no unmount delays so tests stay synchronous) */

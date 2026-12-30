@@ -5,6 +5,19 @@ All notable changes to byok-budget are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed — UI overhaul
+
+- Redesigned the app shell as a persistent left sidebar with a slim top bar,
+  a warm paper/pine "household ledger" palette, and self-hosted Instrument
+  Sans + Newsreader (display) fonts.
+- Restyled feed summary, filter toolbar, transaction rows, agent panel,
+  modals, and form primitives; removed duplicated page headings inside
+  modals.
+- Fixed dark mode so `bg-white` surfaces flip to ink and `dark:` utilities
+  reliably override base utilities.
+
 ## [1.1.0] - 2026-12-30
 
 ### Changed — internal refactoring, dependencies, and CI

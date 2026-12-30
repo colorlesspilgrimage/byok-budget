@@ -97,13 +97,6 @@ export function ReportsView({
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">Reports</h1>
-        <p className="text-sm text-slate-500 dark:text-slate-400">
-          Cash flow trends and envelope spending by category.
-        </p>
-      </div>
-
       {!budgetId && (
         <p className="rounded-lg border border-slate-200 bg-white p-4 text-sm text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
           Select a budget to view reports.
@@ -139,7 +132,7 @@ export function ReportsView({
               <div className="flex items-center gap-2">
                 <label
                   htmlFor="cash-flow-end-month"
-                  className="text-xs font-medium text-slate-600 dark:text-slate-300"
+                  className="text-xs font-medium whitespace-nowrap text-slate-600 dark:text-slate-300"
                 >
                   End month
                 </label>
