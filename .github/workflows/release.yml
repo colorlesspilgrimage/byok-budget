@@ -25,7 +25,6 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  CARGO_TARGET_DIR: ${{ github.workspace }}/target
 
 jobs:
   build:
@@ -70,7 +69,10 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-          key: ${{ matrix.target }}
+          # Matches the shared-key used by ci.yml's tauri-compile job (ubuntu-22.04),
+          # so Linux release builds restore the release-profile cache saved on main.
+          # The OS/arch part of the key keeps the mac/windows entries separate.
+          shared-key: tauri-release-v1
           cache-on-failure: true
 
       - name: Install Tauri Linux system dependencies
@@ -117,7 +119,7 @@ jobs:
 
       - name: Collect bundles into flat staging directory
         shell: bash
-        run: python scripts/collect_bundles.py --target-dir target --target-triple "${{ matrix.target }}" --out-dir staged
+        run: python scripts/collect_bundles.py --target-dir src-tauri/target --target-triple "${{ matrix.target }}" --out-dir staged
 
       - name: Upload staged bundles
         uses: actions/upload-artifact@v7
